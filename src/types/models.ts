@@ -508,6 +508,6 @@ export interface DateRange {
   to: ISODate;
 }
 
-export type SyncState = 'synced' | 'saving' | 'offline' | 'pending' | 'syncing' | 'failed' | 'conflicts';
+export type SyncState = 'local' | 'synced' | 'saving' | 'offline' | 'pending' | 'syncing' | 'failed' | 'conflicts';
 export type LanguageCode = 'en' | 'ur';
 export type DateFormatKey = 'DD MMM YYYY' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD';

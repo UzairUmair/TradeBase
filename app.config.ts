@@ -30,6 +30,7 @@ const config: ExpoConfig = {
     ],
     'expo-status-bar',
     'expo-localization',
+    'expo-sqlite',
   ],
   experiments: { typedRoutes: true },
 };

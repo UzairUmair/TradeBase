@@ -38,7 +38,7 @@ export const useAppStore = create<AppState>((set) => ({
   hideAmounts: false,
   period: 'month',
   customRange: { from: '2026-11-01', to: '2026-11-28' },
-  syncState: 'synced',
+  syncState: 'local',
   pinEnabled: false,
   biometricEnabled: false,
   autoLockMinutes: 5,

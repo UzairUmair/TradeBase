@@ -14,7 +14,6 @@ import { brand } from "@/config/brand";
 import { useAppStore } from "@/stores/appStore";
 import { useBusiness, useBusinesses, useDataActions } from "@/hooks/useData";
 import { toast } from "@/stores/uiStore";
-import { syncService } from "@/services";
 
 const titles: Record<string, string> = {
   index: "Settings",
@@ -28,9 +27,9 @@ const titles: Record<string, string> = {
   about: "About",
   design: "Design system",
   backup: "Backup & sync",
-  history: "Sync history",
-  restore: "Restore preview",
-  conflicts: "Resolve conflicts",
+  history: "Local backup history",
+  restore: "Restore local backup",
+  conflicts: "Cloud sync status",
   security: "Security",
   pin: "Demo app lock",
   "setup-business": "Set up your business",
@@ -48,7 +47,6 @@ export function SettingsScreen({ page }: { page: string }) {
   const [email, setEmail] = useState(business.email);
   const [notes, setNotes] = useState(business.defaultNotes);
   const [enabled, setEnabled] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [pin, setPin] = useState("");
   const [done, setDone] = useState(false);
   const link = (label: string, path: string) => (
@@ -267,100 +265,23 @@ export function SettingsScreen({ page }: { page: string }) {
       )}
       {["backup", "history", "restore", "conflicts"].includes(page) && (
         <>
-          <AppText variant="h2">
-            {app.syncState === "synced"
-              ? "Demo is up to date"
-              : `Sync state: ${app.syncState}`}
-          </AppText>
+          <AppText variant="h2">Local device storage only</AppText>
           <AppText>
-            No data is uploaded, downloaded or backed up. These controls
-            demonstrate the intended experience.
+            The native app initializes a SQLite database on this device. Existing feature screens still need to be connected to it, so their session data is not yet durable.
           </AppText>
+          <Card>
+            <AppText variant="label">Cloud synchronization</AppText>
+            <AppText>Not configured. No data has been uploaded or marked as synchronized.</AppText>
+          </Card>
           {page === "backup" && (
-            <>
-              <AppButton
-                label="Simulate sync"
-                loading={busy}
-                onPress={async () => {
-                  setBusy(true);
-                  app.setSyncState("syncing");
-                  try {
-                    await syncService.syncNow();
-                    setDone(true);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              />
-              {(["offline", "pending", "failed", "conflicts"] as const).map(
-                (state) => (
-                  <AppButton
-                    key={state}
-                    label={`Preview ${state}`}
-                    variant="secondary"
-                    onPress={() => app.setSyncState(state)}
-                  />
-                ),
-              )}
-              {link("Sync history", "/backup/history")}
-              {link("Restore preview", "/backup/restore")}
-              {link("Resolve conflicts", "/backup/conflicts")}
-            </>
-          )}
-          {page === "history" && (
             <Card>
-              <AppText>Current session: {app.syncState}</AppText>
-              <AppText variant="caption">
-                No real backup history exists.
-              </AppText>
+              <AppText variant="label">Local backup</AppText>
+              <AppText>Backup export and restore are not available yet. Do not rely on this screen for recovery.</AppText>
             </Card>
           )}
-          {page === "restore" && (
-            <>
-              <Card>
-                <AppText>Sample snapshot · 28 Nov 2026</AppText>
-                <AppText>
-                  Preview only. Existing records will not be replaced.
-                </AppText>
-              </Card>
-              <AppButton
-                label="Preview restore"
-                onPress={() => setDone(true)}
-              />
-            </>
-          )}
-          {page === "conflicts" && (
-            <>
-              <Card>
-                <AppText>Sample preference conflict</AppText>
-                <AppText>
-                  Local: payment due in 7 days · Cloud sample: 14 days
-                </AppText>
-              </Card>
-              <AppButton
-                label="Keep local preview"
-                onPress={() => {
-                  setDone(true);
-                  app.setSyncState("synced");
-                }}
-              />
-              <AppButton
-                label="Use cloud preview"
-                variant="secondary"
-                onPress={() => {
-                  setDone(true);
-                  app.setSyncState("synced");
-                }}
-              />
-            </>
-          )}
-          {done && (
-            <Card tone="mint">
-              <AppText>
-                Simulation complete. No external data was changed.
-              </AppText>
-            </Card>
-          )}
+          {page === "history" && <AppText>No local backup history is available.</AppText>}
+          {page === "restore" && <AppText>Selecting and restoring a backup is not available yet.</AppText>}
+          {page === "conflicts" && <AppText>Conflict resolution requires future cloud synchronization and is unavailable in local-only mode.</AppText>}
         </>
       )}
       {["security", "pin"].includes(page) && (

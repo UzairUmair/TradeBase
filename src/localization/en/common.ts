@@ -160,6 +160,8 @@ export default {
     credit: 'Credit (pay later)',
   },
   sync: {
+    local: 'Local mode; cloud synchronization is not configured',
+    localShort: 'Local mode',
     synced: 'All data synchronized',
     syncedShort: 'Synced',
     saving: 'Saving locally',

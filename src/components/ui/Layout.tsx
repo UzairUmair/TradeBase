@@ -60,6 +60,7 @@ import { AppButton, IconButton, PressableScale } from './Pressables';
 import { Avatar } from './Surfaces';
 
 const SYNC: Record<SyncState, { icon: LucideIcon; fg: ColorToken; bg: string; short: string; long: string }> = {
+  local: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
   synced: { icon: CircleCheck, fg: 'success', bg: colors.successBg, short: 'sync.syncedShort', long: 'sync.synced' },
   saving: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.savingShort', long: 'sync.saving' },
   offline: { icon: CloudOff, fg: 'warning', bg: colors.warningBg, short: 'sync.offlineShort', long: 'sync.offline' },

@@ -1,5 +1,3 @@
-import '@/localization';
-
 import { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, useFonts } from '@expo-google-fonts/inter';
 import {
   NotoNaskhArabic_400Regular,
@@ -10,8 +8,8 @@ import {
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
-import { View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { CreateSheet, DrawerNavigation } from '@/components/navigation';
@@ -20,6 +18,7 @@ import i18n from '@/localization';
 import { useAppStore } from '@/stores/appStore';
 import { useDataStore } from '@/stores/dataStore';
 import { useUIStore } from '@/stores/uiStore';
+import { getDatabase } from '@/database/client';
 import { colors } from '@/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
@@ -41,6 +40,8 @@ export default function RootLayout() {
     NotoNaskhArabic_700Bold,
   });
   const language = useAppStore((s) => s.language);
+  const [databaseState, setDatabaseState] = useState<'loading' | 'ready' | 'failed'>(Platform.OS === 'web' ? 'ready' : 'loading');
+  const [databaseAttempt, setDatabaseAttempt] = useState(0);
 
   useEffect(() => {
     if (i18n.language !== language) i18n.changeLanguage(language);
@@ -50,7 +51,37 @@ export default function RootLayout() {
     if (fontsLoaded || fontError) SplashScreen.hideAsync().catch(() => undefined);
   }, [fontsLoaded, fontError]);
 
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let active = true;
+    getDatabase().then(() => {
+      if (active) setDatabaseState('ready');
+    }).catch(() => {
+      if (active) setDatabaseState('failed');
+    });
+    return () => { active = false; };
+  }, [databaseAttempt]);
+
   if (!fontsLoaded && !fontError) return null;
+
+  if (databaseState !== 'ready') {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14 }}>
+        {databaseState === 'loading' ? <ActivityIndicator color={colors.primary} size="large" /> : null}
+        <Text style={{ color: colors.textPrimary, fontSize: 17, fontWeight: '600', textAlign: 'center' }}>
+          {databaseState === 'loading' ? 'Preparing your local workspace…' : 'Local data could not be opened.'}
+        </Text>
+        {databaseState === 'failed' ? (
+          <Pressable accessibilityRole="button" onPress={() => {
+            setDatabaseState('loading');
+            setDatabaseAttempt((value) => value + 1);
+          }}>
+            <Text style={{ color: colors.primary, fontSize: 15, fontWeight: '600' }}>Try again</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
