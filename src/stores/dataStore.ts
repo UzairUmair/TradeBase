@@ -1,0 +1,70 @@
+import { create } from 'zustand';
+
+import { createEmptyDataset, seedDatasets } from '@/mock';
+import type { Business, Dataset, ID } from '@/types';
+
+/** Keys of `Dataset` that hold arrays of records with an `id`. */
+export type CollectionKey = {
+  [K in keyof Dataset]: Dataset[K] extends { id: ID }[] ? K : never;
+}[keyof Dataset];
+export type RecordOf<K extends CollectionKey> = Dataset[K] extends (infer R)[] ? R : never;
+
+interface DataState {
+  datasets: Record<ID, Dataset>;
+  order: ID[];
+  add: <K extends CollectionKey>(businessId: ID, key: K, record: RecordOf<K>) => void;
+  update: <K extends CollectionKey>(businessId: ID, key: K, id: ID, patch: Partial<RecordOf<K>>) => void;
+  remove: <K extends CollectionKey>(businessId: ID, key: K, id: ID) => void;
+  patchBusiness: (businessId: ID, patch: Partial<Business>) => void;
+  addBusiness: (business: Business) => void;
+  /** Discards every temporary change made during the session. */
+  reset: () => void;
+}
+
+const clone = (): Record<ID, Dataset> => structuredCloneSafe(seedDatasets);
+
+function structuredCloneSafe<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * In-memory session copy of the fixtures. This is the single seam a real
+ * repository (SQLite + PowerSync) replaces in phase two — see `src/services`.
+ */
+export const useDataStore = create<DataState>((set) => ({
+  datasets: clone(),
+  order: Object.keys(seedDatasets),
+  add: (businessId, key, record) =>
+    set((s) => {
+      const db = s.datasets[businessId];
+      if (!db) return s;
+      const list = db[key] as RecordOf<typeof key>[];
+      return { datasets: { ...s.datasets, [businessId]: { ...db, [key]: [record, ...list] } } };
+    }),
+  update: (businessId, key, id, patch) =>
+    set((s) => {
+      const db = s.datasets[businessId];
+      if (!db) return s;
+      const list = (db[key] as { id: ID }[]).map((r) => (r.id === id ? { ...r, ...patch } : r));
+      return { datasets: { ...s.datasets, [businessId]: { ...db, [key]: list } } };
+    }),
+  remove: (businessId, key, id) =>
+    set((s) => {
+      const db = s.datasets[businessId];
+      if (!db) return s;
+      const list = (db[key] as { id: ID }[]).filter((r) => r.id !== id);
+      return { datasets: { ...s.datasets, [businessId]: { ...db, [key]: list } } };
+    }),
+  patchBusiness: (businessId, patch) =>
+    set((s) => {
+      const db = s.datasets[businessId];
+      if (!db) return s;
+      return { datasets: { ...s.datasets, [businessId]: { ...db, business: { ...db.business, ...patch } } } };
+    }),
+  addBusiness: (business) =>
+    set((s) => ({
+      datasets: { ...s.datasets, [business.id]: createEmptyDataset(business) },
+      order: [...s.order, business.id],
+    })),
+  reset: () => set({ datasets: clone(), order: Object.keys(seedDatasets) }),
+}));

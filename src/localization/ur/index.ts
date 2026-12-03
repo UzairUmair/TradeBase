@@ -1,0 +1,27 @@
+import common from './common';
+import nav from './nav';
+import onboarding from './onboarding';
+import dashboard from './dashboard';
+import sales from './sales';
+import pos from './pos';
+import quotations from './quotations';
+import customers from './customers';
+import products from './products';
+import inventory from './inventory';
+import purchases from './purchases';
+import suppliers from './suppliers';
+import payments from './payments';
+import expenses from './expenses';
+import returns from './returns';
+import accounts from './accounts';
+import reports from './reports';
+import notifications from './notifications';
+import backup from './backup';
+import importExport from './importExport';
+import settings from './settings';
+import security from './security';
+import activity from './activity';
+import search from './search';
+import showcase from './showcase';
+
+export default { common, nav, onboarding, dashboard, sales, pos, quotations, customers, products, inventory, purchases, suppliers, payments, expenses, returns, accounts, reports, notifications, backup, importExport, settings, security, activity, search, showcase };

@@ -1,0 +1,30 @@
+{
+  "name": "TradeBase",
+  "nameParts": ["Trade", "Base"],
+  "tagline": "Your entire business. One place.",
+  "taglineUrdu": "آپ کا پورا کاروبار۔ ایک جگہ۔",
+  "descriptor": "Business management app",
+  "slug": "tradebase",
+  "scheme": "tradebase",
+  "bundleId": "app.tradebase.mobile",
+  "supportEmail": "support@tradebase.example",
+  "website": "tradebase.example",
+  "version": "0.1.0",
+  "logo": {
+    "viewBox": 48,
+    "columns": [
+      "M6 27.6 L15 22.4 V33 H6 Z",
+      "M19.5 19.8 L28.5 14.6 V33 H19.5 Z",
+      "M33 12 L42 6.8 V33 H33 Z"
+    ],
+    "base": { "x": 6, "y": 36, "width": 36, "height": 6, "rx": 1.5 }
+  },
+  "assets": {
+    "icon": "./assets/branding/icon.png",
+    "adaptiveForeground": "./assets/branding/adaptive-foreground.png",
+    "adaptiveMonochrome": "./assets/branding/adaptive-monochrome.png",
+    "splashIcon": "./assets/branding/splash-icon.png",
+    "favicon": "./assets/branding/favicon.png",
+    "iconBackground": "#065F46"
+  }
+}
