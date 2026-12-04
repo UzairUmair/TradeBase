@@ -1,5 +1,11 @@
 import { assertStorageKey, MAX_ATTACHMENT_BYTES } from './attachmentValidation';
 
+export async function attachmentImageSource(key: string, mimeType: string): Promise<{ uri: string; release: () => void }> {
+  const bytes = await readAttachmentBytes(key);
+  const uri = URL.createObjectURL(new Blob([bytes.slice().buffer],{ type: mimeType }));
+  return { uri,release: () => URL.revokeObjectURL(uri) };
+}
+
 async function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('tradebase-attachments', 1);

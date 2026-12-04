@@ -15,6 +15,7 @@ import {
   PressableScale,
 } from '@/components/ui';
 import { ProductThumb } from '@/components/brand/ProductThumb';
+import { EntityAttachmentImages } from '@/components/attachments/EntityAttachmentImages';
 import { useData, useDataActions } from '@/hooks/useData';
 import { CorrectionPanel } from '@/components/finance/CorrectionPanel';
 import {
@@ -233,6 +234,7 @@ export function ProductDetail({
       <Card>
         <View style={{ alignItems: 'center', gap: 12 }}>
           <ProductThumb image={p.image} size={88} />
+          <EntityAttachmentImages businessId={db.business.id} entityType="catalog_item" entityId={p.id}/>
           <AppText variant="h2">{p.name}</AppText>
           <AppText color="textMuted">
             {p.sku} · {db.categories.find((c) => c.id === p.categoryId)?.name}
@@ -249,6 +251,7 @@ export function ProductDetail({
           <Links
             links={[
               ['Edit product', `/products/${id}/edit`],
+              ['Images and attachments', `/settings/attachments?entityType=catalog_item&entityId=${encodeURIComponent(p.id)}`],
               ['Variants', `/products/${id}/variants`],
               ['Label', `/products/${id}/label`],
               ['Adjust stock', '/inventory/adjust'],

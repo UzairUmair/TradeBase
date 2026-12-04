@@ -17,6 +17,13 @@ def migration_sql() -> str:
     matches = re.findall(r"name: '[^']+',\s+sql: `([\s\S]*?)`", source)
     if not matches:
         raise RuntimeError("Could not find SQL migrations")
+    # The production registry appends these separately maintained contracts.
+    for filename in ("attachmentMigration.ts", "catalogVariantsSchema.ts"):
+        contract = (MIGRATIONS.parent / filename).read_text(encoding="utf-8")
+        sql = re.search(r"sql: `([\s\S]*?)`", contract)
+        if not sql:
+            raise RuntimeError(f"Could not find SQL migration in {filename}")
+        matches.append(sql.group(1))
     return "\n".join(matches)
 
 

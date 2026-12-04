@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { router } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
 import { AppButton, AppText, AppTextInput, Card } from '@/components/ui';
 import { backupHistory, createWorkspaceBackup, previewBackup, recordBackupEvent, restoreBackup, type BackupEvent, type BackupPreview } from '@/services/backupService';
 import { AttachmentPanel } from './AttachmentPanel';
@@ -26,6 +26,8 @@ export function BackupPanel({ page }: { page: string }) {
   const [encryptedFile, setEncryptedFile] = useState<{ name: string; bytes: Uint8Array } | null>(null);
   const restored = useRef(false);
   const [wasRestored, setWasRestored] = useState(false);
+  const focused = useRef(true);
+  useFocusEffect(useCallback(() => { focused.current = true; return () => { focused.current = false; setRecoveryKey(''); setSavedKey(''); }; },[]));
   useEffect(() => { let active = true; backupHistory().then(rows => { if (active) setHistory(rows); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, []);
   const run = async (work: () => Promise<void>) => {
     if (lock.current) return; lock.current = true; setBusy(true); setError(''); setMessage('');
@@ -42,14 +44,14 @@ export function BackupPanel({ page }: { page: string }) {
   return <>
     <AppText>{BACKUP_CONTENTS} Keep backups and recovery keys in separate safe locations.</AppText>
     {page === 'backup' && <>
-      <AppButton label="Prepare encrypted backup" loading={busy} onPress={() => run(async () => { setRecoveryKey(''); setSavedKey(''); setRecoveryKey(await generateRecoveryKey()); })}/>
+      <AppButton label="Prepare encrypted backup" loading={busy} onPress={() => run(async () => { setRecoveryKey(''); setSavedKey(''); const key = await generateRecoveryKey(); if (focused.current) setRecoveryKey(key); })}/>
       {!!recoveryKey && <Card>
         <AppText>Save this recovery key separately. Anyone with the key can open the backup. A lost key cannot be recovered.</AppText>
         <AppText selectable>{recoveryKey}</AppText>
         <AppTextInput label="Type SAVED after saving the recovery key" value={savedKey} onChangeText={setSavedKey}/>
         <AppButton label="Export encrypted backup" loading={busy} onPress={() => run(async () => {
           if (savedKey !== 'SAVED') throw new Error('Save the recovery key and type SAVED before exporting.');
-           const bytes = await encryptBackup(await createWorkspaceBackup(), recoveryKey);
+          const bytes = await encryptBackup(await createWorkspaceBackup(), recoveryKey);
           setRecoveryKey(''); setSavedKey('');
           const name = `tradebase-${new Date().toISOString().replace(/[:.]/g, '-')}.tbbackup`;
           await deliverFile(name, bytes, 'application/octet-stream');
@@ -71,7 +73,7 @@ export function BackupPanel({ page }: { page: string }) {
       })}/>
       <AppButton label="Restore backup" variant="secondary" onPress={() => { setRecoveryKey(''); setSavedKey(''); router.push('/backup/restore'); }}/>
       <AppButton label="Backup history" variant="secondary" onPress={() => { setRecoveryKey(''); setSavedKey(''); router.push('/backup/history'); }}/>
-      {!!businessId && <AttachmentPanel businessId={businessId}/>}
+      {!!businessId && <AttachmentPanel key={businessId} businessId={businessId}/>}
     </>}
     {page === 'restore' && <>
       <AppText>Restoring replaces ALL businesses, transactions, preferences and managed attachment references on this device. A complete unencrypted recovery archive, including existing managed files, is saved in app storage before replacement and retained on failure. Export your current workspace first. Backups must use the same schema version. Limits: database 32 MiB, attachments 64 MiB total, 10 MiB per file and 1000 attachment records.</AppText>

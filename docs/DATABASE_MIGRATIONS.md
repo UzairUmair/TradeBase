@@ -1,12 +1,25 @@
 # Database migrations
 
-- Current schema version: 2. Version 1 creates `local_business_financial_core`; version 2 protects journal posting and reversal boundaries.
+- Current schema version: **6**, derived from the final migration registered in `src/database/migrations.ts`.
 - Migration registry: `src/database/migrations.ts`.
 - Runner: `initializeDatabase` in `src/database/client.ts`.
 - Tracking: `schema_migrations(version, name, applied_at)`.
-- Each migration executes transactionally; the tracking row is inserted only after DDL succeeds. Initialization is idempotent because applied versions are skipped.
+- Each migration executes transactionally; the tracking row is inserted only after its SQL succeeds. The runner reads the maximum applied version and skips registry entries at or below it. Applied history is expected to be contiguous; initialization does not independently verify gaps or checksums.
 - A migration failure prevents native routes from opening and leaves the version row unchanged so the app can retry. The original database file is not dropped or recreated.
 - Every new migration must have an upgrade test from the prior schema and preserve the user's transaction history. Do not edit released migration contents.
-- Future migration tooling should store a migration checksum and detect a previously applied migration whose source was modified; v1 currently tracks version/name, not a checksum.
+- Future migration tooling should store a migration checksum and detect previously applied source changes. Tracking currently stores version/name/time, not a checksum. A database newer than the app is rejected rather than downgraded.
 
-The current native build has not been run, so Expo SQLite transaction behavior and upgrades need verification in a development build before production use.
+| Version | Name | Change |
+|---|---|---|
+| 1 | `local_business_financial_core` | Business, catalog, commerce, inventory, payments, journals and local support tables. |
+| 2 | `protect_journal_posting_boundaries` | Draft-first journals, protected posting/reversal transitions and one reversal per original journal. |
+| 3 | `controlled_opening_balances_and_corrections` | Opening records, controlled correction references, and an explicit migration review for existing businesses. |
+| 4 | `enforced_accounting_period_locks` | Permanent period boundaries and triggers rejecting journal/stock writes in closed dates. |
+| 5 | `persistent_attachments` | Attachment metadata and content-addressed storage keys; bytes are stored separately by the attachment service. |
+| 6 | `catalog_variant_links` | Permanent same-business catalog child links, with product compatibility and nesting guards. |
+
+Version 3 does **not** manufacture opening journal entries from existing financial history: v1/v2 have no legacy opening-balance columns. It preserves the journals and stock and records a completed review operation with `entriesCreated: 0`. Users enter supported opening balances explicitly, subject to prior-history checks. Negative party openings become advances; their allocation/refund workflows use the ledger rather than a new schema migration.
+
+Backup restore is stricter than startup migration: it currently requires the same schema version, schema structure and migration version/name history as the running database. It does not automatically upgrade an older backup. Inclusive workspace archives contain attachment bytes; raw database export/restore cannot substitute for those bytes.
+
+Real Node SQLite integration tests exercise the production migrations and service SQL. This does not establish Expo SQLite/native lifecycle behavior: no Android/iOS binary has been built or installed in this environment, and native upgrade/restore verification remains outstanding.

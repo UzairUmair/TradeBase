@@ -1,0 +1,103 @@
+# Native verification and encryption preparation
+
+## Scope and current status
+
+TradeBase uses Expo SDK 58 (`expo ~58.1.1`) and React Native 0.88. App identity remains in `src/config/brand.json`; neither the preview profiles nor these changes override its package, bundle identifier, name, scheme, or version.
+
+Android automatic backup is explicitly disabled through `android.allowBackup: false`. This requires a new native binary. The SecureStore plugin remains enabled with its default credential exclusions. Inspect the merged manifest and verify device transfer on target Android/OEM versions before claiming that all transfer mechanisms are blocked. This setting does not delete previously retained backups or affect manually shared files. iOS backup policy is unchanged.
+
+The native app lock protects UI access. SQLite and exported backups remain unencrypted; the database is opened and datasets are loaded before the lock boundary mounts. No SQLCipher configuration or database client changes are included. Web has no app lock.
+
+Biometric setup requires enrolled strong biometrics, matching the strong-only unlock prompt. Settings PIN fields are cleared when the security store locks and when AppState leaves active, including before a lock has been configured. Strings already passed to an in-flight service call cannot be securely erased from JavaScript memory. Device behavior still requires verification.
+
+## Environment observed on 2026-12-04
+
+This Windows host was checked without reading credentials or authentication status:
+
+| Tool or prerequisite | Observed result |
+| --- | --- |
+| Node | v26.13.0; SDK 58 documents a minimum of 22.13.x |
+| Local Expo CLI | `node_modules/.bin/expo.cmd` exists |
+| adb, emulator, java, javac | Not on PATH |
+| Android SDK | Standard `%LOCALAPPDATA%\Android\Sdk` adb, emulator, and `platforms\android-37` paths absent |
+| Android Studio bundled Java | Standard `C:\Program Files\Android\Android Studio\jbr\bin\java.exe` absent |
+| JAVA_HOME, ANDROID_HOME, ANDROID_SDK_ROOT | Unconfigured |
+| EAS CLI | Not on PATH; no project-local executable |
+| GitHub CLI | Not on PATH or in checked standard installation locations |
+| Bun | Not on PATH; project uses package-lock.json |
+| Native projects | No android/ or ios/ directories; generated through CNG when needed |
+| iOS compiler/simulator | Requires macOS and Xcode 26.4+; cannot run locally on this Windows host |
+
+These checks establish that local native verification is blocked in this environment; they do not prove tools are absent from every custom installation directory. No build, provisioning, installation, or cloud request was performed. EAS CLI and GitHub CLI are unnecessary for a direct local Android build.
+
+## Local commands after toolchain setup
+
+Commands below are instructions for a later verification run, not evidence that a build passed. Use an Android SDK/JDK setup compatible with the SDK 58 generated Gradle project, Android SDK platform 37, and a connected test device or configured emulator. Never print signing credentials, SecureStore values, PINs, or financial records in diagnostic logs.
+
+```powershell
+# Check tool availability after configuring PATH and the SDK/JDK locations.
+Get-Command adb, emulator, java, javac
+java -version
+adb version
+emulator -list-avds
+adb devices
+
+# Static checks using already-installed project tools; no downloads required.
+node node_modules/eslint/bin/eslint.js . --no-cache
+node node_modules/typescript/bin/tsc --noEmit --incremental false
+node node_modules/jest/bin/jest.js src/services/__tests__/security.test.ts --runInBand --no-cache
+
+# Later, with native tooling ready: generates android/ through CNG, builds,
+# installs on the selected test device, and starts Metro. It may fetch Gradle
+# dependencies. Preserve workspace changes before invoking it.
+npx expo run:android --device
+
+# Subsequent JavaScript-only iteration after a native binary is installed.
+npx expo start --android
+```
+
+`npm run android` currently starts Metro with `--android`; it does not compile the app. Config plugin changes require a rebuilt binary. Do not hand-edit generated native projects or run a clean prebuild over unrelated native work.
+
+On a separately prepared Mac, `npx expo run:ios --device` builds for an attached device and requires appropriate signing; `npx expo run:ios` can target the simulator. Actual Face ID and SecureStore protection need physical-device verification. Expo Go cannot verify this app's custom native configuration or Face ID behavior.
+
+## Preview profile intent
+
+`eas.json` is configuration only. `preview` requests internal distribution, an Android APK, and a physical-device iOS build. `preview-simulator` inherits preview and selects an iOS simulator build. Neither profile requires expo-dev-client or enables version auto-increment, submissions, updates, project linking, or identity overrides. These builds keep the same identity as installed TradeBase; use a disposable test device/workspace because installation may replace an existing build, and signing mismatches may prevent an update. Do not uninstall a data-bearing app to resolve signing differences without first securing its data.
+
+Physical-device iOS internal distribution requires Apple provisioning and registered devices, generally through the paid Apple Developer Program. The simulator profile avoids device provisioning but still requires macOS/Xcode for local compilation. Profiles do not remove these prerequisites. No EAS build command is part of this verification run; cloud or paid infrastructure is outside its scope.
+
+## Device verification record to collect
+
+Record platform/OS, device model, binary version, scenario, expected/actual result, and pass/fail without exposing data. Mark these scenarios pending until executed:
+
+1. Inspect the merged Android manifest for `android:allowBackup="false"`; inspect generated backup rules and confirm intended OS backup/device-transfer behavior on supported test devices.
+2. Create a PIN, restart the app, and verify initial unlock, wrong PIN, five-attempt throttling across restart, current-PIN validation for edits/disabling, and successful recovery after the temporary block.
+3. Reject enabling biometrics with no hardware, no enrollment, or weak-only Android enrollment. Accept strong enrollment; verify biometric success, cancellation, OS lockout, enrollment removal, and PIN fallback without device-passcode fallback.
+4. Enter each settings PIN field, then use Lock now and unlock. Repeat with inactivity lock and background/resume shorter and longer than the selected interval. Verify all three settings PIN fields are empty, including when backgrounding during first-time setup. Verify lock-screen PIN clearing separately in the boundary.
+5. Verify initial and resumed deep links, Android Back, accessibility traversal, app-switcher masking, and absence of workspace flashes while locked. Check any lock-screen PIN draft also clears on backgrounding; boundary changes are tracked separately from settings.
+6. Export a disposable workspace, retain it through the native share sheet, and restore after explicit confirmation. Verify all businesses/accounting integrity, lock retention, cancellation, invalid-file rejection, and native file cleanup. Repeat after process restart.
+
+## SQLCipher preparation only
+
+Do not enable SQLCipher until a migration and recovery design has passed native testing. The installed `expo-sqlite ~58.0.18` supports SQLCipher on Android/iOS; its current default plugin configuration does not enable it. SQLCipher is unavailable in Expo Go and is not the encryption implementation for the existing web SQLite path.
+
+Future implementation prerequisites:
+
+1. Design a randomly generated database key, SecureStore lifecycle, missing-key failure behavior, biometric/PIN access policy, and recovery after reinstall/device loss. The existing six-digit PIN SHA-256 verifier is neither a database key nor a password KDF. Never generate a replacement key silently for an existing database whose key is missing.
+2. Plan authentication before opening/reading encrypted data, connection lifecycle on lock, and handling already-loaded datasets. UI hiding alone does not revoke a live database connection or erase memory.
+3. Enable `useSQLCipher: true` through the Expo SQLite config plugin only as part of the complete future change, regenerate native projects through CNG, and rebuild. Query `PRAGMA cipher_version` and fail closed if SQLCipher is missing: ordinary SQLite silently ignores `PRAGMA key`. Apply a safely encoded key before schema queries or migrations.
+4. Migrate existing plaintext files atomically with rollback/recovery and integrity validation. A plugin flag and key pragma do not encrypt an existing plaintext database. Account for WAL/SHM files and crash recovery, and preserve a recoverable original until validation succeeds.
+5. Test snapshot serialization, deserialization, and backup APIs against the actual SQLCipher build. Current backup import expects the plaintext SQLite header and current backups are plaintext; do not assume these APIs produce portable encrypted backups after enabling SQLCipher.
+6. Design a versioned, authenticated encrypted backup envelope independently of database encryption. Installed Expo Crypto supports AES-GCM; portable recovery requires an independently recoverable key or a reviewed password KDF strategy. Decrypt/authenticate before existing schema/accounting checks, bound input sizes, and test wrong-key/tampered/truncated files without replacing live data.
+
+## Documentation checked
+
+- [Expo SDK 58 reference and native toolchain requirements](https://docs.expo.dev/versions/v58.0.0/)
+- [SDK 58 app configuration](https://docs.expo.dev/versions/v58.0.0/config/app/)
+- [SDK 58 LocalAuthentication](https://docs.expo.dev/versions/v58.0.0/sdk/local-authentication/)
+- [SDK 58 SecureStore](https://docs.expo.dev/versions/v58.0.0/sdk/securestore/)
+- [SDK 58 SQLite and SQLCipher](https://docs.expo.dev/versions/v58.0.0/sdk/sqlite/)
+- [SDK 58 Crypto](https://docs.expo.dev/versions/v58.0.0/sdk/crypto/)
+- [React Native 0.88 AppState](https://reactnative.dev/docs/0.88/appstate)
+- [Local native compilation](https://docs.expo.dev/guides/local-app-development/)
+- [Preview build profiles](https://docs.expo.dev/build/eas-json/)

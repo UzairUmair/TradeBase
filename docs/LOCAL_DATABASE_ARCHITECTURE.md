@@ -36,6 +36,18 @@ Repositories must take an explicit business ID; no active-business global is all
 
 Schema versions live in `schema_migrations`. Migrations are ordered, immutable once shipped, and run in a transaction with the applied-version row. Any future schema change must be a new migration; do not edit an already released migration.
 
+The registered schema is v6: opening/correction records (v3), period locks (v4), attachment metadata (v5), and product variant links (v6) extend the core tables. Opening migration reviews preserve existing balances rather than duplicating them as carry-forward journals. Opening debt and advances are posted explicitly through services.
+
+Posting services check closed dates inside the same queued transaction, after completed-operation lookup. SQL period triggers also protect journals and stock movements. A completed retry returns its original result even if that date has since been closed. Period close/reopen requires a name, reason and exact confirmation text; this records local authority acknowledgement without introducing authenticated user roles. A later-dated correction can offset closed-period history without rewriting its original entries.
+
+Variant children are ordinary `catalog_items` with permanent links to a parent. Their stock balances/movements and transaction lines reference each child's own ID; parent stock is not split or pooled automatically.
+
+## Attachment and backup boundary
+
+SQLite contains attachment metadata, not attachment bytes. The service stores immutable bytes under their SHA-256 key, validates supported signatures, names and sizes, and checks the polymorphic target belongs to the business. Archiving hides metadata from active attachment lists while retaining bytes for history and recovery. Limits are 10 MiB per file, 1,000 metadata records and 64 MiB of unique workspace attachment bytes.
+
+File writes cannot share SQLite's atomic commit. Attachment addition stores bytes before inserting metadata, so an interrupted/failed metadata write may leave unreferenced bytes. Inclusive workspace backups collect and verify referenced bytes, including archived attachments. Restore validates the archive, retains an inclusive recovery snapshot, stages immutable bytes before replacing the database, and preserves old files. Raw SQLite backups are rejected when attachment records exist. Restore requires matching schema/migration history; it is not an upgrade path for older backups.
+
 ## Platform limits
 
 Native and web startup use Expo SQLite. Web requires WASM and cross-origin isolation headers, configured in Metro/app config. Selected browser workflows and a SQLite backup download have runtime evidence. No native Android/iOS binary was built or installed in this environment, so native persistence, offline execution, sharing and biometric/lifecycle behavior remain unverified.

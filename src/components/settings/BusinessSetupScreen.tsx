@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import { AppButton, AppHeader, AppText, AppTextInput, ScreenContainer, Card } from '@/components/ui';
 import { createBusiness, listBusinesses, updateBusiness } from '@/services/businessService';
 import { useAppStore } from '@/stores/appStore';
@@ -7,6 +7,7 @@ import { useDataStore } from '@/stores/dataStore';
 import { useBusiness } from '@/hooks/useData';
 import { loadDataset } from '@/repositories/localDatasetRepository';
 import { parseMinorUnits } from '@/domain/money';
+import { EntityAttachmentImages } from '@/components/attachments/EntityAttachmentImages';
 
 export function BusinessSetupScreen({ addAnother = false, edit = false }: { addAnother?: boolean; edit?: boolean }) {
   const business = useBusiness();
@@ -64,6 +65,7 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
 
   return <ScreenContainer header={<AppHeader title={edit ? 'Business profile' : addAnother ? 'Add business' : 'Set up your business'} />}>
     <Card tone="mint"><AppText>Saved locally on this device. No account or internet connection is required.</AppText></Card>
+    {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label="Business images, logo and attachments" variant="secondary" onPress={() => router.push('/settings/attachments' as Href)}/></>}
     <AppTextInput label="Business name" required value={name} onChangeText={setName} autoCapitalize="words" />
     <AppTextInput label="Owner name" value={ownerName} onChangeText={setOwnerName} />
     <AppTextInput label="Phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />

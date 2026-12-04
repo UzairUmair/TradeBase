@@ -8,6 +8,9 @@ function location(key: string): File {
   directory.create({ intermediates: true, idempotent: true });
   return new File(directory, key);
 }
+export async function attachmentImageSource(key: string, _mimeType: string): Promise<{ uri: string; release: () => void }> {
+  return { uri: location(key).uri,release: () => undefined };
+}
 export async function readAttachmentBytes(key: string): Promise<Uint8Array> {
   const file = location(key);
   if (!file.exists) throw new Error('An attachment file is missing.');
