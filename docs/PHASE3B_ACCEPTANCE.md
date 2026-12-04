@@ -6,6 +6,8 @@ This report separates implemented behavior, PostgreSQL evidence, actual hosted s
 
 Work continues on `feature/cloud-infrastructure` from preserved cloud checkpoint `954a8ad81716b5e3abf4f387c7cb015c74c4224a`, descended from accepted local checkpoint `6320bf3534afe49c02c0d5916a842be90862d56f`. Draft PR [#1](https://github.com/UzairUmair/TradeBase/pull/1) remains open against `feature/tradebase-ui-v1`; draft PR [#2](https://github.com/UzairUmair/TradeBase/pull/2) remains open against `feature/local-functionality`. Both draft states and bases were verified through GitHub's API during this phase. No default-branch push, reset, force-push, merge, or local accounting-engine replacement is part of this work.
 
+The reviewed Phase 3B application/SQL implementation is committed at `525e3a7`. Subsequent acceptance evidence is recorded separately on the same branch. This implementation checkpoint is not an accepted Gate A boundary and must not be used to start Phase 4A.
+
 ## B — Environment
 
 The owner explicitly authorized the existing Free-plan **TradeBase** Supabase project, reference `rkwkthhdjbxkmypsvbic`, as disposable development with no real business records. Chrome preflight found PostgreSQL 17.12, no public tables, no Auth users, no Storage buckets/objects, and no migration-history schema. See [development environment](CLOUD_DEVELOPMENT.md) for hosted application status. The test-only native bootstrap was never deployed to Supabase. Docker/Podman remain unavailable; independent SQL acceptance uses isolated native PostgreSQL databases on loopback.
@@ -14,7 +16,7 @@ The owner explicitly authorized the existing Free-plan **TradeBase** Supabase pr
 
 Both owner-authorized synthetic email aliases completed confirmation. Actual hosted HTTP checks independently established successful password sign-in, server-verified identity with `email_confirmed_at`, wrong-password rejection, refresh-token rotation, logout and rejection of the logged-out refresh token for both users. The owner's expired-link screenshot did not establish a failed account: database counts and subsequent real sign-ins confirmed both accounts. The default link redirect points to `localhost:3000`, where no app server was listening.
 
-The application retains one Auth REST client, native refresh credentials in SecureStore, web sessions in memory, generation/logout guards, and default-disabled configuration. Durable synthetic business-creation operation IDs now survive device metadata reload and preserve account/project/payload scope. Email-code recovery is implemented and tested through controlled transport, but actual recovery completion remains unaccepted: the dashboard requires custom SMTP before the default link-only email template can expose a manual code. Authentic JWT expiry rejection is pending a token's real expiry. [HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md) contains exact live results.
+The application retains one Auth REST client, native refresh credentials in SecureStore, web sessions in memory, generation/logout guards, and default-disabled configuration. Durable synthetic business-creation operation IDs now survive device metadata reload and preserve account/project/payload scope. Email-code recovery is implemented and tested through controlled transport, but actual recovery completion remains unaccepted: the dashboard requires custom SMTP before the default link-only email template can expose a manual code. A genuine signed 60-second token was rejected after actual expiry with Auth HTTP 403; the original 3,600-second lifetime was restored and verified in Chrome. [HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md) contains exact live results.
 
 ## D — Cloud functionality
 
@@ -24,9 +26,11 @@ Additive migrations introduce archive/restore with expected versions and immutab
 
 Current membership precedes retry results; payload-bound committed retries remain available after archival, while new business activity is denied. Tenant references, dated funds, stock, periods, private object paths, immutable financial journals, and server-derived amounts remain database boundaries. Only the existing owner/admin/member roles are enabled; `member` is a trusted financial operator with cost visibility. Manager/salesperson/accountant roles are not assignable. Do not represent that role subset as a completed restricted-salesperson implementation. [Role matrix](CLOUD_ROLE_MATRIX.md) specifies the boundary. An independent security-review subagent was automatically rejected and did not run; it supplies no review evidence.
 
+Actual hosted HTTP checks passed PostgREST revocation, financial authorization, raw-write denial, retry/rollback and lifecycle controls, plus private Storage bytes/hash and immutable-object negatives. **Immediate Storage revocation failed:** the same JWT and previously used authenticated object URL still returned HTTP 200 after membership deactivation, while a fresh unique-query request and new signed-URL creation were denied. The bounded diagnostic reported `cf-cache-status: HIT` on exact-URL downloads, including explicit no-cache headers, fetch `cache: 'no-store'`, and both together; all returned the original bytes despite `cache-control: private, no-cache`. The unique-query request returned HTTP 400 / `DYNAMIC`. No-cache client options are not an accepted fix. The strict assertion remains failed and the full HTTP runner exits nonzero. Already issued signed URLs also retain their capability until expiry. Neither case establishes instant file revocation.
+
 ## F — Financial and master parity
 
-The original golden fixture remains mandatory and independent from expansion vectors. Expanded pricing, account, stock and supplier-credit fixtures assert independently specified totals; passing those vectors is not full local feature parity. Field and command omissions remain explicit in the coverage documents. There is no tested importer for all 43 local tables and no authority to upload a real workspace.
+The original golden fixture passed through actual hosted financial RPCs and reports: stock 92 units, inventory 73,600, cash 88,100, AR 0, AP 60,000, profit 1,700, assets 161,700 and equity including profit 101,700 in major currency units, with balanced journals and server reconciliation `ok=true`. SQL expansion vectors independently cover pricing, account, stock and supplier-credit totals; their broader HTTP equivalents remain unaccepted. Passing the selected vectors is not full local feature parity. Field and command omissions remain explicit in the coverage documents. There is no tested importer for all 43 local tables and no authority to upload a real workspace.
 
 ## G — Sync
 
@@ -54,7 +58,7 @@ Provide an approved development email delivery/template configuration for manual
 
 ## M — Blockers
 
-Actual recovery completion, real expired-JWT rejection, complete restricted-role surfaces, remaining documented parity gaps, and any outstanding authenticated PostgREST/Storage acceptance prevent claiming full Gate A. PowerSync authorization/integration/rehearsals and installed native/encryption acceptance remain independent blockers. No production or pilot readiness should be inferred from passing PostgreSQL suites.
+Actual recovery completion, failed immediate Storage revocation, complete restricted-role surfaces, remaining documented parity gaps and broader hosted expansion/concurrency acceptance prevent claiming full Gate A. PowerSync authorization/integration/rehearsals and installed native/encryption acceptance remain independent blockers. No production or pilot readiness should be inferred from passing PostgreSQL suites or selected HTTP vectors.
 
 ## N — Separate gates
 

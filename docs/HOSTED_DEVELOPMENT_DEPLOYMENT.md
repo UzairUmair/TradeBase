@@ -17,6 +17,8 @@ The lead used Chrome's Supabase SQL editor to apply ordered repository migration
 
 These hashes identify source files; they are not a hash extracted from the hosted database. The test-only `supabase/tests/bootstrap-native.sql` was never sent to Supabase. No database password, service-role key, secret API key or management credential was copied into app configuration or this record.
 
+All eight hashes were independently compared with the exact Git blob bytes at implementation checkpoint `525e3a7` and matched.
+
 Each migration completed successfully in the SQL editor. A subsequent hosted catalog read found lifecycle/attachment/category tables and report/reconciliation functions, with zero business-scoped public tables missing RLS. For authentic expiry acceptance, the access-token lifetime was temporarily reduced from 3,600 to 60 seconds and a genuine 60-second token was captured. The original **3,600-second** lifetime was restored; a fresh Chrome dashboard read verified the persisted value on 2026-12-04.
 
 SQL editor execution does not register CLI migration history. The preflight found no `supabase_migrations` schema. Before any future linked CLI deployment, an authorized operator must compare the deployed schema and these sources, then deliberately repair migration history as applied; do not blindly replay 001–008 or run a hosted reset. The repository remains unlinked to a hosted project.
