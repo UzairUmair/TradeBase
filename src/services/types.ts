@@ -32,6 +32,6 @@ export interface AuthService {
 }
 
 export interface SyncService {
-  /** Simulated in phase one: flips the visual sync state only. */
-  syncNow(): Promise<{ ok: boolean; synced: number }>;
+  /** Cloud sync is deliberately unavailable in local-only phase two. */
+  syncNow(): Promise<{ ok: false; synced: 0; error: 'not_configured' }>;
 }

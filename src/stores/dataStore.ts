@@ -5,7 +5,7 @@ import type { Business, Dataset, ID } from '@/types';
 
 /** Keys of `Dataset` that hold arrays of records with an `id`. */
 export type CollectionKey = {
-  [K in keyof Dataset]: Dataset[K] extends { id: ID }[] ? K : never;
+  [K in keyof Dataset]-?: Dataset[K] extends { id: ID }[] ? K : never;
 }[keyof Dataset];
 export type RecordOf<K extends CollectionKey> = Dataset[K] extends (infer R)[] ? R : never;
 
@@ -17,6 +17,8 @@ interface DataState {
   remove: <K extends CollectionKey>(businessId: ID, key: K, id: ID) => void;
   patchBusiness: (businessId: ID, patch: Partial<Business>) => void;
   addBusiness: (business: Business) => void;
+  replaceAll: (datasets: Record<ID, Dataset>, order: ID[]) => void;
+  replaceDataset: (businessId: ID, dataset: Dataset) => void;
   /** Discards every temporary change made during the session. */
   reset: () => void;
 }
@@ -66,5 +68,7 @@ export const useDataStore = create<DataState>((set) => ({
       datasets: { ...s.datasets, [business.id]: createEmptyDataset(business) },
       order: [...s.order, business.id],
     })),
+  replaceAll: (datasets, order) => set({ datasets, order }),
+  replaceDataset: (businessId, dataset) => set((s) => ({ datasets: { ...s.datasets, [businessId]: dataset }, order: s.order.includes(businessId) ? s.order : [...s.order, businessId] })),
   reset: () => set({ datasets: clone(), order: Object.keys(seedDatasets) }),
 }));

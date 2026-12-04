@@ -13,13 +13,18 @@ import { useData, useDataActions } from "@/hooks/useData";
 import { toast } from "@/stores/uiStore";
 import { SettingsScreen } from "@/components/settings/SettingsScreen";
 import { Logo } from "@/components/brand";
+import { markNotificationsRead } from '@/services/notificationService';
+import { DataTransferPanel } from './DataTransferPanel';
 
 export function WorkspaceScreen({ page }: { page: string }) {
   const data = useData();
   const actions = useDataActions();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [query, setQuery] = useState("");
-  const [preview, setPreview] = useState(false);
+  const markRead = async (ids: string[]) => {
+    try { await markNotificationsRead(data.business.id, ids); await actions.refresh(); }
+    catch (cause) { toast.error(cause instanceof Error ? cause.message : 'Could not save notification state.'); }
+  };
   const titles: Record<string, string> = {
     search: "Search your business",
     notifications: "Notifications",
@@ -27,15 +32,16 @@ export function WorkspaceScreen({ page }: { page: string }) {
     reminders: "Payment reminders",
     activity: "Activity log",
     "import-export": "Import & export",
-    import: "Import preview",
-    export: "Export preview",
+    import: "Import CSV",
+    export: "Export CSV",
     design: "Design system",
   };
   if (page === "preferences") return <SettingsScreen page="notifications" />;
   const notifications = data.notifications.filter(
     (n) =>
       (!id || n.id === id) &&
-      (page !== "stock-alerts" || n.type.includes("stock")),
+      (page !== "stock-alerts" || n.type.includes("stock")) &&
+      (page !== "reminders" || ['overdue_invoice', 'upcoming_payment', 'expiring_quotation'].includes(n.type)),
   );
   const results = [
     ...data.customers.map((c) => ({
@@ -94,15 +100,11 @@ export function WorkspaceScreen({ page }: { page: string }) {
             <AppButton
               label="Mark all as read"
               variant="secondary"
-              onPress={() =>
-                data.notifications.forEach((n) =>
-                  actions.update("notifications", n.id, { read: true }),
-                )
-              }
+              onPress={() => markRead(notifications.map(n => n.id))}
             />
           )}
           <AppText variant="caption">
-            Sample reminders only. No messages are sent.
+            Reminders are calculated from this business’s local records. Read status is saved on this device. No messages or system notifications are sent.
           </AppText>
           {notifications.map((n) => (
             <Card key={n.id}>
@@ -117,8 +119,8 @@ export function WorkspaceScreen({ page }: { page: string }) {
                 <AppButton
                   label="View record"
                   variant="secondary"
-                  onPress={() => {
-                    actions.update("notifications", n.id, { read: true });
+                    onPress={async () => {
+                      await markRead([n.id]);
                     router.push(n.route as never);
                   }}
                 />
@@ -163,72 +165,7 @@ export function WorkspaceScreen({ page }: { page: string }) {
         </>
       )}
       {["import-export", "import", "export"].includes(page) && (
-        <>
-          <Card tone="mint">
-            <AppText>
-              Data transfer preview only. No files are uploaded or written.
-            </AppText>
-          </Card>
-          {page === "import-export" ? (
-            <>
-              <AppButton
-                label="Preview import"
-                onPress={() => router.push("/import-export/import" as never)}
-              />
-              <AppButton
-                label="Preview export"
-                variant="secondary"
-                onPress={() => router.push("/import-export/export" as never)}
-              />
-            </>
-          ) : (
-            <>
-              <AppText variant="h2">
-                {page === "import"
-                  ? "Review a sample CSV"
-                  : "Customer CSV preview"}
-              </AppText>
-              {page === "import" && (
-                <AppTextInput
-                  label="Sample CSV text"
-                  value={query}
-                  onChangeText={setQuery}
-                  multiline
-                  placeholder={"name,phone\nSample Customer,03000000000"}
-                />
-              )}
-              <AppButton
-                label="Generate preview"
-                onPress={() => {
-                  if (page === "import" && !query.startsWith("name,phone\n")) {
-                    toast.error("Use the sample header: name,phone");
-                    return;
-                  }
-                  setPreview(true);
-                }}
-              />
-              {preview && (
-                <Card>
-                  <AppText selectable>
-                    {page === "import"
-                      ? query
-                      : [
-                          "name,phone",
-                          ...data.customers.map(
-                            (c) =>
-                              `"${c.name.replaceAll('"', '""')}","${c.phone}"`,
-                          ),
-                        ].join("\n")}
-                  </AppText>
-                  <AppText variant="caption">
-                    Preview only. No records were imported and no file was
-                    saved.
-                  </AppText>
-                </Card>
-              )}
-            </>
-          )}
-        </>
+        <DataTransferPanel key={`${data.business.id}-${page}`} page={page}/>
       )}
       {page === "design" && (
         <>

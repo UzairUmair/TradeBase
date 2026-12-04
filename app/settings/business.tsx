@@ -1,2 +1,2 @@
-import { SettingsScreen } from '@/components/settings/SettingsScreen';
-export default function Screen() { return <SettingsScreen page='business' />; }
+import { BusinessSetupScreen } from '@/components/settings/BusinessSetupScreen';
+export default function Screen() { return <BusinessSetupScreen edit />; }

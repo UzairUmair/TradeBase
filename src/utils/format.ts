@@ -1,4 +1,5 @@
 import type { CurrencyCode, DateFormatKey, ISODate } from '@/types';
+import { todayLocal } from './localDate';
 
 /** The prototype's fixed "today". All fixtures and period maths are relative to it. */
 export const DEMO_TODAY: ISODate = '2026-11-28';
@@ -106,9 +107,9 @@ export const formatTime = (isoDateTime: string): string => {
   return `${h % 12 === 0 ? 12 : h % 12}:${m} ${h < 12 ? 'AM' : 'PM'}`;
 };
 
-/** Today / Yesterday / formatted date, relative to the demo clock. */
+/** Today / Yesterday / formatted date, relative to the device's local day. */
 export const formatRelativeDay = (iso: string, format: DateFormatKey = 'DD MMM YYYY'): string => {
-  const days = diffDays(DEMO_TODAY, iso.slice(0, 10));
+  const days = diffDays(todayLocal(), iso.slice(0, 10));
   if (days === 0) return 'Today';
   if (days === 1) return 'Yesterday';
   return formatDate(iso, format);

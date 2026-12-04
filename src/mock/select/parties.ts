@@ -1,6 +1,7 @@
 import type { Customer, Dataset, DateRange, ID, ISODate, Invoice, Payment, Purchase, ReturnDoc, Supplier } from '@/types';
 import { ratio, sum } from '@/utils/calc';
 import { DEMO_TODAY, diffDays } from '@/utils/format';
+import { todayLocal } from '@/utils/localDate';
 import { PAYMENT_METHOD_LABELS } from './labels';
 import { indexOf, memo, returnValue } from './core';
 import { invoiceBalance, invoiceTotals, purchaseBalance, purchaseTotals } from './documents';
@@ -19,13 +20,13 @@ const group = <T>(items: T[], key: (t: T) => ID | null): Map<ID, T[]> => {
 const docsByParty = memo((db) => ({
   invoices: group(db.invoices.filter((i) => i.state === 'final'), (i) => i.customerId),
   purchases: group(db.purchases.filter((p) => p.state === 'final'), (p) => p.supplierId),
-  paymentsIn: group(db.payments.filter((p) => p.direction === 'in' && p.status === 'completed'), (p) => p.partyId),
-  paymentsOut: group(db.payments.filter((p) => p.direction === 'out' && p.status === 'completed'), (p) => p.partyId),
+  paymentsIn: group(db.payments.filter((p) => p.kind !== 'refund' && p.kind !== 'opening_advance_application' && p.direction === 'in' && p.status === 'completed'), (p) => p.partyId),
+  paymentsOut: group(db.payments.filter((p) => p.kind !== 'refund' && p.kind !== 'opening_advance_application' && p.direction === 'out' && p.status === 'completed'), (p) => p.partyId),
   saleReturns: group(db.returns.filter((r) => r.type === 'sale'), (r) => r.partyId),
   purchaseReturns: group(db.returns.filter((r) => r.type === 'purchase'), (r) => r.partyId),
 }));
 
-const unallocated = (p: Payment): number => p.amount - sum(p.allocations.map((a) => a.amount));
+const unallocated = (p: Payment): number => p.kind === 'opening_settlement' ? 0 : p.amount - sum(p.allocations.map((a) => a.amount));
 const lastOf = (dates: ISODate[]): ISODate | null => (dates.length ? dates.reduce((a, b) => (a > b ? a : b)) : null);
 
 // ---------- summaries ----------
@@ -72,14 +73,15 @@ const customerSummaryMap = memo((db) => {
     const rets = docs.saleReturns.get(c.id) ?? [];
     const unalloc = sum(pays.map(unallocated));
     const open = invs.map((i) => ({ i, bal: invoiceBalance(db, i) }));
-    const outstanding = Math.max(0, c.openingBalance - unalloc) + sum(open.map((o) => o.bal));
-    const overdueAmount = sum(open.filter((o) => o.i.dueDate < DEMO_TODAY).map((o) => o.bal));
+    const persisted = db.persistedPartyBalances?.filter(row => row.partyType === 'customer' && row.partyId === c.id);
+    const outstanding = persisted ? Math.max(0, sum(persisted.filter(row => row.accountKey === 'accounts_receivable').map(row => row.balanceMinor)) / 100) : Math.max(0, c.openingBalance - unalloc) + sum(open.map((o) => o.bal));
+    const overdueAmount = sum(open.filter((o) => o.i.dueDate < (db.persistedPartyBalances ? todayLocal() : DEMO_TODAY)).map((o) => o.bal));
     out.set(c.id, {
       totalSales: sum(invs.map((i) => invoiceTotals(i).total)),
       totalPaid: sum(pays.map((p) => p.amount)),
       totalReturns: sum(rets.map(returnValue)),
       outstanding,
-      advanceCredit: Math.max(0, unalloc - c.openingBalance),
+      advanceCredit: persisted ? Math.max(0, -sum(persisted.filter(row => row.accountKey === 'customer_advances').map(row => row.balanceMinor)) / 100) : Math.max(0, unalloc - c.openingBalance),
       overdueAmount,
       invoiceCount: invs.length,
       lastTransactionDate: lastOf([...invs.map((i) => i.date), ...pays.map((p) => p.date), ...rets.map((r) => r.date)]),
@@ -107,13 +109,14 @@ const supplierSummaryMap = memo((db) => {
     const rets = docs.purchaseReturns.get(s.id) ?? [];
     const unalloc = sum(pays.map(unallocated));
     const open = purs.map((p) => ({ p, bal: purchaseBalance(db, p) }));
-    const overdueAmount = sum(open.filter((o) => o.p.dueDate < DEMO_TODAY).map((o) => o.bal));
+    const persisted = db.persistedPartyBalances?.filter(row => row.partyType === 'supplier' && row.partyId === s.id);
+    const overdueAmount = sum(open.filter((o) => o.p.dueDate < (db.persistedPartyBalances ? todayLocal() : DEMO_TODAY)).map((o) => o.bal));
     out.set(s.id, {
       totalPurchases: sum(purs.map((p) => purchaseTotals(p).total)),
       totalPaid: sum(pays.map((p) => p.amount)),
       totalReturns: sum(rets.map(returnValue)),
-      outstanding: Math.max(0, s.openingBalance - unalloc) + sum(open.map((o) => o.bal)),
-      advanceCredit: Math.max(0, unalloc - s.openingBalance),
+      outstanding: persisted ? Math.max(0, -sum(persisted.filter(row => row.accountKey === 'accounts_payable').map(row => row.balanceMinor)) / 100) : Math.max(0, s.openingBalance - unalloc) + sum(open.map((o) => o.bal)),
+      advanceCredit: persisted ? Math.max(0, sum(persisted.filter(row => row.accountKey === 'supplier_advances').map(row => row.balanceMinor)) / 100) : Math.max(0, unalloc - s.openingBalance),
       overdueAmount,
       billCount: purs.length,
       lastTransactionDate: lastOf([...purs.map((p) => p.date), ...pays.map((p) => p.date), ...rets.map((r) => r.date)]),
@@ -210,6 +213,9 @@ export const customerLedger = (db: Dataset, id: ID, range?: DateRange): LedgerEn
   for (const p of docs.paymentsIn.get(id) ?? []) {
     raws.push({ id: p.id, date: p.date, order: 3, refNumber: p.number, refRoute: `/payments/${p.id}`, type: 'payment', description: paymentText(p), debit: 0, credit: p.amount });
   }
+  for (const p of db.payments.filter(p => p.kind === 'refund' && p.partyType === 'customer' && p.partyId === id && p.status === 'completed')) {
+    raws.push({ id: p.id, date: p.date, order: 4, refNumber: p.number, refRoute: `/payments/${p.id}`, type: 'refund', description: 'Refund to customer', debit: p.amount, credit: 0 });
+  }
   return assemble(c.openingBalance, c.createdAt, raws, range, 1);
 };
 
@@ -229,6 +235,9 @@ export const supplierLedger = (db: Dataset, id: ID, range?: DateRange): LedgerEn
   }
   for (const p of docs.paymentsOut.get(id) ?? []) {
     raws.push({ id: p.id, date: p.date, order: 3, refNumber: p.number, refRoute: `/payments/${p.id}`, type: 'payment', description: paymentText(p), debit: p.amount, credit: 0 });
+  }
+  for (const p of db.payments.filter(p => p.kind === 'refund' && p.partyType === 'supplier' && p.partyId === id && p.status === 'completed')) {
+    raws.push({ id: p.id, date: p.date, order: 4, refNumber: p.number, refRoute: `/payments/${p.id}`, type: 'refund', description: 'Refund from supplier', debit: 0, credit: p.amount });
   }
   return assemble(s.openingBalance, s.createdAt, raws, range, -1);
 };

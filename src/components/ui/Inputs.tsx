@@ -17,7 +17,8 @@ import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTimin
 import { useAppStore, useIsRTL } from '@/stores/appStore';
 import { colors, fonts, motion, radius, sizes, spacing } from '@/theme';
 import type { ISODate } from '@/types';
-import { DEMO_TODAY, formatDate, formatNumber, parseAmount, parseISO, toISO } from '@/utils/format';
+import { formatDate, formatNumber, parseAmount, parseISO, toISO } from '@/utils/format';
+import { todayLocal } from '@/utils/localDate';
 import { haptics } from '@/utils/haptics';
 
 import { AppText } from './AppText';
@@ -418,7 +419,7 @@ export function CalendarMonth({
   max?: ISODate;
 }) {
   const { t } = useTranslation();
-  const initial = parseISO(value || DEMO_TODAY);
+  const initial = parseISO(value || todayLocal());
   const [cursor, setCursor] = useState({ y: initial.getFullYear(), m: initial.getMonth() });
   const first = new Date(cursor.y, cursor.m, 1);
   const offset = (first.getDay() + 6) % 7;
@@ -451,7 +452,7 @@ export function CalendarMonth({
             if (!day) return <View key={i} style={styles.calCell} />;
             const iso = toISO(new Date(cursor.y, cursor.m, day));
             const active = iso === value;
-            const today = iso === DEMO_TODAY;
+            const today = iso === todayLocal();
             const blocked = (min && iso < min) || (max && iso > max);
             return (
               <PressableScale

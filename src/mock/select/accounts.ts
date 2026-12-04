@@ -3,6 +3,7 @@ import { sum } from '@/utils/calc';
 import { DEMO_TODAY, addDays } from '@/utils/format';
 import { OPENING_DATE } from '../constants';
 import { WALK_IN_LABEL, indexOf, memo, returnValue } from './core';
+import { expenseEffects } from './expenses';
 
 export type AccountTxnKind =
   | 'opening' | 'receipt' | 'supplier_payment' | 'expense' | 'transfer_in' | 'transfer_out' | 'deposit' | 'withdrawal' | 'refund';
@@ -29,6 +30,20 @@ type Raw = Omit<AccountTransaction, 'balance'>;
  * which is also the order the fixtures are generated in.
  */
 const txnTable = memo((db) => {
+  if (db.persistedFinancialEntries) {
+    const out = new Map<ID, AccountTransaction[]>();
+    for (const account of db.accounts) {
+      let balance = 0;
+      out.set(account.id, db.persistedFinancialEntries.filter((row) => row.accountId === account.id).map((row): AccountTransaction => ({
+        id: row.id, date: row.date, refNumber: row.number, description: row.description,
+        refRoute: row.sourceType === 'payment' || row.sourceType === 'opening_settlement' ? `/payments/${row.sourceId}` : row.sourceType === 'expense' ? `/expenses/${row.sourceId}` : `/accounts/${account.id}`,
+        kind: row.sourceType === 'expense' ? 'expense' : row.sourceType === 'payment' || row.sourceType === 'opening_settlement' ? row.debitMinor ? 'receipt' : 'supplier_payment' : row.debitMinor ? 'deposit' : 'withdrawal',
+        direction: row.debitMinor ? 'in' : 'out', amount: (row.debitMinor || row.creditMinor) / 100,
+        balance: (balance += (row.debitMinor - row.creditMinor) / 100),
+      })));
+    }
+    return out;
+  }
   const ix = indexOf(db);
   const raw = new Map<ID, Raw[]>(db.accounts.map((a) => [a.id, []]));
   const add = (accountId: ID, r: Raw) => raw.get(accountId)?.push(r);
@@ -46,7 +61,7 @@ const txnTable = memo((db) => {
     }
   }
   for (const e of db.expenses) {
-    add(e.accountId, { id: e.id, date: e.date, refNumber: e.number, refRoute: `/expenses/${e.id}`, description: e.title, kind: 'expense', direction: 'out', amount: e.amount });
+    for (const effect of expenseEffects(e)) add(e.accountId, { id: effect.amount < 0 ? `${e.id}-reversal` : e.id, date: effect.date, refNumber: e.number, refRoute: `/expenses/${e.id}`, description: `${effect.amount < 0 ? 'Reversal: ' : ''}${e.title}`, kind: 'expense', direction: effect.amount < 0 ? 'in' : 'out', amount: Math.abs(effect.amount) });
   }
   for (const t of db.transfers) {
     const from = ix.accounts.get(t.fromAccountId)?.name ?? 'account';

@@ -7,7 +7,7 @@ import {
   customerLedger, customerSummaries, dashboardSnapshot, expensesByAccount, expensesByCategory, generalLedger,
   globalSearch, invoiceBalance, invoicePaid, invoiceReturned, invoiceTotals, invoiceViews, lowStockProducts,
   metricsWithChange, monthlySeries, nextNumber, outOfStockProducts, payablesAging, payablesTotal, periodMetrics,
-  periodRange, previousRange, productSales, profitAndLoss, purchaseBalance, purchaseTotals, purchaseViews,
+  periodRange, previousRange, productSales, profitAndLoss, purchaseBalance, purchaseViews,
   quotationViews, receivablesAging, receivablesTotal, recentActivity, salesByCategory, salesByCustomer,
   salesByPaymentMethod, salesByProduct, seedDatasets, stockLevels, stockMovements, stockOf, stockTrend, stockValuation,
   supplierLedger, supplierSummaries, timeSeries, totalFunds,

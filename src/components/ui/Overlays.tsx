@@ -47,7 +47,9 @@ function usePresence(visible: boolean) {
     const t = setTimeout(() => setMounted(false), EXIT_MS);
     return () => clearTimeout(t);
   }, [visible]);
-  return mounted;
+  // Visibility is authoritative; delayed exit state must never hide an open
+  // sheet/dialog when its presence state falls behind a reopen.
+  return visible || mounted;
 }
 
 export interface BottomSheetProps {

@@ -1,4 +1,4 @@
-import { mockAuthService, mockDataRepository, mockSyncService } from './mock';
+import { mockAuthService, mockDataRepository, localOnlySyncService } from './mock';
 import type { AuthService, DataRepository, SyncService } from './types';
 
 export * from './types';
@@ -10,4 +10,4 @@ export { DEMO_FAIL_EMAIL } from './mock';
  */
 export const authService: AuthService = mockAuthService;
 export const dataRepository: DataRepository = mockDataRepository;
-export const syncService: SyncService = mockSyncService;
+export const syncService: SyncService = localOnlySyncService;

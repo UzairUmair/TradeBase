@@ -1,5 +1,7 @@
-import { ProductDetail } from '@/components/inventory/Screens';
+import { useLocalSearchParams } from 'expo-router';
+import { ProductVariantsScreen } from '@/components/settings/ProductVariantsScreen';
 
 export default function Screen() {
-  return <ProductDetail mode="variants" />;
+  const { id } = useLocalSearchParams<{ id: string }>();
+  return <ProductVariantsScreen key={id} parentId={id} />;
 }

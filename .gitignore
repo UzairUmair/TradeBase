@@ -44,3 +44,17 @@ example
 
 # hoplite
 .hoplite/
+
+# Local financial data, recovery files and secrets
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.backup
+*.tbbackup
+.env
+.env.*
+!.env.example
+*.apk
+*.aab

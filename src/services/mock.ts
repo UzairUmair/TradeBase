@@ -1,4 +1,3 @@
-import { useAppStore } from '@/stores/appStore';
 import { useDataStore } from '@/stores/dataStore';
 
 import type { AuthResult, AuthService, AuthUser, DataRepository, SyncService } from './types';
@@ -57,14 +56,8 @@ export const mockDataRepository: DataRepository = {
   reset: () => useDataStore.getState().reset(),
 };
 
-export const mockSyncService: SyncService = {
+export const localOnlySyncService: SyncService = {
   async syncNow() {
-    const app = useAppStore.getState();
-    const { datasets } = useDataStore.getState();
-    const pending = datasets[app.activeBusinessId]?.syncQueue.length ?? 0;
-    app.setSyncState('syncing');
-    await wait(1800);
-    useAppStore.getState().setSyncState('synced');
-    return { ok: true, synced: pending };
+    return { ok: false, synced: 0, error: 'not_configured' };
   },
 };

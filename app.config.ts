@@ -14,6 +14,7 @@ const config: ExpoConfig = {
   ios: { supportsTablet: true, bundleIdentifier: brand.bundleId },
   android: {
     package: brand.bundleId,
+    allowBackup: false,
     adaptiveIcon: {
       backgroundColor: brand.assets.iconBackground,
       foregroundImage: brand.assets.adaptiveForeground,
@@ -22,7 +23,7 @@ const config: ExpoConfig = {
   },
   web: { output: 'single', favicon: brand.assets.favicon },
   plugins: [
-    'expo-router',
+    ['expo-router', { headers: { 'Cross-Origin-Embedder-Policy': 'credentialless', 'Cross-Origin-Opener-Policy': 'same-origin' } }],
     'expo-font',
     [
       'expo-splash-screen',
@@ -30,6 +31,10 @@ const config: ExpoConfig = {
     ],
     'expo-status-bar',
     'expo-localization',
+    'expo-sqlite',
+    'expo-sharing',
+    'expo-secure-store',
+    ['expo-local-authentication', { faceIDPermission: 'Use Face ID to unlock your TradeBase workspace.' }],
   ],
   experiments: { typedRoutes: true },
 };

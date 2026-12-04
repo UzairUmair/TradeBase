@@ -17,6 +17,7 @@ interface AppState {
   pinEnabled: boolean;
   biometricEnabled: boolean;
   autoLockMinutes: number;
+  startupState: 'loading' | 'ready' | 'needs_business' | 'failed';
   setActiveBusiness: (id: ID) => void;
   setLanguage: (language: LanguageCode) => void;
   setDateFormat: (format: DateFormatKey) => void;
@@ -26,6 +27,7 @@ interface AppState {
   setCustomRange: (range: DateRange) => void;
   setSyncState: (state: SyncState) => void;
   setSecurity: (patch: Partial<Pick<AppState, 'pinEnabled' | 'biometricEnabled' | 'autoLockMinutes'>>) => void;
+  setStartupState: (startupState: AppState['startupState']) => void;
 }
 
 export const DEFAULT_BUSINESS_ID: ID = 'biz-royal';
@@ -38,10 +40,11 @@ export const useAppStore = create<AppState>((set) => ({
   hideAmounts: false,
   period: 'month',
   customRange: { from: '2026-11-01', to: '2026-11-28' },
-  syncState: 'synced',
+  syncState: 'local',
   pinEnabled: false,
   biometricEnabled: false,
   autoLockMinutes: 5,
+  startupState: 'loading',
   setActiveBusiness: (activeBusinessId) => set({ activeBusinessId }),
   setLanguage: (language) => set({ language }),
   setDateFormat: (dateFormat) => set({ dateFormat }),
@@ -51,6 +54,7 @@ export const useAppStore = create<AppState>((set) => ({
   setCustomRange: (customRange) => set({ customRange, period: 'custom' }),
   setSyncState: (syncState) => set({ syncState }),
   setSecurity: (patch) => set(patch),
+  setStartupState: (startupState) => set({ startupState }),
 }));
 
 export const useIsRTL = (): boolean => useAppStore((s) => s.language === 'ur');
