@@ -2,6 +2,7 @@
 import { CloudAuthClient } from './client';
 import { parseCloudConfig, type CloudConfig } from './config';
 import { memoryStorage, nativeCredentialStorage } from './storage';
+import { createAttachmentTransport } from './attachments/authTransport';
 
 const config: CloudConfig = { enabled: true, url: 'http://127.0.0.1:54321', key: 'sb_publishable_test' };
 const token = { access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 3600 };
@@ -34,6 +35,11 @@ test('disabled and unconfigured clients perform no HTTP requests or session writ
     await expect(client.restore()).rejects.toThrow();
     expect(() => client.refresh()).toThrow();
     await expect(client.getUser()).rejects.toThrow();
+    await expect(client.requestPasswordRecovery('a@b.test')).rejects.toThrow();
+    await expect(client.completePasswordRecovery('a@b.test', '123456', 'password')).rejects.toThrow();
+    await expect(client.confirmSignup('a@b.test', '123456')).rejects.toThrow();
+    await expect(client.requestSignupConfirmation('a@b.test')).rejects.toThrow();
+    await expect(client.requestAuthorized({ url: 'http://127.0.0.1:54321', userId: 'actor', revision: 0 }, '/rest/v1/rpc/finalize_attachment', { method: 'POST' })).rejects.toThrow();
     expect(fetcher).not.toHaveBeenCalled();
     expect(storage.write).not.toHaveBeenCalled();
     expect(storage.read).not.toHaveBeenCalled();
@@ -210,4 +216,262 @@ test('logout cancels sign-in while server user verification is pending', async (
   await rejected;
   expect(await storage.read()).toBeNull();
   expect(client.getStatus().user).toBeNull();
+});
+
+test('recovery requests use only email and no redirect or bearer', async () => {
+  const { client, fetcher } = fixture();
+  await client.optIn();
+  fetcher.mockResolvedValueOnce(reply({}));
+  await client.requestPasswordRecovery(user.email);
+  expect(fetcher.mock.calls[0][0]).toBe(`${config.enabled && config.url}/auth/v1/recover`);
+  expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string)).toEqual({ email: user.email });
+  expect(fetcher.mock.calls[0][1]!.headers).not.toHaveProperty('Authorization');
+});
+
+test('manual recovery verifies a code and account then updates password without persisting credentials', async () => {
+  const { client, fetcher, storage } = fixture();
+  await client.optIn();
+  fetcher.mockResolvedValueOnce(reply(token)).mockResolvedValueOnce(reply(user)).mockResolvedValueOnce(reply(user));
+  await client.completePasswordRecovery(user.email, '123456', 'new-password');
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/verify', '/user', '/user'].map(path => `${config.enabled && config.url}/auth/v1${path}`));
+  expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string)).toEqual({ email: user.email, token: '123456', type: 'recovery' });
+  expect(fetcher.mock.calls[2][1]).toMatchObject({ method: 'PUT', headers: { Authorization: 'Bearer private-access' }, body: JSON.stringify({ password: 'new-password' }) });
+  expect(await storage.read()).toBeNull();
+  expect(client.getStatus().user).toBeNull();
+});
+
+test('recovery rejects bearer URLs, hashes, malformed OTPs and weak passwords without HTTP', async () => {
+  const { client, fetcher } = fixture();
+  await client.optIn();
+  for (const code of ['https://app.test/#access_token=secret', 'a'.repeat(64), '12345', '1234567', '12345x']) await expect(client.completePasswordRecovery(user.email, code, 'new-password')).rejects.toThrow();
+  await expect(client.completePasswordRecovery(user.email, '123456', 'short')).rejects.toThrow();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+test('failed, expired and wrong-account recovery never update password or expose secrets', async () => {
+  for (const response of [reply({ secret: 'private-access' }, 403), reply({}), reply(token)]) {
+    const { client, fetcher, storage } = fixture();
+    await client.optIn();
+    fetcher.mockResolvedValueOnce(response).mockResolvedValueOnce(reply({ ...user, email: 'other@example.test' }));
+    await expect(client.completePasswordRecovery(user.email, '123456', 'new-password')).rejects.not.toThrow('private-access');
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+    expect(await storage.read()).toBeNull();
+  }
+});
+
+test.each(['blur', 'logout'])('%s cancels delayed recovery before password mutation', async (action) => {
+  const { client, fetcher, storage } = fixture();
+  await client.optIn();
+  const delayed = deferred<Response>();
+  fetcher.mockReturnValueOnce(delayed.promise);
+  const completion = client.completePasswordRecovery(user.email, '123456', 'new-password');
+  const rejected = expect(completion).rejects.toThrow('cancelled');
+  if (action === 'logout') await client.signOut(); else client.cancelPasswordRecovery();
+  delayed.resolve(reply(token));
+  await rejected;
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(await storage.read()).toBeNull();
+});
+
+const attachmentActor = 'a7000000-0000-0000-0000-000000000001';
+const attachmentBusiness = 'b7000000-0000-0000-0000-000000000001';
+const attachmentId = 'd7000000-0000-0000-0000-000000000001';
+const uploadPath = `/storage/v1/object/tradebase-attachments/${attachmentBusiness}/businesses/${attachmentBusiness}/${attachmentId}`;
+const downloadPath = uploadPath.replace('/object/', '/object/authenticated/');
+const metadataPath = `/rest/v1/attachment_metadata?business_id=eq.${attachmentBusiness}&id=eq.${attachmentId}&select=*`;
+async function authorizedFixture(expires = 3600) {
+  const f = fixture();
+  await f.client.optIn();
+  f.fetcher.mockResolvedValueOnce(reply({ ...token, expires_in: expires })).mockResolvedValueOnce(reply({ ...user, id: attachmentActor }));
+  await f.client.authenticate(user.email, 'synthetic-password');
+  f.fetcher.mockClear();
+  return { ...f, scope: f.client.captureAccount(), send: createAttachmentTransport(f.client) };
+}
+
+test('real Auth client and attachment transport preserve binary Response and duplicate/denied statuses without token exposure', async () => {
+  const f = await authorizedFixture();
+  const bytes = new Uint8Array([1, 2, 255]).buffer;
+  const binary = { ...reply({}), arrayBuffer: jest.fn(async () => bytes), json: jest.fn() } as unknown as Response;
+  f.fetcher.mockResolvedValueOnce(binary);
+  const response = await f.send(downloadPath, { method: 'GET' }, attachmentActor);
+  expect(response).toBe(binary);
+  expect(await response.arrayBuffer()).toBe(bytes);
+  expect(binary.json).not.toHaveBeenCalled();
+  const [url, init] = f.fetcher.mock.calls[0];
+  expect(url).toBe(`http://127.0.0.1:54321${downloadPath}`);
+  expect(new Headers(init!.headers).get('authorization')).toBe('Bearer private-access');
+  expect(new Headers(init!.headers).get('apikey')).toBe('sb_publishable_test');
+  expect(init).toMatchObject({ redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
+  for (const status of [400, 401, 403, 404, 409, 429, 500]) {
+    const duplicate = reply({}, status);
+    f.fetcher.mockResolvedValueOnce(duplicate);
+    expect(await f.send(uploadPath, { method: 'POST', headers: { 'x-upsert': 'false' }, body: bytes }, attachmentActor)).toBe(duplicate);
+  }
+  expect(f.fetcher).toHaveBeenCalledTimes(8);
+  expect(JSON.stringify(f.client.getStatus())).not.toContain('private-');
+});
+
+test('authorized request accepts only the exact attachment metadata and lifecycle endpoints', async () => {
+  const f = await authorizedFixture();
+  for (const [path, method] of [[metadataPath, 'GET'], ['/rest/v1/attachment_metadata?on_conflict=business_id,id', 'POST'], ['/rest/v1/rpc/finalize_attachment', 'POST'], ['/rest/v1/rpc/archive_attachment', 'POST']]) {
+    const response = reply({}, 204);
+    f.fetcher.mockResolvedValueOnce(response);
+    expect(await f.client.requestAuthorized(f.scope, path, { method, ...(method === 'POST' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}) })).toBe(response);
+  }
+  expect(f.fetcher).toHaveBeenCalledTimes(4);
+});
+
+test('authorized request rejects path bypasses, credential/header overrides and mutable uploads before HTTP or refresh', async () => {
+  const f = await authorizedFixture(1);
+  const valid = { method: 'POST', headers: { 'x-upsert': 'false' } };
+  for (const path of [
+    `https://foreign.test${uploadPath}`, `//foreign.test${uploadPath}`, `/\\foreign.test${uploadPath}`, `/rest/v1/../${uploadPath}`,
+    uploadPath.replace('/businesses/', '/%62usinesses/'), uploadPath.replace('/businesses/', '/businesses/../businesses/'),
+    `${uploadPath}?upsert=true`, `${uploadPath}#fragment`, `${uploadPath}\n`, `${uploadPath}/`,
+    '/auth/v1/user', '/rest/v1/rpc/create_business', '/rest/v1/businesses', `${metadataPath}&limit=1`,
+  ]) await expect(f.client.requestAuthorized(f.scope, path, valid)).rejects.toThrow('not allowed');
+  const rejectedHeaders: Record<string, string>[] = [
+    { 'x-upsert': 'true' }, {}, { 'x-upsert': 'false', Authorization: 'Bearer forbidden' },
+    { 'x-upsert': 'false', APIKEY: 'forbidden' }, { 'x-upsert': 'false', Cookie: 'private=1' },
+    { 'x-upsert': 'false', Host: 'foreign.test' }, { 'x-upsert': 'false', 'x-forwarded-host': 'foreign.test' },
+  ];
+  for (const headers of rejectedHeaders) await expect(f.client.requestAuthorized(f.scope, uploadPath, { method: 'POST', headers })).rejects.toThrow('not allowed');
+  await expect(f.client.requestAuthorized(f.scope, uploadPath, { ...valid, credentials: 'include' })).rejects.toThrow('not allowed');
+  await expect(f.client.requestAuthorized(f.scope, uploadPath, { ...valid, method: 'PUT' })).rejects.toThrow('not allowed');
+  await expect(f.client.requestAuthorized(f.scope, '/rest/v1/attachment_metadata?on_conflict=business_id,id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' } })).rejects.toThrow('not allowed');
+  await expect(f.client.requestAuthorized({ ...f.scope, userId: 'other-account' }, downloadPath, {})).rejects.toThrow('account changed');
+  await expect(f.client.requestAuthorized({ ...f.scope, url: 'https://foreign.test' }, downloadPath, {})).rejects.toThrow('account changed');
+  expect(f.fetcher).not.toHaveBeenCalled();
+});
+
+test('expired attachment requests share normal Auth refresh, pin the generation and copy upload bytes before awaiting', async () => {
+  const f = await authorizedFixture(1);
+  const bytes = new Uint8Array([1, 2]);
+  const headers = new Headers({ 'x-upsert': 'false', 'Content-Type': 'application/pdf' });
+  f.fetcher.mockResolvedValueOnce(reply({ ...token, access_token: 'rotated-access' })).mockResolvedValueOnce(reply({ ...user, id: attachmentActor })).mockResolvedValue(reply({}, 409));
+  const first = f.send(uploadPath, { method: 'POST', headers, body: bytes.buffer }, attachmentActor);
+  const second = f.send(downloadPath, { method: 'GET' }, attachmentActor);
+  bytes.fill(9); headers.set('x-upsert', 'true');
+  await Promise.all([first, second]);
+  expect(f.fetcher.mock.calls.filter(([url]) => String(url).includes('grant_type=refresh_token'))).toHaveLength(1);
+  const writes = f.fetcher.mock.calls.filter(([url]) => String(url).endsWith(uploadPath));
+  expect(writes).toHaveLength(1);
+  expect(Array.from(new Uint8Array(writes[0][1]!.body as ArrayBuffer))).toEqual([1, 2]);
+  expect(new Headers(writes[0][1]!.headers).get('x-upsert')).toBe('false');
+  expect(new Headers(writes[0][1]!.headers).get('authorization')).toBe('Bearer rotated-access');
+  expect(f.client.captureAccount()).toEqual(f.scope);
+});
+
+test('logout denies an interrupted attachment response and repeated stale calls issue no HTTP', async () => {
+  const f = await authorizedFixture();
+  const delayed = deferred<Response>();
+  f.fetcher.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(reply({}, 204));
+  const pending = f.send(downloadPath, { method: 'GET' }, attachmentActor);
+  const rejected = expect(pending).rejects.toThrow('access denied');
+  await f.client.signOut();
+  delayed.resolve(reply({}));
+  await rejected;
+  const calls = f.fetcher.mock.calls.length;
+  for (let attempt = 0; attempt < 2; attempt++) await expect(f.send(downloadPath, { method: 'GET' }, attachmentActor)).rejects.toThrow('access denied');
+  expect(f.fetcher).toHaveBeenCalledTimes(calls);
+});
+
+test('a refreshed session for a different actor cannot dispatch an attachment request', async () => {
+  const f = await authorizedFixture(1);
+  f.fetcher.mockResolvedValueOnce(reply(token)).mockResolvedValueOnce(reply({ ...user, id: attachmentBusiness }));
+  await expect(f.send(downloadPath, { method: 'GET' }, attachmentActor)).rejects.toThrow('access denied');
+  expect(f.fetcher).toHaveBeenCalledTimes(2);
+  expect(f.fetcher.mock.calls.some(([url]) => String(url).includes('/storage/'))).toBe(false);
+});
+
+test('signup code verification uses the existing verified-session acceptance and never persists the code', async () => {
+  const { client, fetcher, storage } = fixture();
+  await client.optIn();
+  fetcher.mockResolvedValueOnce(reply(token)).mockResolvedValueOnce(reply(user));
+  await client.confirmSignup(` ${user.email} `, '123456');
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/verify', '/user'].map(path => `${config.enabled && config.url}/auth/v1${path}`));
+  expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string)).toEqual({ email: user.email, token: '123456', type: 'signup' });
+  expect(fetcher.mock.calls[0][1]!.headers).not.toHaveProperty('Authorization');
+  expect(client.getStatus().user).toEqual(user);
+  expect(await storage.read()).toBe(JSON.stringify({ url: 'http://127.0.0.1:54321', refresh: token.refresh_token }));
+});
+
+test('signup resend is explicit, sends only email/type and accepts no redirect or bearer', async () => {
+  const { client, fetcher } = fixture();
+  await client.optIn();
+  expect(fetcher).not.toHaveBeenCalled();
+  fetcher.mockResolvedValueOnce(reply({}));
+  await client.requestSignupConfirmation(user.email);
+  expect(fetcher.mock.calls[0][0]).toBe(`${config.enabled && config.url}/auth/v1/resend`);
+  expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string)).toEqual({ email: user.email, type: 'signup' });
+  expect(fetcher.mock.calls[0][1]!.headers).not.toHaveProperty('Authorization');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test('signup rejects malformed codes and link credentials without HTTP', async () => {
+  const { client, fetcher } = fixture();
+  await client.optIn();
+  for (const code of ['12345', '1234567', '12345x', 'https://localhost:3000/#access_token=secret', 'a'.repeat(64)]) await expect(client.confirmSignup(user.email, code)).rejects.toThrow('six-digit');
+  await expect(client.requestSignupConfirmation('not-email')).rejects.toThrow('valid cloud email');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+test('expired signup codes, invalid sessions and wrong server accounts never create verified sessions', async () => {
+  for (const response of [reply({ token: 'private-access' }, 403), reply({}), reply(token)]) {
+    const { client, fetcher, storage } = fixture();
+    await client.optIn();
+    fetcher.mockResolvedValueOnce(response).mockResolvedValueOnce(reply({ ...user, email: 'other@example.test' }));
+    await expect(client.confirmSignup(user.email, '123456')).rejects.not.toThrow('private-access');
+    expect(client.getStatus().user).toBeNull();
+    expect(await storage.read()).toBeNull();
+  }
+});
+
+test.each(['blur', 'logout'])('%s cancels signup confirmation while server user verification is pending', async action => {
+  const { client, fetcher, storage } = fixture();
+  await client.optIn();
+  const delayed = deferred<Response>();
+  const started = deferred<void>();
+  fetcher.mockResolvedValueOnce(reply(token)).mockImplementationOnce(() => { started.resolve(); return delayed.promise; });
+  const pending = client.confirmSignup(user.email, '123456');
+  const rejected = expect(pending).rejects.toThrow('cancelled');
+  await started.promise;
+  if (action === 'logout') await client.signOut(); else client.cancelPasswordRecovery();
+  delayed.resolve(reply(user));
+  await rejected;
+  expect(await storage.read()).toBeNull();
+  expect(client.getStatus().user).toBeNull();
+});
+
+test('blur during a signup secure write clears the late credential and never publishes a session', async () => {
+  const delayed = deferred<void>();
+  const started = deferred<void>();
+  let saved: string | null = null;
+  const storage = { read: async () => saved, write: async (value: string) => { started.resolve(); await delayed.promise; saved = value; }, clear: async () => { saved = null; } };
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>().mockResolvedValueOnce(reply(token)).mockResolvedValueOnce(reply(user));
+  const client = new CloudAuthClient(config, storage, fetcher);
+  await client.optIn();
+  const pending = client.confirmSignup(user.email, '123456');
+  const rejected = expect(pending).rejects.toThrow('cancelled');
+  await started.promise;
+  client.cancelPasswordRecovery(); delayed.resolve(); await rejected;
+  expect(saved).toBeNull();
+  expect(client.getStatus().user).toBeNull();
+});
+
+test('logout during refresh stops attachment dispatch; failed transfers and aborted requests never auto-retry', async () => {
+  const f = await authorizedFixture(1);
+  const delayed = deferred<Response>();
+  f.fetcher.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(reply({}, 204));
+  const pending = f.send(downloadPath, { method: 'GET' }, attachmentActor);
+  const rejected = expect(pending).rejects.toThrow('access denied');
+  await f.client.signOut(); delayed.resolve(reply(token)); await rejected;
+  expect(f.fetcher.mock.calls.some(([url]) => String(url).includes('/storage/'))).toBe(false);
+  const active = await authorizedFixture();
+  const aborted = new AbortController(); aborted.abort();
+  await expect(active.client.requestAuthorized(active.scope, downloadPath, { signal: aborted.signal })).rejects.toThrow();
+  expect(active.fetcher).not.toHaveBeenCalled();
+  active.fetcher.mockRejectedValueOnce(new Error('private-access https://private.test'));
+  await expect(active.send(uploadPath, { method: 'POST', headers: { 'x-upsert': 'false' }, body: new Uint8Array([1]).buffer }, attachmentActor)).rejects.toThrow('transfer failed');
+  expect(active.fetcher).toHaveBeenCalledTimes(1);
 });

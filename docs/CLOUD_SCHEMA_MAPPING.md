@@ -1,5 +1,7 @@
 # Local schema v6 to cloud mapping contract
 
+The table observations below record the Phase 3A baseline. Phase 3B's field-level master contract is maintained in [CLOUD_MASTER_COMPATIBILITY.md](CLOUD_MASTER_COMPATIBILITY.md); expanded financial behavior is in [CLOUD_COMMAND_COVERAGE.md](CLOUD_COMMAND_COVERAGE.md). Neither document authorizes import or establishes a tested migration from all 43 local tables. SQLite remains authoritative for the local application.
+
 ## Scope and evidence
 
 Phase 3A starts on `feature/cloud-infrastructure` from accepted local commit `6320bf3`. The local acceptance work remains independently reviewable in draft PR #1. This document describes the local v6 persistence contract and compares it with the **provisional** cloud SQL under `supabase/migrations/20261204000{1,2,3}_*.sql`. Those files are being developed in parallel; table presence below is an observation, not complete column, workflow or authorization parity.

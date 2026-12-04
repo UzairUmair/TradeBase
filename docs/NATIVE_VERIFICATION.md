@@ -6,7 +6,9 @@ TradeBase uses Expo SDK 58 (`expo ~58.1.1`) and React Native 0.88. App identity 
 
 Android automatic backup is explicitly disabled through `android.allowBackup: false`. This requires a new native binary. The SecureStore plugin remains enabled with its default credential exclusions. Inspect the merged manifest and verify device transfer on target Android/OEM versions before claiming that all transfer mechanisms are blocked. This setting does not delete previously retained backups or affect manually shared files. iOS backup policy is unchanged.
 
-The native app lock protects UI access. SQLite and exported backups remain unencrypted; the database is opened and datasets are loaded before the lock boundary mounts. No SQLCipher configuration or database client changes are included. Web has no app lock.
+The native app lock protects UI access. The live SQLite database remains unencrypted; it is opened and datasets are loaded before the lock boundary mounts. Portable `.tbbackup` exports already implement authenticated AES-256-GCM with a separate generated recovery key (`src/services/encryptedBackupService.ts`); this does not encrypt live SQLite. Explicit plaintext `.tbworkspace`/legacy database exports and the pre-restore local recovery archive remain unencrypted. Native encrypted export/restore behavior is still unexecuted and not accepted. No SQLCipher configuration or database client changes are included. Web has no app lock.
+
+All native device/build verification in this report remains **UNEXECUTED / NOT ACCEPTED**. Read-only prerequisite checks are evidence of environment availability only. [Production release blockers](PRODUCTION_RELEASE_BLOCKERS.md) and [sync execution report](SYNC_TEST_REPORT.md) keep the gates separate; Phase 4A requires cloud service acceptance plus explicit owner PowerSync-environment authorization before PowerSync implementation or connection.
 
 Biometric setup requires enrolled strong biometrics, matching the strong-only unlock prompt. Settings PIN fields are cleared when the security store locks and when AppState leaves active, including before a lock has been configured. Strings already passed to an in-flight service call cannot be securely erased from JavaScript memory. Device behavior still requires verification.
 
@@ -18,7 +20,7 @@ This Windows host was checked without reading credentials or authentication stat
 | --- | --- |
 | Node | v26.13.0; SDK 58 documents a minimum of 22.13.x |
 | Local Expo CLI | `node_modules/.bin/expo.cmd` exists |
-| adb, emulator, java, javac | Not on PATH |
+| adb, emulator, sdkmanager, java, javac | Not on PATH (read-only recheck 2026-12-04); no device inventory could be obtained without adb |
 | Android SDK | Standard `%LOCALAPPDATA%\Android\Sdk` adb, emulator, and `platforms\android-37` paths absent |
 | Android Studio bundled Java | Standard `C:\Program Files\Android\Android Studio\jbr\bin\java.exe` absent |
 | JAVA_HOME, ANDROID_HOME, ANDROID_SDK_ROOT | Unconfigured |
@@ -87,8 +89,16 @@ Future implementation prerequisites:
 2. Plan authentication before opening/reading encrypted data, connection lifecycle on lock, and handling already-loaded datasets. UI hiding alone does not revoke a live database connection or erase memory.
 3. Enable `useSQLCipher: true` through the Expo SQLite config plugin only as part of the complete future change, regenerate native projects through CNG, and rebuild. Query `PRAGMA cipher_version` and fail closed if SQLCipher is missing: ordinary SQLite silently ignores `PRAGMA key`. Apply a safely encoded key before schema queries or migrations.
 4. Migrate existing plaintext files atomically with rollback/recovery and integrity validation. A plugin flag and key pragma do not encrypt an existing plaintext database. Account for WAL/SHM files and crash recovery, and preserve a recoverable original until validation succeeds.
-5. Test snapshot serialization, deserialization, and backup APIs against the actual SQLCipher build. Current backup import expects the plaintext SQLite header and current backups are plaintext; do not assume these APIs produce portable encrypted backups after enabling SQLCipher.
-6. Design a versioned, authenticated encrypted backup envelope independently of database encryption. Installed Expo Crypto supports AES-GCM; portable recovery requires an independently recoverable key or a reviewed password KDF strategy. Decrypt/authenticate before existing schema/accounting checks, bound input sizes, and test wrong-key/tampered/truncated files without replacing live data.
+5. Test snapshot serialization, deserialization, and backup APIs against the actual SQLCipher build. Existing inner database validation expects plaintext SQLite format; existing portable `.tbbackup` files wrap the workspace archive in AES-256-GCM. Do not assume SQLite snapshot/backup APIs preserve encryption or remain compatible after SQLCipher is enabled. Plaintext compatibility exports, temporary files, WAL/SHM and retained pre-restore archives need explicit handling.
+6. Preserve and verify the existing versioned authenticated portable envelope independently of database encryption. Its v2 header is authenticated as additional data, with a 12-byte nonce, 16-byte tag and independent 256-bit recovery key; v1 read compatibility is present. Decrypt/authenticate before existing schema/accounting checks, bound input sizes, and test wrong-key/tampered/truncated files without replacing live data. Existing implementation is not evidence of native restore or key-loss recovery execution; see [device recovery](DEVICE_RECOVERY.md).
+
+## PowerSync and SQLCipher compatibility gate
+
+The [future architecture](POWERSYNC_ARCHITECTURE.md) prefers a separate projection DB while preserving Expo SQLite. Current PowerSync RN documentation uses OP-SQLite. Its SQLCipher configuration (`op-sqlite.sqlcipher` and `database.sqliteOptions.encryptionKey`) is distinct from Expo's `useSQLCipher`; neither setting configures the other adapter. OP-SQLite documents potential linking clashes with `expo-sqlite`, especially on iOS. Separate database files do not resolve those clashes. Its `iosSqlite` option cannot be combined with SQLCipher and disables extension loading, so it is not an accepted compatibility fix.
+
+Exact Expo 58/RN 0.88/Expo SQLite/PowerSync/OP-SQLite coexistence with encryption is **unverified**. After the owner gate, pin package/native library versions and prove Android and iOS compilation, correct SQLite symbols/PowerSync extension loading, cipher-version availability through each adapter, correct/wrong/missing-key behavior, open/write/reopen, foreign-key/transaction behavior and backup/restore integrity. Fail closed if the selected cipher is absent; do not rely on an ignored `PRAGMA key`. No automatic plaintext migration, key rotation or irreversible file conversion is authorized by this preparation. Preserve recoverable originals and rehearse injected-crash rollback before any conversion.
+
+On this documentation pass no native build, device installation, cloud build, signing/provisioning access, encryption migration or recovery was performed. JDK and Android tools were unavailable on PATH, the standard SDK/JBR paths were absent and SDK/JDK environment variables were unset. No custom installation directory inventory was attempted.
 
 ## Documentation checked
 

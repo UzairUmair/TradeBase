@@ -1,6 +1,18 @@
 # Test report
 
+## Phase 3B application and actual Auth evidence
+
+On 2026-12-04 the integrated application passed **223 tests across 18 suites** in **50.770 seconds**, clean Expo lint, TypeScript checking, and production web export. These include durable business-creation metadata across actual disk SQLite close/reopen, lost responses, account/project isolation, email-code confirmation/recovery guards, and attachment transfer state and the real Auth-client transport binding with controlled network adapters. Adapter tests do not establish hosted service completion. A fresh Chrome read of the exported `/cloud/account` route showed cloud disabled and **zero Supabase/Auth/PostgREST/Storage resource requests**.
+
+The owner authorized two synthetic email aliases and confirmed them through the actual hosted Supabase email flow. Actual HTTP acceptance then passed sign-in, server identity and `email_confirmed_at`, wrong-password rejection, refresh rotation, refreshed identity, logout, and logged-out refresh rejection for both users. Anonymous business SELECT and create-business RPC returned HTTP 401. The expired-link screenshot was separately investigated: a read-only hosted query showed two confirmed users and zero pending users, followed by those successful HTTP sign-ins. No confirmation bypass was used. Password recovery completion and actual expired-JWT rejection remain pending; [CLOUD_HTTP_ACCEPTANCE.md](CLOUD_HTTP_ACCEPTANCE.md) records exact results and prerequisites.
+
+Phase 3B SQL, incremental upgrade and concurrency results are maintained in [POSTGRESQL_PHASE3B_ACCEPTANCE.md](POSTGRESQL_PHASE3B_ACCEPTANCE.md). Full gates, scope and owner actions are in the [A–N acceptance report](PHASE3B_ACCEPTANCE.md). PowerSync, migration/replacement-device rehearsal, installed Android/iOS acceptance, and live database/file/recovery encryption are unexecuted.
+
+A further Chrome smoke check served the current production export on a fresh loopback origin, `127.0.0.1:8174`, and opened `/cloud/recovery`. It rendered “Recover cloud password”, the local-PIN explanation and cloud-disabled message, with **zero inputs and zero cloud requests**. An initial check on occupied port 8084 reached an older export and was excluded; the current-export check used the newly started repository server.
+
 ## Phase 3A development evidence
+
+The following records the preserved `954a8ad` checkpoint. Its pending-service and lifecycle limitations describe that historical boundary; the Phase 3B section above and linked acceptance records describe the additive implementation.
 
 Cloud work starts from the committed and pushed local acceptance baseline `6320bf3`, reviewed separately in draft PR #1. On 2026-12-04, the combined branch passed **179 tests across 13 suites** in **23.028 seconds**, TypeScript, lint and production web export. The additional 14 tests exercise the optional Auth client's disabled/configuration boundaries, verified sessions, credential handling and logout/refresh races using controlled transport/storage adapters. They do not establish live Supabase Auth success. Browser verification of the disabled account route reported zero Auth/PostgREST requests.
 

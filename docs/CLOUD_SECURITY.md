@@ -1,5 +1,7 @@
 # Cloud ownership and attachment security
 
+This document records migrations 001–003. Additive Phase 3B controls are specified in [roles and lifecycle](CLOUD_ROLE_MATRIX.md), [master compatibility](CLOUD_MASTER_COMPATIBILITY.md), [private attachment transfer](CLOUD_STORAGE.md), and [reporting](CLOUD_REPORTING.md). Apply all ordered migrations for those controls. SQL policy acceptance and [actual HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md) are separate evidence boundaries.
+
 These migrations target genuine Supabase PostgreSQL: `auth.users`, `auth.uid()`, the `anon`/`authenticated` roles, and Storage's `storage.buckets`/`storage.objects` must already exist. Apply migrations in timestamp order with a trusted migration owner. No hosted project, credentials, Auth user provisioning, or application integration is performed by these files.
 
 ## Ownership contract (migration 001)

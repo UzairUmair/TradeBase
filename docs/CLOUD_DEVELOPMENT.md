@@ -12,6 +12,12 @@ The preferred complete environment is the official local Supabase stack. On Wind
 
 The current Windows environment has no Docker runtime. A separate native PostgreSQL instance can establish SQL behavior, RLS, triggers, transactional command handling and independent-session locking. `supabase/tests/bootstrap-native.sql` supplies clearly identified test interfaces for service-owned `auth` and `storage` schemas. This file is a test harness, never a Supabase deployment migration. It does not emulate an Auth server, validate real JWT signatures, send email, store object bytes or implement Storage/PostgREST HTTP endpoints.
 
+## Authorized hosted development target
+
+On 2026-12-04 the owner explicitly authorized the existing **TradeBase** project (`rkwkthhdjbxkmypsvbic`) as disposable development with no real business data. This replaces the proposed `tradebase-dev` name for this session only. Chrome showed the owner's organization on the Free plan. A read-only database preflight returned PostgreSQL 17.12, zero public tables, zero Auth users, zero Storage buckets/objects, and no `supabase_migrations` schema. The dashboard's `main / Production` branch label is its default branch label; the owner's explicit development designation is recorded here and must not be inferred for other projects.
+
+The lead applied migrations 001–008 through Chrome's Supabase SQL editor and verified successful execution, after final integrated acceptance of the additive migrations. A hosted catalog read found the lifecycle, attachment and category tables, report/reconciliation RPCs, and zero business-scoped tables missing RLS. The test-only bootstrap was never sent to Supabase. [Deployment record](HOSTED_DEVELOPMENT_DEPLOYMENT.md) identifies the exact source hashes and the migration-history reconciliation needed before future CLI deployment. Deployment does not establish full parity or Gate A acceptance. See [HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md) for actual service results and remaining prerequisites. No paid plan, compute change or PowerSync environment was provisioned.
+
 ## Native PostgreSQL SQL acceptance
 
 Use a disposable PostgreSQL 17 server bound to `127.0.0.1` and a temporary SCRAM password file outside the repository. No Windows service or system-wide installation is required. After checking the official binary distribution checksum, initialize with `initdb --auth=scram-sha-256 --pwfile=<private-file>` and start with `pg_ctl -o "-h 127.0.0.1 -p 55432"`. Restrict the runtime directory to the current Windows user.
@@ -22,7 +28,7 @@ Run from the repository:
 ./scripts/check-cloud.ps1 -PgBin '<portable-postgres>/pgsql/bin' -PasswordFile '<private-password-file>'
 ```
 
-The runner connects only to loopback, creates two uniquely named `tradebase_test_` databases, applies the harness and ordered migrations transactionally, and runs ownership, financial and storage-policy SQL acceptance in each. It stops on the first error and retains the databases for inspection. It never resets an existing database. Session passwords are supplied through a temporary process environment and restored afterward; they are not printed or committed.
+The runner connects only to loopback, creates two uniquely named `tradebase_test_` databases, applies the harness and migrations 001–008 transactionally, and requires all nine SQL acceptance suites in each. `-BaselineOnly` explicitly selects the original 001–003 boundary. It stops on the first error and retains the databases for inspection. It never resets an existing database. Session passwords are supplied through a temporary process environment and restored afterward; they are not printed or committed. The separate upgrade and lifecycle-concurrency runners are described in [Phase 3B PostgreSQL acceptance](POSTGRESQL_PHASE3B_ACCEPTANCE.md).
 
 These dry runs are fresh-database migration tests, not proof that reapplying a migration is safe, that a hosted project's extensions match, or that existing production data can be upgraded. Application command idempotency is a separate test.
 
