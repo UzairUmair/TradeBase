@@ -4,6 +4,7 @@ import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { AppText, AppTextInput, AppButton as Button, Card, EmptyState, ScreenContainer } from '@/components/ui';
 import { BarChart } from '@/components/charts/BarChart';
 import { useData, useFormatters, useDataActions } from '@/hooks/useData';
+import { AccountCorrections, CorrectionPanel } from './CorrectionPanel';
 import * as select from '@/mock/selectors';
 import { returnValue } from '@/mock/select/core';
 import { todayLocal } from '@/utils/localDate';
@@ -62,7 +63,7 @@ export function FinanceScreen({ area, mode = 'index' }: {
         return <Reports mode={mode}/>;
     if (create)
         return <FinanceForm key={`${db.business.id}-${area}-${mode}-${id}`} area={area} mode={mode} id={id}/>;
-    const rows = area === 'payments' ? db.payments.map(p => ({ id: p.id, name: p.number, detail: `${p.date} · ${p.direction === 'in' ? 'Received' : 'Paid'} · ${p.method} · ${p.status}`, amount: p.amount, kind: p.direction })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || e.recurring).map(e => ({ id: e.id, name: e.title, detail: `${e.date} · ${db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? 'Other'} · ${e.payee}`, amount: e.amount, kind: e.categoryId })) : area === 'accounts' ? db.accounts.map(a => ({ id: a.id, name: a.name, detail: `${a.type} · ${a.maskedNumber ?? a.provider ?? ''}`, amount: select.accountBalance(db, a.id), kind: a.type })) : db.returns.map(r => ({ id: r.id, name: r.number, detail: `${r.date} · ${r.type} return · ${r.reason.replace(/_/g, ' ')} · ${r.settlement}`, amount: returnValue(r), kind: r.type }));
+    const rows = area === 'payments' ? db.payments.map(p => ({ id: p.id, name: p.number, detail: `${p.date} · ${p.direction === 'in' ? 'Received' : 'Paid'} · ${p.method} · ${p.status}`, amount: p.amount, kind: p.direction })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || (e.recurring && e.state !== 'reversed')).map(e => ({ id: e.id, name: e.title, detail: `${e.date} · ${db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? 'Other'} · ${e.payee} · ${e.state ?? 'posted'}`, amount: e.amount, kind: e.categoryId })) : area === 'accounts' ? db.accounts.map(a => ({ id: a.id, name: a.name, detail: `${a.type} · ${a.maskedNumber ?? a.provider ?? ''}`, amount: select.accountBalance(db, a.id), kind: a.type })) : db.returns.map(r => ({ id: r.id, name: r.number, detail: `${r.date} · ${r.type} return · ${r.reason.replace(/_/g, ' ')} · ${r.settlement}`, amount: returnValue(r), kind: r.type }));
     const selected = id ? rows.find(r => r.id === id) : undefined;
     if (id && !selected)
         return <Shell heading="Record not found"><EmptyState title="This record is unavailable" message="Switch back to its business or choose another record."/></Shell>;
@@ -71,25 +72,29 @@ export function FinanceScreen({ area, mode = 'index' }: {
         return <Shell heading={mode === 'receipt' ? 'Payment receipt' : mode === 'credit-note' ? 'Credit note' : selected.name}>
             <Line {...selected} amount={f.money(selected.amount)}/>
             {area === 'accounts' ? select.accountTransactions(db, id).map(t => <Line key={t.id} name={t.refNumber || t.description} detail={`${t.date} · ${t.description}`} amount={`${t.direction === 'in' ? '+' : '−'} ${f.money(t.amount)}`}/>) : area === 'returns' ? db.returns.find(r => r.id === id)?.items.map(i => <Line key={i.lineId} name={i.name} detail={`${i.qty} × ${f.money(i.unitPrice)} · ${i.restock ? 'Restocked' : 'Not restocked'}`}/>) : null}
-            {area === 'expenses' && <Button label="Edit expense" onPress={() => go(`/expenses/${id}/edit`)}/>}
+            {area === 'expenses' && <CorrectionPanel key={`${db.business.id}:${id}`} originalType="expense" originalId={id}/>}
+            {area === 'accounts' && <AccountCorrections key={`${db.business.id}:${id}`} accountId={id}/>}
             {area === 'payments' && <>
                 <AppText>{payment?.note || 'No additional notes'}</AppText>
-                {payment?.kind === 'refund' ? <AppText>Refund settled against {payment.partyType} credit.</AppText> : <><AppText>Allocated: {f.money(payment?.allocations.reduce((s, a) => s + a.amount, 0) ?? 0)}</AppText><Button label="Allocate payment" onPress={() => go(`/payments/allocate?id=${id}`)}/></>}
+                {payment?.kind === 'opening_settlement' ? <AppText>Settles historical opening debt. This payment has no reusable advance to allocate.</AppText> : payment?.kind === 'refund' ? <AppText>Refund settled against {payment.partyType} credit.</AppText> : <><AppText>Allocated: {f.money(payment?.allocations.reduce((s, a) => s + a.amount, 0) ?? 0)}</AppText><Button label="Allocate payment" onPress={() => go(`/payments/allocate?id=${id}`)}/></>}
                 <Button label="View receipt" variant="secondary" onPress={() => go(`/payments/${id}/receipt`)}/>
             </>}
             {area === 'returns' && mode !== 'credit-note' && <Button label="View credit note" onPress={() => go(`/returns/${id}/credit-note`)}/>}
             {(area === 'payments' || area === 'returns') && <ExportDocumentButton kind={area === 'payments' ? 'payment' : 'return'} id={id}/>}
+            {area === 'payments' && payment?.kind !== 'refund' && payment?.status === 'completed' && <CorrectionPanel key={`${db.business.id}:${id}`} originalType="payment" originalId={id}/>}
         </Shell>;
     }
     if (mode === 'categories')
-        return <Shell heading="Expense categories">{db.expenseCategories.map(c => <Line key={c.id} name={c.name} amount={f.money(db.expenses.filter(e => e.categoryId === c.id).reduce((s, e) => s + e.amount, 0))}/>)}</Shell>;
+        return <Shell heading="Expense categories">{db.expenseCategories.map(c => <Line key={c.id} name={c.name} amount={f.money(db.expenses.filter(e => e.categoryId === c.id && e.state !== 'reversed').reduce((s, e) => s + e.amount, 0))}/>)}</Shell>;
     if (mode === 'outstanding')
         return <Reports mode="receivables"/>;
     if (mode === 'closing')
         return <Shell heading="Account closing balances"><AppText>As of {f.date(todayLocal())}. Transfers move money between accounts.</AppText>{rows.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)}/>)}</Shell>;
     const visible = rows.filter(r => (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
+    const reversedExpenseIds = new Set(db.expenses.filter(e => e.state === 'reversed').map(e => e.id));
+    const activeTotal = visible.reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
     const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding', 'refund'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
-    return <Shell heading={mode === 'index' ? title(area) : title(mode)}><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={title(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View><AppTextInput label="Search records" value={search} onChangeText={setSearch}/><Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: 'All' }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/><AppText>{visible.length} records · {f.money(visible.reduce((s, r) => s + r.amount, 0))}</AppText>{visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title="No matching records" message="Try another filter or create a record."/>}</Shell>;
+    return <Shell heading={mode === 'index' ? title(area) : title(mode)}><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={title(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View><AppTextInput label="Search records" value={search} onChangeText={setSearch}/><Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: 'All' }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/><AppText>{visible.length} records · {f.money(activeTotal)}{area === 'expenses' ? ' active' : ''}</AppText>{visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title="No matching records" message="Try another filter or create a record."/>}</Shell>;
 }
 function FinanceForm({ area, mode, id }: {
     area: Area;
@@ -160,7 +165,7 @@ function FinanceForm({ area, mode, id }: {
     }
     if (saved)
         return <Shell heading="Saved on this device"><AppText>The record and its related postings have been saved to the local database.</AppText><Button label="View records" onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
-    if (mode === 'edit') return <Shell heading="Posted expense"><AppText>Posted expenses are immutable. Expense correction is not yet available.</AppText><Button label="View expenses" onPress={() => router.replace('/expenses')}/></Shell>;
+    if (mode === 'edit') return <Shell heading="Correct posted expense">{existing ? <CorrectionPanel key={`${db.business.id}:${existing.id}`} originalType="expense" originalId={existing.id}/> : <AppText>Expense unavailable.</AppText>}<Button label="View expenses" onPress={() => router.replace('/expenses')}/></Shell>;
     return <Shell heading={title(mode === 'new' ? `New ${area.slice(0, -1)}` : mode)}>
         <AppTextInput label="Date (YYYY-MM-DD)" value={transactionDate} onChangeText={setTransactionDate}/>
         {area !== 'returns' && <AppTextInput label={area === 'expenses' || (area === 'accounts' && mode === 'new') ? 'Name' : 'Note'} value={name} onChangeText={setName}/>}

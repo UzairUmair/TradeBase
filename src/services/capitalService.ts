@@ -3,6 +3,7 @@ import { newUuid } from '@/database/ids';
 import { DomainError } from '@/domain/errors';
 import { postJournal } from '@/repositories/journalRepository';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import { assertPostingDateOpen } from './postingSupport';
 
 /** A real owner contribution, distinct from sales revenue and customer payments. */
 export async function recordOwnerContribution(input: {
@@ -19,6 +20,7 @@ export async function recordOwnerContribution(input: {
     const now = new Date().toISOString();
     const completed = await beginOperation(tx, { ...input, operationType: 'capital.contribute', now });
     if (completed) return JSON.parse(completed.resultJson!) as { id: string; entryNumber: string };
+    await assertPostingDateOpen(tx, input);
     const account = await tx.getFirstAsync<{ accountKey: string }>(
       `SELECT a.system_key AS accountKey FROM financial_accounts f
        JOIN chart_of_accounts a ON a.business_id=f.business_id AND a.id=f.ledger_account_id

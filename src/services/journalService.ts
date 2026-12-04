@@ -4,6 +4,7 @@ import { reverseJournalLines, type JournalLine } from '@/domain/accounting/journ
 import { DomainError } from '@/domain/errors';
 import { postJournal } from '@/repositories/journalRepository';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import { assertPostingDateOpen } from './postingSupport';
 
 /** Correct posted history by appending an exact reversal; the source stays immutable. */
 export async function reverseJournal(input: {
@@ -18,6 +19,7 @@ export async function reverseJournal(input: {
     const now = new Date().toISOString();
     const completed = await beginOperation(tx, { ...input, operationType: `journal.reverse:${input.journalId}`, now });
     if (completed) return JSON.parse(completed.resultJson!) as { id: string; entryNumber: string };
+    await assertPostingDateOpen(tx, input);
     const source = await tx.getFirstAsync<{ id: string }>(
       "SELECT id FROM journal_entries WHERE business_id=? AND id=? AND state='posted'", input.businessId, input.journalId,
     );

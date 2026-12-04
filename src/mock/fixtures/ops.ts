@@ -1,5 +1,5 @@
 import type {
-  AppNotification, AuditRecord, BackupEntry, Dataset, DeviceSession, Employee, ISODate, ISODateTime, SyncConflict,
+  AppNotification, AuditRecord, BackupEntry, Dataset, Employee, ISODate, ISODateTime, SyncConflict,
   SyncHistoryEntry, SyncQueueItem,
 } from '@/types';
 import { DEMO_TODAY, addDays, diffDays, formatDayMonth, formatMoney } from '@/utils/format';

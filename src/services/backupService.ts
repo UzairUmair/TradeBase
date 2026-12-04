@@ -1,9 +1,14 @@
 import * as SQLite from 'expo-sqlite';
 import { CURRENT_SCHEMA_VERSION, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
 import { checkDatabaseIntegrity } from '@/database/integrity';
+import { retainRecoverySnapshot } from './fileTransport';
+import { attachmentRows, assertAttachmentEntity } from './attachmentService';
+import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
+import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_TOTAL_BYTES, verifyAttachment } from './attachmentValidation';
+import { decodeWorkspaceArchive, encodeWorkspaceArchive, isWorkspaceArchive, type ArchiveFile } from './workspaceArchive';
 
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
-export interface BackupPreview { businesses: { id: string; name: string }[]; schemaVersion: number; bytes: number }
+export interface BackupPreview { businesses: { id: string; name: string }[]; schemaVersion: number; bytes: number; externalAttachments: 'included' | 'excluded'; attachmentCount: number; recoveryLocation?: string }
 export interface BackupEvent { at: string; action: 'export_requested' | 'restored'; name: string }
 
 export async function backupHistory(): Promise<BackupEvent[]> {
@@ -36,39 +41,99 @@ async function validateSnapshot(source: Database, current: Database, bytes: numb
   if (version?.version !== CURRENT_SCHEMA_VERSION) throw new Error('Backup schema version does not match this app.');
   const schema = (db: Database) => db.getAllAsync("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
   if (JSON.stringify(await schema(source)) !== JSON.stringify(await schema(current))) throw new Error('Backup structure does not match TradeBase.');
+  const migrationRows = (db: Database) => db.getAllAsync('SELECT version,name FROM schema_migrations ORDER BY version');
+  if (JSON.stringify(await migrationRows(source)) !== JSON.stringify(await migrationRows(current))) throw new Error('Backup migration history does not match this app.');
   if (!(await checkDatabaseIntegrity(source)).ok) throw new Error('Backup failed database or accounting integrity checks.');
   const businesses = await source.getAllAsync<{ id: string; name: string }>('SELECT id,name FROM businesses WHERE archived_at IS NULL ORDER BY name');
-  return { businesses, schemaVersion: version.version, bytes };
+  return { businesses, schemaVersion: version.version, bytes, externalAttachments: 'excluded', attachmentCount: 0 };
+}
+
+async function collectFiles(db: Database, supplied?: ArchiveFile[]): Promise<ArchiveFile[]> {
+  const rows = await attachmentRows(db);
+  if (rows.length > MAX_ATTACHMENT_COUNT) throw new Error('Too many attachments for a portable backup.');
+  const files = new Map<string,Uint8Array>(); const provided = supplied && new Map(supplied.map(f => [f.key,f.bytes]));
+  let total = 0;
+  for (const row of rows) {
+    await assertAttachmentEntity(db,row.business_id,row.entity_type,row.entity_id);
+    const bytes = files.get(row.storage_key) ?? (provided ? provided.get(row.storage_key) : await readAttachmentBytes(row.storage_key));
+    if (!bytes) throw new Error('Backup is missing a referenced attachment.');
+    await verifyAttachment(row,bytes);
+    if (!files.has(row.storage_key)) { total += bytes.length; files.set(row.storage_key,bytes); }
+    if (total > MAX_ATTACHMENT_TOTAL_BYTES) throw new Error('Attachment bytes exceed the 64 MiB backup limit.');
+  }
+  if (provided && provided.size !== files.size) throw new Error('Backup contains unreferenced attachment files.');
+  return Array.from(files,([key,bytes]) => ({ key,bytes }));
+}
+
+/** Versioned binary archive with bounded JSON manifest; all registered files, including archived ones. */
+export async function createWorkspaceBackup(): Promise<Uint8Array> {
+  return withQueuedConnection(async db => {
+    const bytes = await db.serializeAsync(); const source = await openSnapshot(bytes);
+    try { await validateSnapshot(source,db,bytes.length); return await encodeWorkspaceArchive(bytes,await collectFiles(source)); }
+    finally { await source.closeAsync(); }
+  });
 }
 
 /** Entire workspace, including all businesses. No encryption or external file delivery is implied. */
 export async function createBackup(): Promise<Uint8Array> {
   return withQueuedConnection(async db => {
-    if (!(await checkDatabaseIntegrity(db)).ok) throw new Error('Database integrity checks failed; backup was not generated.');
+    if ((await attachmentRows(db)).length) throw new Error('Use an attachment-inclusive workspace backup; raw database export would omit files.');
     const bytes = await db.serializeAsync();
     if (bytes.length > MAX_BACKUP_BYTES) throw new Error('Workspace exceeds the 32 MiB backup limit.');
+    const snapshot = await openSnapshot(bytes);
+    try { await validateSnapshot(snapshot, db, bytes.length); }
+    finally { await snapshot.closeAsync(); }
     return bytes;
   });
 }
 
 export async function previewBackup(bytes: Uint8Array): Promise<BackupPreview> {
   return withQueuedConnection(async current => {
-    const source = await openSnapshot(bytes);
-    try { return await validateSnapshot(source, current, bytes.length); }
+    const archive = isWorkspaceArchive(bytes) ? await decodeWorkspaceArchive(bytes) : null;
+    const source = await openSnapshot(archive?.database ?? bytes);
+    try {
+      const preview = await validateSnapshot(source, current, bytes.length);
+      const rows = await attachmentRows(source);
+      if (archive) await collectFiles(source,archive.files);
+      else if (rows.length) throw new Error('Raw database restore cannot recover attachment bytes. Choose an inclusive workspace backup.');
+      return { ...preview, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
+    }
     finally { await source.closeAsync(); }
   });
 }
 
 /** Only call after an explicit UI confirmation: this replaces the whole workspace. */
-export async function restoreBackup(bytes: Uint8Array): Promise<BackupPreview> {
+export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw?: boolean } = {}): Promise<BackupPreview> {
   return withQueuedConnection(async current => {
-    const source = await openSnapshot(bytes);
+    const archive = isWorkspaceArchive(bytes) ? await decodeWorkspaceArchive(bytes) : null;
+    const source = await openSnapshot(archive?.database ?? bytes);
     try {
       const preview = await validateSnapshot(source, current, bytes.length);
+      const rows = await attachmentRows(source);
+      if (!archive && rows.length) throw new Error('Raw database restore cannot recover attachment bytes.');
+      if (!archive && !options.allowLegacyRaw) throw new Error('Explicitly allow legacy raw database restore before continuing.');
+      const files = archive ? await collectFiles(source,archive.files) : [];
+      const recoveryBytes = await current.serializeAsync();
+      if (recoveryBytes.length > MAX_BACKUP_BYTES) throw new Error('Current workspace exceeds the recovery snapshot limit; restore stopped.');
+      const recoveryArchive = await encodeWorkspaceArchive(recoveryBytes,await collectFiles(current));
+      const recoveryLocation = await retainRecoverySnapshot(recoveryArchive);
+      // Stage and read back every immutable key BEFORE the DB becomes live. Old files
+      // are never deleted, so interruption here cannot break the current workspace.
+      for (const file of files) await storeAttachmentBytes(file.key,file.bytes);
       // SQLite's backup API copies in a transaction and rolls back an incomplete copy.
-      await SQLite.backupDatabaseAsync({ sourceDatabase: source, destDatabase: current });
-      await current.execAsync('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
-      return preview;
+      try {
+        await SQLite.backupDatabaseAsync({ sourceDatabase: source, destDatabase: current });
+        await current.execAsync('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
+      } catch {
+        const recovery = await openSnapshot(recoveryBytes);
+        try {
+          await SQLite.backupDatabaseAsync({ sourceDatabase: recovery, destDatabase: current });
+          await current.execAsync('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
+        } catch { throw new Error(`Restore failed and automatic rollback failed. The original workspace recovery snapshot is retained at ${recoveryLocation}`); }
+        finally { await recovery.closeAsync(); }
+        throw new Error(`Restore failed; the original workspace was recovered. Recovery snapshot retained at ${recoveryLocation}`);
+      }
+      return { ...preview, recoveryLocation, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
     } finally { await source.closeAsync(); }
   });
 }

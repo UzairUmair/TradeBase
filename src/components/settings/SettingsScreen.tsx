@@ -16,12 +16,35 @@ import { useBusiness, useBusinesses, useDataActions } from "@/hooks/useData";
 import { toast } from "@/stores/uiStore";
 import { BackupPanel } from './BackupPanel';
 import { SecurityPanel } from './SecurityPanel';
+import { BusinessSetupScreen } from './BusinessSetupScreen';
+import { PartyManagementPanel } from './PartyManagementPanel';
+import { DocumentPreferencesPanel } from './DocumentPreferencesPanel';
+
+const pageAliases: Record<string, string> = {
+  invoice: 'invoices', 'invoice-config': 'invoices', 'date-format': 'currency',
+  'business-edit': 'business', profile: 'business', 'pin-setup': 'pin',
+  manual: 'backup', recovery: 'restore', checklist: 'complete',
+};
+const deferred: Record<string, { title: string; message: string }> = {
+  appearance: { title: 'Appearance', message: 'The app currently uses its built-in theme. Theme selection is not available.' },
+  inventory: { title: 'Inventory preferences', message: 'Negative stock is blocked. Inventory settings are not editable here. Manage units and categories from Products.' },
+  queue: { title: 'Cloud upload queue', message: 'Cloud synchronization is not configured. There are no queued uploads. Use local backup export to keep a copy.' },
+  settings: { title: 'Backup settings', message: 'Backups are manual exports of the whole workspace. Automatic backups are not configured.' },
+  'sync-settings': { title: 'Cloud sync settings', message: 'Cloud synchronization is not configured. No records are uploaded.' },
+  employees: { title: 'Employees', message: 'Employee accounts and shared access are not available. This is a local workspace.' },
+  invite: { title: 'Invite employees', message: 'Invitations are not available. This workspace has no cloud account or shared users.' },
+  permissions: { title: 'Permissions', message: 'Role-based access permissions are not available. App lock protects access to this device workspace.' },
+  roles: { title: 'Roles', message: 'User roles are not available in the local workspace.' },
+  sessions: { title: 'Sessions', message: 'Remote sessions are not available. Records are stored locally on this device.' },
+};
 
 const titles: Record<string, string> = {
   index: "Settings",
   business: "Business profile",
   businesses: "Your businesses",
   invoices: "Invoice preferences",
+  'document-preferences': 'Payment, tax & numbering',
+  'payment-methods': 'Payment, tax & numbering',
   language: "Language & region",
   currency: "Currency & formatting",
   notifications: "Notifications",
@@ -41,6 +64,13 @@ const titles: Record<string, string> = {
   complete: "Your workspace is ready",
 };
 export function SettingsScreen({ page }: { page: string }) {
+  const businessId = useAppStore(state => state.activeBusinessId);
+  const resolved = pageAliases[page] ?? page;
+  if (resolved === 'business') return <BusinessSetupScreen key={businessId} edit />;
+  return <SettingsContent key={`${businessId}-${resolved}`} page={resolved} />;
+}
+
+function SettingsContent({ page }: { page: string }) {
   const app = useAppStore();
   const business = useBusiness();
   const businesses = useBusinesses();
@@ -97,7 +127,7 @@ export function SettingsScreen({ page }: { page: string }) {
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save business profile"); }
   };
   return (
-    <ScreenContainer header={<AppHeader title={titles[page] ?? page} />}>
+    <ScreenContainer header={<AppHeader title={titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
       <Card tone="mint">
         <AppText variant="caption">
           Local workspace · Business records are saved on this device.
@@ -105,24 +135,20 @@ export function SettingsScreen({ page }: { page: string }) {
       </Card>
       {page === "index" && (
         <>
-          {Object.entries(titles)
-            .filter(([key]) =>
-              [
-                "business",
-                "businesses",
-                "invoices",
-                "language",
-                "currency",
-                "notifications",
-                "privacy",
-                "help",
-                "about",
-              ].includes(key),
-            )
-            .map(([key, title]) => link(title, `/settings/${key}`))}
+          {[
+            ['Business profile', '/settings/business'], ['Your businesses', '/settings/businesses'],
+            ['Invoice preferences', '/settings/invoice'], ['Language & region', '/settings/language'],
+            ['Currency & formatting', '/settings/currency'], ['Notifications', '/notifications/preferences'],
+            ['Privacy & data', '/settings/privacy'], ['Manage contacts', '/settings/master-records'],
+            ['Opening balances', '/settings/opening-balances'], ['Settle opening debt', '/settings/opening-settlements'], ['Database health', '/settings/database-health'],
+            ['Manage warehouses', '/settings/warehouses'],
+            ['Products, services, categories & units', '/settings/catalog'],
+            ['Payment, tax & numbering', '/settings/document-preferences'],
+            ['Accounting periods', '/accounting-periods'],
+            ['Help & support', '/settings/help'], ['About', '/settings/about'],
+          ].map(([title, path]) => link(title, path))}
           {link("Security", "/security")}
           {link("Backup & sync", "/backup")}
-          {link("Manage businesses", "/settings/businesses")}
         </>
       )}
       {["business", "setup-business"].includes(page) && (
@@ -162,7 +188,12 @@ export function SettingsScreen({ page }: { page: string }) {
             Prefix: {business.invoicePrefix} · Default tax:{" "}
             {business.defaultTaxRate}%
           </AppText>
-          <AppButton label="Save preferences" onPress={saveBusiness} />
+          <AppButton label="Save preferences" onPress={async () => {
+            try { await actions.patchBusiness({ defaultNotes: notes }); toast.success('Invoice notes saved on this device'); }
+            catch (cause) { toast.error(cause instanceof Error ? cause.message : 'Could not save invoice notes'); }
+          }} />
+          {link('Edit prefix and default tax', '/settings/business')}
+          {link('Payment methods and document numbering', '/settings/document-preferences')}
         </>
       )}
       {["language", "preferences"].includes(page) && (
@@ -288,8 +319,9 @@ export function SettingsScreen({ page }: { page: string }) {
         <>
           <AppText variant="h2">Start with your local records</AppText>
           <AppText>
-            New businesses start with zero balances. Record owner contributions in Accounts and stock receipts in Purchases. A dedicated opening receivables/payables and inventory migration workflow is not yet available.
+            New businesses start with zero balances. Use Opening balances to record balances brought forward, or record new owner contributions in Accounts and stock receipts in Purchases.
           </AppText>
+          {link('Record opening balances', '/settings/opening-balances')}
           {businesses.map((b) => (
             <AppButton
               key={b.id}
@@ -298,7 +330,7 @@ export function SettingsScreen({ page }: { page: string }) {
                onPress={() => actions.switchBusiness(b.id).catch(() => toast.error('Could not switch business'))}
             />
           ))}
-          {link("Continue", "/(setup)/complete")}
+          {link("Continue", "/(setup)/checklist")}
         </>
       )}
       {page === "complete" && (
@@ -312,6 +344,10 @@ export function SettingsScreen({ page }: { page: string }) {
           />
         </>
       )}
+      {page === 'master-records' && <>{link('Manage products, services, categories & units', '/settings/catalog')}<PartyManagementPanel /></>}
+      {['document-preferences', 'payment-methods'].includes(page) && <DocumentPreferencesPanel businessId={business.id} />}
+      {deferred[page] && <><Card><AppText variant="h2">{deferred[page].title}</AppText><AppText>{deferred[page].message}</AppText></Card>{link('Local backup', '/backup')}{link('Security', '/security')}</>}
+      {!titles[page] && !deferred[page] && !['master-records', 'biometric', 'auto-lock', 'lock'].includes(page) && <AppText>This setting is not available in the local workspace.</AppText>}
     </ScreenContainer>
   );
 }

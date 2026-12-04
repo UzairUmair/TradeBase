@@ -14,6 +14,7 @@ const config: ExpoConfig = {
   ios: { supportsTablet: true, bundleIdentifier: brand.bundleId },
   android: {
     package: brand.bundleId,
+    allowBackup: false,
     adaptiveIcon: {
       backgroundColor: brand.assets.iconBackground,
       foregroundImage: brand.assets.adaptiveForeground,

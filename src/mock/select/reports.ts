@@ -11,6 +11,7 @@ import { periodMetrics, monthlySeries } from './metrics';
 import { receivablesTotal, payablesTotal } from './parties';
 import { inRange, previousRange, rangeDays } from './periods';
 import { byRange, saleReturnLines, salesLines } from './sales';
+import { expenseEffects } from './expenses';
 
 // ---------- profit & loss ----------
 
@@ -34,7 +35,7 @@ const pnlParts = (db: Dataset, range: DateRange) => {
   }
   const returns = sum(saleReturnLines(db).filter((l) => inRange(l.date, range)).map((l) => l.subtotal));
   const expenses = new Map<ID, number>();
-  for (const e of db.expenses) if (inRange(e.date, range)) expenses.set(e.categoryId, (expenses.get(e.categoryId) ?? 0) + e.amount);
+  for (const e of db.expenses) for (const effect of expenseEffects(e)) if (inRange(effect.date, range)) expenses.set(e.categoryId, (expenses.get(e.categoryId) ?? 0) + effect.amount);
   return { product, service, returns, cogs: periodMetrics(db, range).cogs, expenses };
 };
 
@@ -294,7 +295,10 @@ export const generalLedger = byRange((db, range): GeneralLedger => {
     else post(p.id, p.date, p.number, route, `Payment to ${p.partyId ? ix.suppliers.get(p.partyId)?.name ?? '' : 'supplier'}`, [['Accounts Payable', p.amount, 0], [acct(p.accountId), 0, p.amount]]);
   }
   for (const e of db.expenses) {
-    post(e.id, e.date, e.number, `/expenses/${e.id}`, e.title, [[ix.expenseCategories.get(e.categoryId)?.name ?? 'Expenses', e.amount, 0], [acct(e.accountId), 0, e.amount]]);
+    for (const effect of expenseEffects(e)) {
+      const amount = Math.abs(effect.amount); const reversal = effect.amount < 0;
+      post(reversal ? `${e.id}-reversal` : e.id, effect.date, e.number, `/expenses/${e.id}`, `${reversal ? 'Reversal: ' : ''}${e.title}`, [[ix.expenseCategories.get(e.categoryId)?.name ?? 'Expenses', reversal ? 0 : amount, reversal ? amount : 0], [acct(e.accountId), reversal ? amount : 0, reversal ? 0 : amount]]);
+    }
   }
   for (const t of db.transfers) post(t.id, t.date, t.number, `/accounts/${t.toAccountId}`, t.note || 'Account transfer', [[acct(t.toAccountId), t.amount, 0], [acct(t.fromAccountId), 0, t.amount]]);
   for (const a of db.accountAdjustments) {

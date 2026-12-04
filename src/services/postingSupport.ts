@@ -13,13 +13,20 @@ export function assertPositiveMinor(value: number): void {
   if (!Number.isSafeInteger(value) || value <= 0) throw new DomainError('INVALID_MONEY', 'Amount must be a positive safe integer in minor units.');
 }
 
+/** Must run inside the posting transaction, after completed-operation lookup. */
+export async function assertPostingDateOpen(tx: DatabaseTransaction, input: Pick<PostingContext, 'businessId' | 'transactionDate'>): Promise<void> {
+  assertDate(input.transactionDate);
+  const period = await tx.getFirstAsync<{ startDate: string; endDate: string }>("SELECT start_date AS startDate,end_date AS endDate FROM accounting_periods WHERE business_id=? AND status='closed' AND ? BETWEEN start_date AND end_date LIMIT 1", input.businessId, input.transactionDate);
+  if (period) throw new Error(`Accounting period ${period.startDate} to ${period.endDate} is closed. Reopen it before posting.`);
+}
+
 export async function startPosting<T>(tx: DatabaseTransaction, input: PostingContext, action: string, now: string): Promise<{ saved?: T; currencyCode: string }> {
   const completed = await beginOperation(tx, { ...input, operationType: action, now });
   if (completed?.state === 'completed') {
     if (!completed.resultJson) throw new Error('Completed operation is missing its result.');
     return { saved: JSON.parse(completed.resultJson) as T, currencyCode: '' };
   }
-  assertDate(input.transactionDate);
+  await assertPostingDateOpen(tx, input);
   const business = await tx.getFirstAsync<{ currencyCode: string }>('SELECT currency_code AS currencyCode FROM businesses WHERE id=? AND archived_at IS NULL', input.businessId);
   if (!business) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable.');
   return business;

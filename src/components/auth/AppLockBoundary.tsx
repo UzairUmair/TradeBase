@@ -21,9 +21,14 @@ export function AppLockBoundary({ children }: { children: React.ReactNode }) {
     return () => { active = false; };
   }, [attempt]);
   useEffect(() => {
+    return useSecurityStore.subscribe((state, previous) => {
+      if (state.status !== 'unlocked' && state.status !== previous.status) setPin('');
+    });
+  }, []);
+  useEffect(() => {
     lastInteraction.current = Date.now();
     const listener = AppState.addEventListener('change', state => {
-      if (state !== 'active') { backgroundAt.current ??= Date.now(); setCovered(true); }
+      if (state !== 'active') { setPin(''); backgroundAt.current ??= Date.now(); setCovered(true); }
       else {
         if (config && backgroundAt.current !== null && Date.now() - backgroundAt.current >= config.autoLockMinutes * 60000) useSecurityStore.setState({ status: 'locked' });
         backgroundAt.current = null; setCovered(false);

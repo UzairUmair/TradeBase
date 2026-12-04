@@ -79,7 +79,7 @@ const activityRows = memo((db): (ActivityRow & { sort: string })[] => {
     push({ id: `act-${p.id}`, kind: incoming ? 'payment_in' : 'payment_out', title: incoming ? `Payment received · ${p.number}` : `Payment made · ${p.number}`, subtitle: `${who} · ${PAYMENT_METHOD_LABELS[p.method]}`, amount: p.amount, direction: incoming ? 'in' : 'out', date: p.date, route: `/payments/${p.id}` }, p.number);
   }
   for (const e of db.expenses) {
-    push({ id: `act-${e.id}`, kind: 'expense', title: e.title, subtitle: `${ix.expenseCategories.get(e.categoryId)?.name ?? 'Expense'} · ${e.number}`, amount: e.amount, direction: 'out', date: e.date, route: `/expenses/${e.id}` }, e.number);
+    push({ id: `act-${e.id}`, kind: 'expense', title: `${e.state === 'reversed' ? 'Reversed · ' : ''}${e.title}`, subtitle: `${ix.expenseCategories.get(e.categoryId)?.name ?? 'Expense'} · ${e.number}`, amount: e.amount, direction: e.state === 'reversed' ? 'neutral' : 'out', date: e.date, route: `/expenses/${e.id}` }, e.number);
   }
   for (const r of db.returns) {
     const sale = r.type === 'sale';

@@ -11,7 +11,7 @@ jest.mock('expo-crypto', () => {
   const crypto = jest.requireActual<{ randomBytes: (length: number) => Uint8Array; createHash: (algorithm: string) => { update: (text: string) => { digest: (encoding: string) => string } } }>('node:crypto');
   return { CryptoDigestAlgorithm: { SHA256: 'sha256' }, getRandomBytesAsync: async (length: number) => crypto.randomBytes(length), digestStringAsync: async (_algorithm: string, text: string) => crypto.createHash('sha256').update(text).digest('hex') };
 });
-jest.mock('expo-local-authentication', () => ({ hasHardwareAsync: jest.fn(async () => true), isEnrolledAsync: jest.fn(async () => true), authenticateAsync: jest.fn(async () => ({ success: true })) }));
+jest.mock('expo-local-authentication', () => ({ SecurityLevel: { NONE: 0, SECRET: 1, BIOMETRIC_WEAK: 2, BIOMETRIC_STRONG: 3 }, hasHardwareAsync: jest.fn(async () => true), isEnrolledAsync: jest.fn(async () => true), getEnrolledLevelAsync: jest.fn(async () => 3), authenticateAsync: jest.fn(async () => ({ success: true })) }));
 
 beforeEach(async () => { jest.restoreAllMocks(); await SecureStore.deleteItemAsync('tradebase.local-lock.v1'); });
 
@@ -59,4 +59,23 @@ test('biometric unlock checks enrollment and success rather than a preference al
 test('unreadable credential records fail closed and never silently disable the lock', async () => {
   await SecureStore.setItemAsync('tradebase.local-lock.v1', '{"version":1}');
   await expect(loadSecurityConfig()).rejects.toThrow('could not be read');
+});
+
+test.each([
+  LocalAuthentication.SecurityLevel.NONE,
+  LocalAuthentication.SecurityLevel.SECRET,
+  LocalAuthentication.SecurityLevel.BIOMETRIC_WEAK,
+])('biometric setup rejects enrollment level %s without enabling it or changing the PIN', async level => {
+  await configureLocalLock({ currentPin: '', newPin: '123456', biometricEnabled: false, autoLockMinutes: 5 });
+  jest.mocked(LocalAuthentication.getEnrolledLevelAsync).mockResolvedValueOnce(level);
+  await expect(configureLocalLock({ currentPin: '123456', newPin: '654321', biometricEnabled: true, autoLockMinutes: 1 })).rejects.toThrow('Enroll strong biometrics');
+  expect(await loadSecurityConfig()).toEqual({ biometricEnabled: false, autoLockMinutes: 5 });
+  await unlockWithPin('123456');
+  await expect(unlockWithBiometrics()).rejects.toThrow('not enabled');
+});
+
+test('missing biometric hardware rejects setup without creating a lock', async () => {
+  jest.mocked(LocalAuthentication.hasHardwareAsync).mockResolvedValueOnce(false);
+  await expect(configureLocalLock({ currentPin: '', newPin: '123456', biometricEnabled: true, autoLockMinutes: 5 })).rejects.toThrow('Enroll biometrics');
+  expect(await loadSecurityConfig()).toBeNull();
 });

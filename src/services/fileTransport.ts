@@ -3,6 +3,23 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 import { newUuid } from '@/database/ids';
 
+/** Separate app-private file, never overwritten by workspace replacement. */
+export async function retainRecoverySnapshot(bytes: Uint8Array): Promise<string> {
+  const file = new File(Paths.document, `tradebase-recovery-${newUuid()}.tbworkspace`);
+  file.create();
+  await file.write(bytes);
+  const saved = await file.bytes();
+  if (saved.length !== bytes.length || !saved.every((byte, index) => byte === bytes[index])) throw new Error('Recovery snapshot could not be verified; restore stopped.');
+  return file.uri;
+}
+
+export async function loadLatestRecoverySnapshot(): Promise<{ name: string; bytes: Uint8Array } | null> {
+  const files = Paths.document.list().filter((entry): entry is File => entry instanceof File && /^tradebase-recovery-.*\.(db|tbworkspace)$/.test(entry.name));
+  files.sort((a, b) => (b.creationTime ?? 0) - (a.creationTime ?? 0));
+  const file = files[0];
+  return file ? { name: file.name, bytes: await file.bytes() } : null;
+}
+
 export async function deliverFile(name: string, content: string | Uint8Array, mimeType: string): Promise<void> {
   if (!await Sharing.isAvailableAsync()) throw new Error('File sharing is unavailable on this device.');
   const file = new File(Paths.cache, `${newUuid()}-${name.replace(/[^a-zA-Z0-9._-]/g, '_')}`);

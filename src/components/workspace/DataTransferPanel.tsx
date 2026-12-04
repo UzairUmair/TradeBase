@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { AppButton, AppText, AppTextInput, Card } from '@/components/ui';
 import { useData, useDataActions } from '@/hooks/useData';
 import { commitImport, exportRecords, importTemplate, previewImport, type ExportKind, type ImportKind, type ImportPreview } from '@/services/dataTransferService';
-import { deliverFile, pickLocalFile } from '@/services/fileTransport';
+import { deliverFile } from '@/services/fileTransport';
+import { FilePicker } from '@/components/ui/FilePicker';
 import { newUuid } from '@/database/ids';
 import { todayLocal } from '@/utils/localDate';
 
@@ -32,7 +33,9 @@ export function DataTransferPanel({ page }: { page: string }) {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{kinds.map(value => <AppButton key={value} label={value} size="sm" variant={kind === value ? 'primary' : 'secondary'} onPress={() => { setKind(value); updateText(''); }}/>)}</View>
       {direction === 'import' ? <>
         <AppButton label="Download CSV template" variant="secondary" onPress={() => run(() => deliverFile(`tradebase-${kind}-template.csv`, importTemplate(kind as ImportKind), 'text/csv'))}/>
-        <AppButton label="Choose CSV file" variant="secondary" onPress={() => run(async () => { const file = await pickLocalFile(2 * 1024 * 1024); if (file) updateText(new TextDecoder('utf-8', { fatal: true }).decode(file.bytes)); })}/>
+        <FilePicker label="Choose CSV file" maxBytes={2 * 1024 * 1024} accept=".csv,text/csv" disabled={busy}
+          onPickStart={() => { setPreview(null); setError(''); setMessage(''); }} onError={cause => setError(cause.message)}
+          onPick={file => run(async () => { updateText(new TextDecoder('utf-8', { fatal: true }).decode(file.bytes)); })}/>
         <AppTextInput label="CSV text" value={text} onChangeText={updateText} multiline/>
         <AppButton label="Validate and preview" loading={busy} onPress={() => run(async () => setPreview(await previewImport(db.business.id, kind as ImportKind, text)))}/>
         {preview && <Card>

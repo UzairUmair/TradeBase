@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { AppButton, AppText, AppTextInput } from '@/components/ui';
 import { configureLocalLock, disableLocalLock, LOCAL_LOCK_SUPPORTED } from '@/services/securityService';
 import { useSecurityStore } from '@/stores/securityStore';
@@ -9,6 +10,16 @@ export function SecurityPanel() {
   const [biometric, setBiometric] = useState(config?.biometricEnabled ?? false); const [minutes, setMinutes] = useState(config?.autoLockMinutes ?? 5);
   const [busy, setBusy] = useState(false); const lock = useRef(false);
   const [error, setError] = useState(''); const [message, setMessage] = useState('');
+  useEffect(() => {
+    const clearPins = () => { setCurrentPin(''); setNewPin(''); setConfirmPin(''); };
+    const unsubscribe = useSecurityStore.subscribe((state, previous) => {
+      if (state.status !== 'unlocked' && state.status !== previous.status) clearPins();
+    });
+    const listener = AppState.addEventListener('change', state => {
+      if (state !== 'active') clearPins();
+    });
+    return () => { unsubscribe(); listener.remove(); };
+  }, []);
   const run = async (disable: boolean) => {
     if (lock.current) return; lock.current = true; setBusy(true); setError(''); setMessage('');
     try {

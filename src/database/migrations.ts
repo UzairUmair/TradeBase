@@ -3,6 +3,9 @@
  * immutable after release. All money columns are integer currency minor units;
  * quantities are integer milli-units. IDs are locally generated UUIDv4 values.
  */
+import { attachmentMigration } from './attachmentMigration';
+import { catalogVariantsMigration } from './catalogVariantsSchema';
+
 export interface Migration {
   version: number;
   name: string;
@@ -864,4 +867,52 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX journal_party_control ON journal_lines(business_id,party_type,party_id,account_id);
     `,
   },
+  {
+    version: 4,
+    name: 'enforced_accounting_period_locks',
+    sql: `
+      CREATE TABLE accounting_periods (
+        id TEXT PRIMARY KEY NOT NULL,
+        business_id TEXT NOT NULL REFERENCES businesses(id),
+        start_date TEXT NOT NULL CHECK(length(start_date)=10 AND date(start_date,'+0 days') IS NOT NULL AND date(start_date,'+0 days')=start_date),
+        end_date TEXT NOT NULL CHECK(length(end_date)=10 AND date(end_date,'+0 days') IS NOT NULL AND date(end_date,'+0 days')=end_date AND end_date>=start_date),
+        status TEXT NOT NULL CHECK(status IN ('closed','reopened')),
+        authority_name TEXT NOT NULL CHECK(length(trim(authority_name))>0),
+        reason TEXT NOT NULL CHECK(length(trim(reason))>0),
+        closed_at TEXT NOT NULL,
+        reopened_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(business_id,start_date,end_date)
+      );
+      CREATE INDEX accounting_period_lock_date ON accounting_periods(business_id,status,start_date,end_date);
+      CREATE TRIGGER accounting_period_no_overlap BEFORE INSERT ON accounting_periods
+      WHEN EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=NEW.business_id AND p.start_date<=NEW.end_date AND p.end_date>=NEW.start_date)
+      BEGIN SELECT RAISE(ABORT,'accounting periods cannot overlap'); END;
+      CREATE TRIGGER accounting_period_boundaries_immutable BEFORE UPDATE ON accounting_periods
+      WHEN NEW.id<>OLD.id OR NEW.business_id<>OLD.business_id OR NEW.start_date<>OLD.start_date OR NEW.end_date<>OLD.end_date
+      BEGIN SELECT RAISE(ABORT,'accounting period boundaries are immutable'); END;
+      CREATE TRIGGER accounting_period_no_delete BEFORE DELETE ON accounting_periods
+      BEGIN SELECT RAISE(ABORT,'accounting period history cannot be deleted'); END;
+      CREATE TRIGGER journal_period_lock_insert BEFORE INSERT ON journal_entries
+      WHEN EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=NEW.business_id AND p.status='closed' AND NEW.transaction_date BETWEEN p.start_date AND p.end_date)
+      BEGIN SELECT RAISE(ABORT,'Accounting period is closed. Reopen it before posting.'); END;
+      CREATE TRIGGER journal_period_lock_update BEFORE UPDATE ON journal_entries
+      WHEN EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=NEW.business_id AND p.status='closed' AND NEW.transaction_date BETWEEN p.start_date AND p.end_date)
+        OR EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=OLD.business_id AND p.status='closed' AND OLD.transaction_date BETWEEN p.start_date AND p.end_date)
+      BEGIN SELECT RAISE(ABORT,'Accounting period is closed. Reopen it before posting.'); END;
+      CREATE TRIGGER stock_period_lock_insert BEFORE INSERT ON stock_movements
+      WHEN EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=NEW.business_id AND p.status='closed' AND NEW.transaction_date BETWEEN p.start_date AND p.end_date)
+      BEGIN SELECT RAISE(ABORT,'Accounting period is closed. Reopen it before posting.'); END;
+      CREATE TRIGGER stock_period_lock_update BEFORE UPDATE ON stock_movements
+      WHEN EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=OLD.business_id AND p.status='closed' AND OLD.transaction_date BETWEEN p.start_date AND p.end_date)
+        OR EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=NEW.business_id AND p.status='closed' AND NEW.transaction_date BETWEEN p.start_date AND p.end_date)
+      BEGIN SELECT RAISE(ABORT,'Accounting period is closed. Reopen it before posting.'); END;
+      CREATE TRIGGER stock_period_lock_delete BEFORE DELETE ON stock_movements
+      WHEN EXISTS (SELECT 1 FROM accounting_periods p WHERE p.business_id=OLD.business_id AND p.status='closed' AND OLD.transaction_date BETWEEN p.start_date AND p.end_date)
+      BEGIN SELECT RAISE(ABORT,'Accounting period is closed. Reopen it before posting.'); END;
+    `,
+  },
+  attachmentMigration,
+  catalogVariantsMigration,
 ];

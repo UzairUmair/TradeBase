@@ -1,4 +1,4 @@
-import i18n from 'i18next';
+import i18n, { use as registerPlugin } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 import { brand } from '@/config/brand';
@@ -19,7 +19,7 @@ export const LANGUAGES = [
  * partially translated namespace never shows a raw key.
  */
 if (!i18n.isInitialized) {
-  i18n.use(initReactI18next).init({
+  registerPlugin(initReactI18next).init({
     resources: { en, ur },
     lng: 'en',
     fallbackLng: 'en',

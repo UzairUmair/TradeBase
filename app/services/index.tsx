@@ -6,6 +6,7 @@ import {
   AppText,
   AppTextInput,
   Card,
+  FinancialAmount,
   ScreenContainer,
   StatusBadge,
 } from "@/components/ui";
@@ -18,7 +19,7 @@ export default function Screen() {
   );
   return (
     <ScreenContainer header={<AppHeader title="Services" />}>
-      <AppText>Service catalog · session-only demo data.</AppText>
+      <AppText>Service catalog · saved on this device.</AppText>
       <AppButton
         label="Add service"
         onPress={() => router.push("/services/new")}
@@ -32,6 +33,7 @@ export default function Screen() {
       {rows.map((service) => (
         <Card key={service.id}>
           <AppText variant="h3">{service.name}</AppText>
+          <FinancialAmount value={service.rate} />
           <AppText>
             {service.code} ·{" "}
             {data.categories.find(
@@ -39,14 +41,15 @@ export default function Screen() {
             )?.name ?? "General"}
           </AppText>
           <AppText>
-            {service.rateUnit} · Tax {service.taxRate}%
+            {data.units.find(unit => unit.id === service.unitId)?.short ?? 'service'} · Tax {service.taxRate}%
           </AppText>
           <StatusBadge label={service.status} status={service.status} />
+          <AppButton label={`Edit ${service.name}`} variant="secondary" onPress={() => router.push(`/services/${service.id}/edit` as never)} />
         </Card>
       ))}
       {!rows.length && (
         <Card>
-          <AppText>No services found in this demo business.</AppText>
+          <AppText>No services found in this business.</AppText>
         </Card>
       )}
     </ScreenContainer>

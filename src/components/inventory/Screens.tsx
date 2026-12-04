@@ -16,6 +16,7 @@ import {
 } from '@/components/ui';
 import { ProductThumb } from '@/components/brand/ProductThumb';
 import { useData, useDataActions } from '@/hooks/useData';
+import { CorrectionPanel } from '@/components/finance/CorrectionPanel';
 import {
   productViews,
   stockOf,
@@ -35,6 +36,7 @@ import { newUuid } from '@/database/ids';
 import { postPurchase } from '@/services/purchaseService';
 import { postStockChange } from '@/services/stockService';
 import { createWarehouse } from '@/services/warehouseService';
+import { createOrUpdateCatalogItem, createOrUpdateParty } from '@/services/masterDataService';
 import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { calculateInvoice, parseMinorUnits } from '@/domain/money';
@@ -47,9 +49,6 @@ const warehouseStock = (db: Dataset, product: string, warehouse: string) =>
 const go = (path: string) => router.push(path as Href);
 const options = (items: { id: string; name: string }[]) =>
   items.map((x) => ({ value: x.id, label: x.name }));
-const number = (value: string) => (value.trim() === '' ? NaN : Number(value));
-const valid = (...values: number[]) =>
-  values.every((n) => Number.isFinite(n) && n >= 0);
 function Frame({
   title,
   children,
@@ -325,45 +324,44 @@ export function ProductForm() {
   const [unit, setUnit] = useState(p?.unitId ?? db.units[0]?.id ?? '');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const operationId = useRef(newUuid());
+  const savedId = useRef<string | null>(null);
+  const [formBusinessId] = useState(db.business.id);
   const save = async () => {
+    if (busy.current) return;
     if (
       !name.trim() ||
       !sku.trim() ||
       !category ||
       !unit ||
-      !valid(number(cost), number(price), number(threshold))
+      !cost.trim() || !price.trim() || !threshold.trim()
     )
       return setError(
         'Enter a name, SKU, category, unit and valid non-negative amounts.',
       );
     if (
-      db.products.some(
+      !savedId.current && db.products.some(
         (x) => x.id !== id && x.sku.toLowerCase() === sku.trim().toLowerCase(),
       )
     )
       return setError('This SKU is already used.');
-    const patch = {
-      name: name.trim(),
-      sku: sku.trim(),
-      purchasePrice: number(cost),
-      retailPrice: number(price),
-      lowStockThreshold: number(threshold),
-      categoryId: category,
-      unitId: unit,
-    };
+    busy.current = true;
     setSaving(true);
     try {
-      await actions.saveCatalogItem({
-        itemType: 'product', name: patch.name, sku: patch.sku, barcode: p?.barcode ?? '', categoryId: category, unitId: unit,
-        description: p?.description ?? '', purchasePriceMinor: Math.round(number(cost) * 100), retailPriceMinor: Math.round(number(price) * 100),
-        wholesalePriceMinor: Math.round((p?.wholesalePrice ?? number(price)) * 100), minimumPriceMinor: Math.round((p?.minPrice ?? 0) * 100),
-        taxRateBps: Math.round((p?.taxRate ?? 0) * 100), tracksInventory: true, lowStockMilli: Math.round(number(threshold) * 1000),
-      }, p?.id);
+      if (db.business.id !== formBusinessId) throw new Error('The active business changed. Reopen this form before saving.');
+      if (!savedId.current) savedId.current = await createOrUpdateCatalogItem(formBusinessId, {
+        itemType: 'product', name: name.trim(), sku: sku.trim(), barcode: p?.barcode ?? '', categoryId: category, unitId: unit,
+        description: p?.description ?? '', purchasePriceMinor: parseMinorUnits(cost), retailPriceMinor: parseMinorUnits(price),
+        wholesalePriceMinor: parseMinorUnits(String(p?.wholesalePrice ?? price)), minimumPriceMinor: parseMinorUnits(String(p?.minPrice ?? 0)),
+        taxRateBps: parseMinorUnits(String(p?.taxRate ?? db.business.defaultTaxRate)), tracksInventory: p?.tracksInventory ?? true, lowStockMilli: parseMinorUnits(threshold, 3),
+      }, p?.id, operationId.current);
+      await actions.refresh();
       toast.success('Product saved on this device');
       router.back();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save product.');
-    } finally { setSaving(false); }
+      setError(`${savedId.current ? 'Saved locally. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not save product.'}`);
+    } finally { busy.current = false; setSaving(false); }
   };
   if (id && !p)
     return (
@@ -407,7 +405,7 @@ export function ProductForm() {
       />
       <AppText color="textMuted">
         New products start with zero stock. Use a stock adjustment or receive a
-        purchase to add units.
+        purchase to add units. Unit and inventory tracking cannot change after document or stock history exists.
       </AppText>
       <ErrorText text={error} />
       <AppButton label="Save product" loading={saving} onPress={save} />
@@ -831,6 +829,7 @@ export function PurchasesScreen({
                 />
                 <AppText>{p.notes}</AppText>
                 <ExportDocumentButton kind="purchase" id={p.id}/>
+                {!preview && p.state === 'final' && <CorrectionPanel key={`${db.business.id}:${p.id}`} originalType="purchase" originalId={p.id}/>}
                 {p.state === 'draft' ? (
                   <InfoBanner tone="warning" title="Prototype draft" message="This draft is not posted to SQLite. Create a new purchase to record stock and supplier balance locally." />
                 ) : (
@@ -1142,6 +1141,11 @@ export function SupplierForm() {
   const [city, setCity] = useState(s?.city ?? '');
   const [address, setAddress] = useState(s?.address ?? '');
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const operationId = useRef(newUuid());
+  const savedId = useRef<string | null>(null);
+  const [formBusinessId] = useState(db.business.id);
   if (id && !s)
     return (
       <Frame title="Supplier not found">
@@ -1168,7 +1172,9 @@ export function SupplierForm() {
       <ErrorText text={error} />
       <AppButton
         label="Save supplier"
+        loading={saving}
         onPress={async () => {
+          if (busy.current) return;
           if (!name.trim()) return setError('Supplier name is required.');
           if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
             return setError('Enter a valid email or leave it blank.');
@@ -1180,11 +1186,15 @@ export function SupplierForm() {
             city: city.trim(),
             address: address.trim(),
           };
+          busy.current = true; setSaving(true);
           try {
-            await actions.saveParty('supplier', { ...patch, paymentTermsDays: s?.paymentTermsDays ?? 30, notes: s?.notes ?? '' }, s?.id);
+            if (db.business.id !== formBusinessId) throw new Error('The active business changed. Reopen this form before saving.');
+            if (!savedId.current) savedId.current = await createOrUpdateParty(formBusinessId, 'supplier', { ...patch, paymentTermsDays: s?.paymentTermsDays ?? 30, notes: s?.notes ?? '' }, s?.id, operationId.current);
+            await actions.refresh();
             toast.success('Supplier saved on this device');
             router.back();
-          } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save supplier.'); }
+          } catch (cause) { setError(`${savedId.current ? 'Saved locally. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not save supplier.'}`); }
+          finally { busy.current = false; setSaving(false); }
         }}
       />
     </Frame>

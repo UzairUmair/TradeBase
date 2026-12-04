@@ -27,6 +27,7 @@ import { totalFunds } from './accounts';
 import { inRange, periodRange, previousRange } from './periods';
 import { byRange, saleReturnLines, salesLines } from './sales';
 import { todayLocal } from '@/utils/localDate';
+import { expenseEffects } from './expenses';
 
 export interface DayAgg {
   sales: number;
@@ -78,11 +79,13 @@ export const dailyAggregates = memo((db): Map<ISODate, DayAgg> => {
   for (const l of saleReturnLines(db)) day(l.date).cogs -= l.restockedCost;
   for (const p of db.purchases) if (p.state === 'final') day(p.date).purchases += docTotals(p).taxable;
   for (const e of db.expenses) {
-    day(e.date).expenses += e.amount;
-    day(e.date).cashPaid += e.amount;
+    for (const effect of expenseEffects(e)) {
+      day(effect.date).expenses += effect.amount;
+      day(effect.date).cashPaid += effect.amount;
+    }
   }
   for (const p of db.payments) {
-    if (p.status !== 'completed') continue;
+    if (p.status !== 'completed' || p.kind === 'opening_advance_application') continue;
     if (p.direction === 'in') day(p.date).cashReceived += p.amount;
     else day(p.date).cashPaid += p.amount;
   }
@@ -333,7 +336,7 @@ export const salesByProduct = byRange((db, range): BreakdownRow[] => {
 export const salesByPaymentMethod = byRange((db, range): BreakdownRow[] => {
   const m: Acc = new Map();
   for (const p of db.payments) {
-    if (p.direction === 'in' && p.status === 'completed' && inRange(p.date, range)) bump(m, p.method, PAYMENT_METHOD_LABELS[p.method], p.amount, p.id);
+    if (p.direction === 'in' && p.status === 'completed' && p.kind !== 'opening_advance_application' && inRange(p.date, range)) bump(m, p.method, PAYMENT_METHOD_LABELS[p.method], p.amount, p.id);
   }
   return toRows(m);
 });
@@ -341,13 +344,13 @@ export const salesByPaymentMethod = byRange((db, range): BreakdownRow[] => {
 export const expensesByCategory = byRange((db, range): BreakdownRow[] => {
   const ix = indexOf(db);
   const m: Acc = new Map();
-  for (const e of db.expenses) if (inRange(e.date, range)) bump(m, e.categoryId, ix.expenseCategories.get(e.categoryId)?.name ?? 'Other', e.amount, e.id);
+  for (const e of db.expenses) for (const effect of expenseEffects(e)) if (inRange(effect.date, range)) bump(m, e.categoryId, ix.expenseCategories.get(e.categoryId)?.name ?? 'Other', effect.amount, e.id);
   return toRows(m);
 });
 
 export const expensesByAccount = byRange((db, range): BreakdownRow[] => {
   const ix = indexOf(db);
   const m: Acc = new Map();
-  for (const e of db.expenses) if (inRange(e.date, range)) bump(m, e.accountId, ix.accounts.get(e.accountId)?.name ?? 'Account', e.amount, e.id);
+  for (const e of db.expenses) for (const effect of expenseEffects(e)) if (inRange(effect.date, range)) bump(m, e.accountId, ix.accounts.get(e.accountId)?.name ?? 'Account', effect.amount, e.id);
   return toRows(m);
 });

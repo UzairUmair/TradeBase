@@ -39,7 +39,10 @@ export function configureLocalLock(input: SecurityConfig & { currentPin: string;
     const previous = await read();
     if (previous) await verify(previous, input.currentPin);
     if (![1, 5, 15].includes(input.autoLockMinutes)) throw new Error('Choose a supported auto-lock interval.');
-    if (input.biometricEnabled && (!await LocalAuthentication.hasHardwareAsync() || !await LocalAuthentication.isEnrolledAsync())) throw new Error('Enroll biometrics in device settings before enabling biometric unlock.');
+    if (input.biometricEnabled) {
+      if (!await LocalAuthentication.hasHardwareAsync() || !await LocalAuthentication.isEnrolledAsync()) throw new Error('Enroll biometrics in device settings before enabling biometric unlock.');
+      if (await LocalAuthentication.getEnrolledLevelAsync() !== LocalAuthentication.SecurityLevel.BIOMETRIC_STRONG) throw new Error('Enroll strong biometrics, such as a fingerprint or supported 3D face scan, before enabling biometric unlock.');
+    }
     if (!previous && !input.newPin) throw new Error('Choose a six-digit PIN.');
     let value = previous;
     if (input.newPin) {

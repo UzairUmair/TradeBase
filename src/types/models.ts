@@ -240,7 +240,7 @@ export interface Payment {
   number: string;
   /** Actual cash direction; refunds reverse the normal direction for the party. */
   direction: 'in' | 'out';
-  kind?: 'payment' | 'refund';
+  kind?: 'payment' | 'refund' | 'opening_settlement' | 'opening_advance_application';
   partyType?: 'customer' | 'supplier' | 'other';
   partyId: ID | null;
   date: ISODate;
@@ -267,6 +267,10 @@ export interface Expense {
   payee: string;
   notes: string;
   hasReceipt: boolean;
+  /** Legacy sample records omit state and are treated as posted. */
+  state?: 'posted' | 'reversed';
+  /** Accounting date of the contra journal, rather than the wall-clock save time. */
+  reversalDate?: ISODate;
   recurring?: { frequency: 'weekly' | 'monthly' | 'quarterly' | 'yearly'; nextDate: ISODate };
 }
 

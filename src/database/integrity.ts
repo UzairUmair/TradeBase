@@ -56,17 +56,39 @@ export async function checkDatabaseIntegrity(db: Database): Promise<IntegrityRep
     const party = customer ? 'customer' : 'supplier';
     const control = customer ? 'accounts_receivable' : 'accounts_payable';
     const rows = await db.getAllAsync<{ businessId: string; id: string; expected: number; actual: number }>(`
-      WITH party_keys AS (
-        SELECT business_id,id FROM ${customer ? 'customers' : 'suppliers'}
+      WITH allocated AS (
+        SELECT a.business_id,a.${docKey} AS document_id,SUM(a.amount_minor) AS amount
+        FROM payment_allocations a JOIN payments p ON p.business_id=a.business_id AND p.id=a.payment_id
+        WHERE p.state='posted' AND a.${docKey} IS NOT NULL GROUP BY a.business_id,a.${docKey}
+      ), returned AS (
+        SELECT business_id,${docKey} AS document_id,SUM(total_minor) AS amount
+        FROM ${returns} GROUP BY business_id,${docKey}
+      ), documents AS (
+        SELECT d.business_id,d.${partyKey} AS party_id,SUM(MAX(0,d.total_minor-COALESCE(p.amount,0)-COALESCE(r.amount,0))) AS amount
+        FROM ${table} d LEFT JOIN allocated p ON p.business_id=d.business_id AND p.document_id=d.id
+        LEFT JOIN returned r ON r.business_id=d.business_id AND r.document_id=d.id
+        WHERE d.state='finalized' GROUP BY d.business_id,d.${partyKey}
+      ), openings AS (
+        SELECT business_id,entity_id AS party_id,SUM(amount_minor) AS amount FROM opening_balances
+        WHERE entity_type='${party}' AND amount_minor>0 GROUP BY business_id,entity_id
+      ), controls AS (
+        SELECT l.business_id,l.party_id,
+          SUM(${customer ? 'l.debit_minor-l.credit_minor' : 'l.credit_minor-l.debit_minor'}) AS amount,
+          SUM(CASE WHEN j.source_type='opening_settlement' OR original.source_type='opening_settlement'
+            THEN ${customer ? 'l.debit_minor-l.credit_minor' : 'l.credit_minor-l.debit_minor'} ELSE 0 END) AS opening_effect
+        FROM journal_lines l JOIN journal_entries j ON j.business_id=l.business_id AND j.id=l.journal_entry_id
+        JOIN chart_of_accounts a ON a.business_id=l.business_id AND a.id=l.account_id
+        LEFT JOIN journal_entries original ON original.business_id=j.business_id AND original.id=j.reversal_of_id
+        WHERE l.party_type='${party}' AND a.system_key='${control}' AND j.state='posted'
+        GROUP BY l.business_id,l.party_id
       )
       SELECT k.business_id AS businessId,k.id,
-      COALESCE((SELECT SUM(MAX(0,d.total_minor
-        - COALESCE((SELECT SUM(a.amount_minor) FROM payment_allocations a JOIN payments p ON p.business_id=a.business_id AND p.id=a.payment_id WHERE a.business_id=d.business_id AND a.${docKey}=d.id AND p.state='posted'),0)
-        - COALESCE((SELECT SUM(r.total_minor) FROM ${returns} r WHERE r.business_id=d.business_id AND r.${docKey}=d.id),0)))
-        FROM ${table} d WHERE d.business_id=k.business_id AND d.${partyKey}=k.id AND d.state='finalized'),0)
-      + COALESCE((SELECT SUM(o.amount_minor) FROM opening_balances o WHERE o.business_id=k.business_id AND o.entity_type='${party}' AND o.entity_id=k.id AND o.amount_minor>0),0) AS expected,
-      COALESCE((SELECT SUM(${customer ? 'l.debit_minor-l.credit_minor' : 'l.credit_minor-l.debit_minor'}) FROM journal_lines l JOIN journal_entries j ON j.business_id=l.business_id AND j.id=l.journal_entry_id JOIN chart_of_accounts a ON a.business_id=l.business_id AND a.id=l.account_id WHERE l.business_id=k.business_id AND l.party_type='${party}' AND l.party_id=k.id AND a.system_key='${control}' AND j.state='posted'),0) AS actual
-      FROM party_keys k`);
+        COALESCE(d.amount,0)+COALESCE(o.amount,0)+COALESCE(c.opening_effect,0) AS expected,
+        COALESCE(c.amount,0) AS actual
+      FROM ${customer ? 'customers' : 'suppliers'} k
+      LEFT JOIN documents d ON d.business_id=k.business_id AND d.party_id=k.id
+      LEFT JOIN openings o ON o.business_id=k.business_id AND o.party_id=k.id
+      LEFT JOIN controls c ON c.business_id=k.business_id AND c.party_id=k.id`);
     for (const row of rows) if (row.expected !== row.actual) issues.push({ code: 'PARTY_CONTROL', businessId: row.businessId, recordId: row.id, message: `${party} document balance ${row.expected} differs from control ledger ${row.actual}. Review returns, openings and allocations.` });
   }
   const untagged = await db.getAllAsync<{ businessId: string; id: string }>(`SELECT l.business_id AS businessId,a.system_key AS id FROM journal_lines l JOIN chart_of_accounts a ON a.business_id=l.business_id AND a.id=l.account_id JOIN journal_entries j ON j.business_id=l.business_id AND j.id=l.journal_entry_id WHERE j.state='posted' AND a.system_key IN ('accounts_receivable','accounts_payable','customer_advances','supplier_advances') AND (l.party_id IS NULL OR l.party_type IS NULL) GROUP BY l.business_id,a.system_key HAVING SUM(l.debit_minor-l.credit_minor)<>0`);

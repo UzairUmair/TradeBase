@@ -12,11 +12,19 @@ export async function getFinancialReport(businessId: string, from: string, to: s
   if (from > to) throw new Error('Report start must not follow its end date.');
   return inReadTransaction(async (db) => {
     if (!await db.getFirstAsync('SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId)) throw new Error('Business is unavailable.');
-    const query = `SELECT a.id,a.system_key AS key,a.name,a.account_type AS type,COALESCE(SUM(l.debit_minor),0) AS debitMinor,COALESCE(SUM(l.credit_minor),0) AS creditMinor FROM chart_of_accounts a LEFT JOIN (journal_lines l JOIN journal_entries j ON j.business_id=l.business_id AND j.id=l.journal_entry_id AND j.state='posted' AND j.transaction_date BETWEEN ? AND ?) ON l.business_id=a.business_id AND l.account_id=a.id WHERE a.business_id=? GROUP BY a.id ORDER BY a.code`;
+    // Aggregate only this business before the outer join. A compound outer join
+    // can materialize every business's lines and repeatedly scan that result.
+    const query = `SELECT a.id,a.system_key AS key,a.name,a.account_type AS type,COALESCE(t.debitMinor,0) AS debitMinor,COALESCE(t.creditMinor,0) AS creditMinor
+      FROM chart_of_accounts a LEFT JOIN (
+        SELECT l.account_id,SUM(l.debit_minor) AS debitMinor,SUM(l.credit_minor) AS creditMinor
+        FROM journal_lines l JOIN journal_entries j ON j.business_id=l.business_id AND j.id=l.journal_entry_id
+        WHERE l.business_id=? AND j.state='posted' AND j.transaction_date BETWEEN ? AND ?
+        GROUP BY l.account_id
+      ) t ON t.account_id=a.id WHERE a.business_id=? ORDER BY a.code`;
     type Row = Omit<AccountBalance, 'balanceMinor'>;
     const toBalances = (rows: Row[]): AccountBalance[] => rows.map((row) => ({ ...row, balanceMinor: row.debitMinor - row.creditMinor }));
-    const trialBalance = toBalances(await db.getAllAsync<Row>(query, '0001-01-01', to, businessId));
-    const period = toBalances(await db.getAllAsync<Row>(query, from, to, businessId));
+    const trialBalance = toBalances(await db.getAllAsync<Row>(query, businessId, '0001-01-01', to, businessId));
+    const period = toBalances(await db.getAllAsync<Row>(query, businessId, from, to, businessId));
     const sum = (rows: AccountBalance[], type: AccountBalance['type']) => rows.filter((row) => row.type === type).reduce((total, row) => total + row.balanceMinor, 0);
     const revenueMinor = 0 - sum(period, 'income');
     const expenseMinor = sum(period, 'expense');

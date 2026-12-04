@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { AppButton, AppHeader, AppText, AppTextInput, Card, ScreenContainer, StickyFooter } from '@/components/ui';
 import { useData, useDataActions, useFormatters, newId } from '@/hooks/useData';
+import { CorrectionPanel } from '@/components/finance/CorrectionPanel';
 import { customerSummary, customerLedger, invoiceView } from '@/mock';
 import { docTotals, lineTotal } from '@/utils/calc';
 import { toast } from '@/stores/uiStore';
@@ -80,6 +81,7 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
     </>}
     {mode === 'detail' && <><AppButton variant="secondary" label="Document preview" onPress={() => go(`/${quotation ? 'quotations' : 'invoices'}/${d.id}/preview`)} />{!quotation && <AppButton variant="secondary" label="Activity" onPress={() => go(`/invoices/${d.id}/activity`)} />}</>}
     {conversionError ? <AppText color="danger">{conversionError}</AppText> : null}
+    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id}/>}
     {'status' in d && !['converted', 'rejected', 'expired'].includes(d.status) && <AppButton label="Convert to invoice" loading={conversionBusy} disabled={!db.warehouses.length} onPress={convert} />}
     {'status' in d && d.convertedInvoiceId && <AppButton label="View converted invoice" onPress={() => go(`/invoices/${d.convertedInvoiceId}`)} />}
   </Page>;

@@ -221,6 +221,11 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch): 
     if (normalized.email !== undefined && normalized.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized.email.trim())) throw new DomainError('INVALID_MONEY', 'Enter a valid email address or leave it blank.');
     const set = entries.map((key) => `${allowed[key]}=?`).join(', ');
     await tx.runAsync(`UPDATE businesses SET ${set},updated_at=?,version=version+1 WHERE id=?`, ...entries.map((key) => normalized[key] ?? null), now, businessId);
+    if (normalized.invoicePrefix !== undefined) {
+      const sequence = await tx.runAsync("UPDATE document_sequences SET prefix=? WHERE business_id=? AND document_type='invoice'", normalized.invoicePrefix, businessId);
+      if (sequence.changes !== 1) throw new Error('Invoice numbering is unavailable. Business changes were not saved.');
+    }
+    if (normalized.defaultTaxRateBps !== undefined) await tx.runAsync("UPDATE business_settings SET value_json=?,updated_at=? WHERE business_id=? AND key='default_tax_rate_bps'", JSON.stringify(normalized.defaultTaxRateBps), now, businessId);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: 'business.updated', entityType: 'business', entityId: businessId, summary: Object.fromEntries(entries.map((key) => [key, normalized[key] ?? null])), now });
     await completeOperation(tx, { businessId, operationId, entityType: 'business', entityId: businessId, result: normalized, now });
   });

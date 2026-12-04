@@ -20,13 +20,13 @@ const group = <T>(items: T[], key: (t: T) => ID | null): Map<ID, T[]> => {
 const docsByParty = memo((db) => ({
   invoices: group(db.invoices.filter((i) => i.state === 'final'), (i) => i.customerId),
   purchases: group(db.purchases.filter((p) => p.state === 'final'), (p) => p.supplierId),
-  paymentsIn: group(db.payments.filter((p) => p.kind !== 'refund' && p.direction === 'in' && p.status === 'completed'), (p) => p.partyId),
-  paymentsOut: group(db.payments.filter((p) => p.kind !== 'refund' && p.direction === 'out' && p.status === 'completed'), (p) => p.partyId),
+  paymentsIn: group(db.payments.filter((p) => p.kind !== 'refund' && p.kind !== 'opening_advance_application' && p.direction === 'in' && p.status === 'completed'), (p) => p.partyId),
+  paymentsOut: group(db.payments.filter((p) => p.kind !== 'refund' && p.kind !== 'opening_advance_application' && p.direction === 'out' && p.status === 'completed'), (p) => p.partyId),
   saleReturns: group(db.returns.filter((r) => r.type === 'sale'), (r) => r.partyId),
   purchaseReturns: group(db.returns.filter((r) => r.type === 'purchase'), (r) => r.partyId),
 }));
 
-const unallocated = (p: Payment): number => p.amount - sum(p.allocations.map((a) => a.amount));
+const unallocated = (p: Payment): number => p.kind === 'opening_settlement' ? 0 : p.amount - sum(p.allocations.map((a) => a.amount));
 const lastOf = (dates: ISODate[]): ISODate | null => (dates.length ? dates.reduce((a, b) => (a > b ? a : b)) : null);
 
 // ---------- summaries ----------
