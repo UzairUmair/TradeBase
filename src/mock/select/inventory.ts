@@ -13,6 +13,7 @@ const RANK: Record<StockMovementType, number> = {
 
 /** Chronological ledger of every stock change, derived from the source documents. */
 export const stockMovementsAsc = memo((db): StockMovement[] => {
+  if (db.persistedInventory) return [...db.persistedInventory.movements].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const ix = indexOf(db);
   const out: StockMovement[] = [];
   const wh = db.warehouses.find((w) => w.isDefault)?.id ?? db.warehouses[0]?.id ?? '';
@@ -116,7 +117,7 @@ export const productView = (db: Dataset, p: Product): ProductView => {
     unit: ix.units.get(p.unitId) ?? null,
     stock,
     status: stockStatus(p, stock),
-    stockValue: stock * p.purchasePrice,
+    stockValue: db.persistedInventory ? sum(db.persistedInventory.balances.filter((row) => row.productId === p.id).map((row) => row.valueMinor / 100)) : stock * p.purchasePrice,
     margin,
     marginPct: ratio(margin, p.retailPrice) * 100,
   };
@@ -219,7 +220,7 @@ export const warehouseSummary = (db: Dataset, warehouseId: ID): WarehouseSummary
   for (const p of db.products) {
     const qty = stockTable(db).get(p.id)?.get(warehouseId) ?? 0;
     totalUnits += qty;
-    stockValue += qty * p.purchasePrice;
+    stockValue += db.persistedInventory ? sum(db.persistedInventory.balances.filter((row) => row.productId === p.id && row.warehouseId === warehouseId).map((row) => row.valueMinor / 100)) : qty * p.purchasePrice;
     if (qty > 0) productCount += 1;
     if (p.status !== 'active') continue;
     const s = stockStatus(p, qty);

@@ -4,7 +4,7 @@
 
 The schema creates a starter chart of accounts per business in `businessService.ts`. Journal entries are the planned accounting source of truth. `journal_lines` store debit and credit as separate non-negative minor-unit columns. A database trigger checks at least two lines and equal sums when a draft entry becomes posted; other triggers prohibit mutation/deletion of posted history. Correcting entries must use a new reversal/adjustment entry.
 
-Pure validation and reversal helpers live in `src/domain/accounting/journal.ts`. The journal repository writes draft lines, allocates a number and posts through the balance trigger. `capitalService.recordOwnerContribution` posts owner capital atomically with operation and audit records; `journalService.reverseJournal` appends an exact reversal once and retains the original entry. These services are tested against real SQLite but are not connected to screens. Workflow posting services for sales, purchases, payments, expenses, returns, transfers, opening balances, and reports remain incomplete.
+Pure validation and reversal helpers live in `src/domain/accounting/journal.ts`. The journal repository writes draft lines, allocates a number and posts through the balance trigger. Contributions/drawings, sales, purchases, payments, expenses, returns, refunds and transfers are connected to local forms and tested against real SQLite. Reports derive from posted journals; stock valuation reconciles movements and balances. The exact-once journal reversal service exists separately; full financial cancellation/reversal UI and dedicated opening-balance migration remain incomplete.
 
 ## Intended postings
 

@@ -4,11 +4,18 @@ import { useAppStore } from '@/stores/appStore';
 import { useDataStore, type CollectionKey, type RecordOf } from '@/stores/dataStore';
 import type { Business, Dataset, ID } from '@/types';
 import { formatDate, formatMoney, type MoneyOptions } from '@/utils/format';
+import { listBusinesses, switchBusiness as persistSwitchBusiness, updateBusiness } from '@/services/businessService';
+import { loadDataset } from '@/repositories/localDatasetRepository';
+import { createCatalogCategory, createOrUpdateCatalogItem, createOrUpdateParty, createUnit, removeParty } from '@/services/masterDataService';
+import type { CatalogInput, PartyInput } from '@/repositories/masterDataRepository';
+import { seedDatasets } from '@/mock';
+
+const fallbackDataset = Object.values(seedDatasets)[0]!;
 
 /** The active business's dataset. Screens read everything through this. */
 export function useData(): Dataset {
   const id = useAppStore((s) => s.activeBusinessId);
-  return useDataStore((s) => s.datasets[id] ?? s.datasets[s.order[0]]);
+  return useDataStore((s) => s.datasets[id] ?? s.datasets[s.order[0]] ?? fallbackDataset);
 }
 
 export function useBusiness(): Business {
@@ -18,7 +25,7 @@ export function useBusiness(): Business {
 export function useBusinesses(): Business[] {
   const datasets = useDataStore((s) => s.datasets);
   const order = useDataStore((s) => s.order);
-  return useMemo(() => order.map((id) => datasets[id].business), [datasets, order]);
+  return useMemo(() => order.flatMap((id) => datasets[id] ? [datasets[id].business] : []), [datasets, order]);
 }
 
 /** Session-only mutations scoped to the active business. */
@@ -26,14 +33,65 @@ export function useDataActions() {
   const businessId = useAppStore((s) => s.activeBusinessId);
   const store = useDataStore;
   return useMemo(
-    () => ({
+    () => {
+      const refresh = async () => {
+        const business = (await listBusinesses()).find((item) => item.id === businessId);
+        if (business) store.getState().replaceDataset(businessId, await loadDataset(business));
+      };
+      return ({
+      refresh,
       add: <K extends CollectionKey>(key: K, record: RecordOf<K>) => store.getState().add(businessId, key, record),
       update: <K extends CollectionKey>(key: K, id: ID, patch: Partial<RecordOf<K>>) =>
         store.getState().update(businessId, key, id, patch),
       remove: <K extends CollectionKey>(key: K, id: ID) => store.getState().remove(businessId, key, id),
-      patchBusiness: (patch: Partial<Business>) => store.getState().patchBusiness(businessId, patch),
+      patchBusiness: async (patch: Partial<Business>) => {
+        const storedPatch = {
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.ownerName !== undefined ? { ownerName: patch.ownerName } : {}),
+          ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+          ...(patch.email !== undefined ? { email: patch.email } : {}),
+          ...(patch.address !== undefined ? { address: patch.address } : {}),
+          ...(patch.city !== undefined ? { city: patch.city } : {}),
+          ...(patch.invoicePrefix !== undefined ? { invoicePrefix: patch.invoicePrefix } : {}),
+          ...(patch.defaultTaxRate !== undefined ? { defaultTaxRateBps: Math.round(patch.defaultTaxRate * 100) } : {}),
+          ...(patch.financialYearStart !== undefined ? { fiscalYearStart: patch.financialYearStart } : {}),
+          ...(patch.defaultNotes !== undefined ? { invoiceNotes: patch.defaultNotes } : {}),
+          ...(patch.terms !== undefined ? { terms: patch.terms } : {}),
+        };
+        await updateBusiness(businessId, storedPatch);
+        await refresh();
+      },
+      switchBusiness: async (id: ID) => {
+        await persistSwitchBusiness(id);
+        useAppStore.getState().setActiveBusiness(id);
+      },
+      saveParty: async (kind: 'customer' | 'supplier', input: PartyInput, id?: ID) => {
+        const result = await createOrUpdateParty(businessId, kind, input, id);
+        await refresh();
+        return result;
+      },
+      removeParty: async (kind: 'customer' | 'supplier', id: ID) => {
+        await removeParty(businessId, kind, id);
+        await refresh();
+      },
+      saveCatalogItem: async (input: CatalogInput, id?: ID) => {
+        const result = await createOrUpdateCatalogItem(businessId, input, id);
+        await refresh();
+        return result;
+      },
+      addCategory: async (kind: 'product' | 'service' | 'expense', name: string) => {
+        const result = await createCatalogCategory(businessId, kind, name);
+        await refresh();
+        return result;
+      },
+      addUnit: async (name: string, shortName: string) => {
+        const result = await createUnit(businessId, name, shortName);
+        await refresh();
+        return result;
+      },
       reset: () => store.getState().reset(),
-    }),
+      });
+    },
     [businessId, store],
   );
 }

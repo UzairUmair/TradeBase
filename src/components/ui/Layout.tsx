@@ -43,14 +43,15 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Logo } from '@/components/brand/Logo';
-import { useBusiness, useBusinesses, useData } from '@/hooks/useData';
+import { useBusiness, useBusinesses, useData, useDataActions } from '@/hooks/useData';
 import { useResponsive } from '@/hooks/useResponsive';
 import { periodRange } from '@/mock';
 import { useAppStore, useIsRTL } from '@/stores/appStore';
 import { toast, useUIStore } from '@/stores/uiStore';
 import { colors, radius, sizes, spacing, type ColorToken } from '@/theme';
 import type { DateRange, PeriodKey, SyncState } from '@/types';
-import { DEMO_TODAY, formatDateRange } from '@/utils/format';
+import { formatDateRange } from '@/utils/format';
+import { todayLocal } from '@/utils/localDate';
 import { haptics } from '@/utils/haptics';
 
 import { AppText } from './AppText';
@@ -160,7 +161,7 @@ export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'car
   const { t } = useTranslation();
   const business = useBusiness();
   const businesses = useBusinesses();
-  const setActive = useAppStore((s) => s.setActiveBusiness);
+  const { switchBusiness } = useDataActions();
   const [open, setOpen] = useState(false);
   const inverse = variant === 'inverse';
   return (
@@ -212,8 +213,7 @@ export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'car
                 setOpen(false);
                 if (active) return;
                 haptics.select();
-                setActive(b.id);
-                toast.success(t('nav:switcher.switched', { name: b.name }));
+                switchBusiness(b.id).then(() => toast.success(t('nav:switcher.switched', { name: b.name }))).catch(() => toast.error('Could not switch business.'));
               }}
               style={[styles.businessRow, active && { backgroundColor: colors.mintSoft }]}>
               <Avatar name={b.name} shape="square" size={44} brand={active} />
@@ -433,7 +433,7 @@ export function usePeriod(): { period: PeriodKey; range: DateRange; label: strin
   const { t } = useTranslation();
   const period = useAppStore((s) => s.period);
   const custom = useAppStore((s) => s.customRange);
-  const range = period === 'custom' ? custom : periodRange(period, DEMO_TODAY);
+  const range = period === 'custom' ? custom : periodRange(period, todayLocal());
   return { period, range, label: period === 'custom' ? formatDateRange(range.from, range.to) : t(`period.${period}`) };
 }
 
@@ -470,7 +470,7 @@ export function DateRangePicker({ showRange = true, onDark }: { showRange?: bool
       ) : null}
       <BottomSheet visible={open} onClose={() => setOpen(false)} title={t('period.selectPeriod')} flush>
         {PERIODS.filter((p) => p !== 'custom').map((p) => {
-          const r = periodRange(p, DEMO_TODAY);
+          const r = periodRange(p, todayLocal());
           const active = p === period;
           return (
             <PressableScale
@@ -499,7 +499,7 @@ export function DateRangePicker({ showRange = true, onDark }: { showRange?: bool
           </AppText>
           <View style={{ flexDirection: 'row', gap: spacing.md }}>
             <DateField label={t('fields.from')} value={draft.from} max={draft.to} onChange={(from) => setDraft((d) => ({ ...d, from }))} containerStyle={{ flex: 1 }} />
-            <DateField label={t('fields.to')} value={draft.to} min={draft.from} max={DEMO_TODAY} onChange={(to) => setDraft((d) => ({ ...d, to }))} containerStyle={{ flex: 1 }} />
+            <DateField label={t('fields.to')} value={draft.to} min={draft.from} max={todayLocal()} onChange={(to) => setDraft((d) => ({ ...d, to }))} containerStyle={{ flex: 1 }} />
           </View>
           <AppButton
             label={t('actions.apply')}

@@ -10,7 +10,7 @@ Writes must go through `inWriteTransaction` and reads through `inReadTransaction
 
 ```text
 Expo Router screens
-    -> hooks / feature services (to be connected)
+    -> hooks / feature services
         -> services (workflow coordination)
             -> repositories (business-scoped SQL)
                 -> serialized SQLite transaction boundary
@@ -19,7 +19,7 @@ Expo Router screens
 Pure domain: money, accounting, validation, and inventory costing
 ```
 
-Current concrete layers are `src/database`, `src/domain`, `src/repositories/operationRepository.ts`, and `src/services/businessService.ts`. `src/stores/dataStore.ts` and `src/mock` still power most current screens; Zustand is not authoritative persistence and is not yet replaced in those screens.
+Concrete layers include `src/database`, `src/domain`, business-scoped repositories, posting services and `localDatasetRepository.ts`. Zustand holds a reloadable display cache populated from SQLite. Existing selector modules under `src/mock` operate on that loaded dataset; fixture tests remain separate. The local bootstrap does not seed fictional businesses into SQLite.
 
 ## Data representation
 
@@ -38,4 +38,4 @@ Schema versions live in `schema_migrations`. Migrations are ordered, immutable o
 
 ## Platform limits
 
-Native startup is the supported local database target. Web currently continues as a preview and deliberately does not claim the native SQLite mode; Expo SQLite web requires WASM and cross-origin isolation setup. No native Android/iOS binary was built or installed in this environment, so native persistence and offline behavior remain unverified.
+Native and web startup use Expo SQLite. Web requires WASM and cross-origin isolation headers, configured in Metro/app config. Selected browser workflows and a SQLite backup download have runtime evidence. No native Android/iOS binary was built or installed in this environment, so native persistence, offline execution, sharing and biometric/lifecycle behavior remain unverified.

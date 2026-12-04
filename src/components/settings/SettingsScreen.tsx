@@ -14,10 +14,13 @@ import { brand } from "@/config/brand";
 import { useAppStore } from "@/stores/appStore";
 import { useBusiness, useBusinesses, useDataActions } from "@/hooks/useData";
 import { toast } from "@/stores/uiStore";
+import { BackupPanel } from './BackupPanel';
+import { SecurityPanel } from './SecurityPanel';
 
 const titles: Record<string, string> = {
   index: "Settings",
   business: "Business profile",
+  businesses: "Your businesses",
   invoices: "Invoice preferences",
   language: "Language & region",
   currency: "Currency & formatting",
@@ -31,7 +34,7 @@ const titles: Record<string, string> = {
   restore: "Restore local backup",
   conflicts: "Cloud sync status",
   security: "Security",
-  pin: "Demo app lock",
+  pin: "App lock",
   "setup-business": "Set up your business",
   preferences: "Your preferences",
   "opening-balances": "Opening balances",
@@ -46,8 +49,6 @@ export function SettingsScreen({ page }: { page: string }) {
   const [phone, setPhone] = useState(business.phone);
   const [email, setEmail] = useState(business.email);
   const [notes, setNotes] = useState(business.defaultNotes);
-  const [enabled, setEnabled] = useState(true);
-  const [pin, setPin] = useState("");
   const [done, setDone] = useState(false);
   const link = (label: string, path: string) => (
     <AppButton
@@ -79,26 +80,27 @@ export function SettingsScreen({ page }: { page: string }) {
       />
     </View>
   );
-  const saveBusiness = () => {
+  const saveBusiness = async () => {
     if (!name.trim()) {
       toast.error("Business name is required");
       return;
     }
-    actions.patchBusiness({
-      name: name.trim(),
-      phone,
-      email,
-      defaultNotes: notes,
-    });
-    toast.success("Saved for this demo session");
-    setDone(true);
+    try {
+      await actions.patchBusiness({
+        name: name.trim(),
+        phone,
+        email,
+        defaultNotes: notes,
+      });
+      toast.success("Saved on this device");
+      setDone(true);
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save business profile"); }
   };
   return (
     <ScreenContainer header={<AppHeader title={titles[page] ?? page} />}>
       <Card tone="mint">
         <AppText variant="caption">
-          Demo workspace · Changes stay in this session. Authentication, cloud
-          storage, notifications and device protection are not connected.
+          Local workspace · Business records are saved on this device.
         </AppText>
       </Card>
       {page === "index" && (
@@ -107,6 +109,7 @@ export function SettingsScreen({ page }: { page: string }) {
             .filter(([key]) =>
               [
                 "business",
+                "businesses",
                 "invoices",
                 "language",
                 "currency",
@@ -119,7 +122,7 @@ export function SettingsScreen({ page }: { page: string }) {
             .map(([key, title]) => link(title, `/settings/${key}`))}
           {link("Security", "/security")}
           {link("Backup & sync", "/backup")}
-          {link("Sign in to demo", "/(auth)/sign-in")}
+          {link("Manage businesses", "/settings/businesses")}
         </>
       )}
       {["business", "setup-business"].includes(page) && (
@@ -186,7 +189,7 @@ export function SettingsScreen({ page }: { page: string }) {
         <>
           <AppText variant="h2">{business.currency}</AppText>
           <AppText>
-            Currency follows the active business. This demo does not convert
+            Currency follows the active business. TradeBase does not convert
             currencies.
           </AppText>
           {[0, 2].map((n) => (
@@ -211,13 +214,8 @@ export function SettingsScreen({ page }: { page: string }) {
       )}
       {page === "notifications" && (
         <>
-          {toggle("Preview payment reminders", enabled, setEnabled)}
-          <AppText>
-            {enabled
-              ? "Reminder preview: Review outstanding invoices each morning."
-              : "Reminder preview is off."}{" "}
-            No notifications will be sent.
-          </AppText>
+          <AppText>In-app reminders are generated from outstanding invoices and stock levels. Read status is saved on this device. Scheduled system notifications are not configured.</AppText>
+          {link("View reminders", "/notifications")}
         </>
       )}
       {page === "privacy" && (
@@ -228,8 +226,7 @@ export function SettingsScreen({ page }: { page: string }) {
             app.toggleHideAmounts,
           )}
           <AppText>
-            Fictional business data only. Do not enter personal or confidential
-            information. Session changes reset when the app reloads.
+            Amount masking hides supported financial displays. Native app-lock settings are available under Security. The local database and exported files are not encrypted.
           </AppText>
         </>
       )}
@@ -239,14 +236,13 @@ export function SettingsScreen({ page }: { page: string }) {
           <Card>
             <AppText variant="label">Where is my data saved?</AppText>
             <AppText>
-              Only in this running demo. There is no server or cloud backup.
+              Business profiles, catalog records and posted transactions are stored in SQLite on this device. Use Backup to export a copy of the whole workspace; keep exported files somewhere safe.
             </AppText>
           </Card>
           <Card>
             <AppText variant="label">How do I change businesses?</AppText>
             <AppText>
-              Use the business switcher on Home or More. Each business has its
-              own fictional records.
+              Use the business switcher on Home or More. Each local business has separate profile and master records.
             </AppText>
           </Card>
           <AppText>Support placeholder: {brand.supportEmail}</AppText>
@@ -256,10 +252,9 @@ export function SettingsScreen({ page }: { page: string }) {
         <>
           <Logo />
           <AppText variant="h2">{brand.tagline}</AppText>
-          <AppText>Version {brand.version} · UI prototype</AppText>
+          <AppText>Version {brand.version} · Local functionality in progress</AppText>
           <AppText>
-            Built for a clearer view of your business. All people, records and
-            amounts in this demo are fictional.
+            Built for a clearer view of your business. Local financial workflows are still under development; do not rely on the app for bookkeeping yet.
           </AppText>
         </>
       )}
@@ -267,83 +262,40 @@ export function SettingsScreen({ page }: { page: string }) {
         <>
           <AppText variant="h2">Local device storage only</AppText>
           <AppText>
-            The native app initializes a SQLite database on this device. Existing feature screens still need to be connected to it, so their session data is not yet durable.
+            Local business records are stored in SQLite on this device. Cloud synchronization is not configured.
           </AppText>
           <Card>
             <AppText variant="label">Cloud synchronization</AppText>
             <AppText>Not configured. No data has been uploaded or marked as synchronized.</AppText>
           </Card>
-          {page === "backup" && (
-            <Card>
-              <AppText variant="label">Local backup</AppText>
-              <AppText>Backup export and restore are not available yet. Do not rely on this screen for recovery.</AppText>
-            </Card>
-          )}
-          {page === "history" && <AppText>No local backup history is available.</AppText>}
-          {page === "restore" && <AppText>Selecting and restoring a backup is not available yet.</AppText>}
+          {['backup', 'history', 'restore'].includes(page) && <BackupPanel page={page}/>}
           {page === "conflicts" && <AppText>Conflict resolution requires future cloud synchronization and is unavailable in local-only mode.</AppText>}
         </>
       )}
-      {["security", "pin"].includes(page) && (
+      {page === "businesses" && (
         <>
-          <AppText>App lock preview does not secure this prototype.</AppText>
-          {page === "security" ? (
-            <>
-              {toggle("Demo PIN preference", app.pinEnabled, (value) =>
-                app.setSecurity({ pinEnabled: value }),
-              )}
-              {toggle(
-                "Demo biometric preference",
-                app.biometricEnabled,
-                (value) => app.setSecurity({ biometricEnabled: value }),
-              )}
-              {link("Try PIN screen", "/security/pin")}
-              {[1, 5, 15].map((n) => (
-                <AppButton
-                  key={n}
-                  label={`Auto-lock preview: ${n} minutes ${app.autoLockMinutes === n ? "✓" : ""}`}
-                  variant="secondary"
-                  onPress={() => app.setSecurity({ autoLockMinutes: n })}
-                />
-              ))}
-            </>
-          ) : (
-            <>
-              <AppTextInput
-                label="Demo PIN (use any 4 digits)"
-                value={pin}
-                onChangeText={setPin}
-                keyboardType="number-pad"
-                secureTextEntry
-                maxLength={4}
-              />
-              <AppButton
-                label="Test unlock"
-                onPress={() => {
-                  if (/^\d{4}$/.test(pin)) {
-                    setDone(true);
-                    setPin("");
-                  } else toast.error("Enter four digits");
-                }}
-              />
-              {done && <AppText>Demo unlocked. No PIN was stored.</AppText>}
-            </>
-          )}
+          <AppText>Businesses are stored locally on this device and kept separate from one another.</AppText>
+          {businesses.map((b) => (
+            <AppButton key={b.id} label={`${b.name}${app.activeBusinessId === b.id ? " · Active" : ""}`} variant="secondary" onPress={() => {
+              actions.switchBusiness(b.id).then(() => toast.success(`Switched to ${b.name}`)).catch((error) => toast.error(error instanceof Error ? error.message : "Could not switch business"));
+            }} />
+          ))}
+          <AppButton label="Add another business" onPress={() => router.push("/settings/add-business" as never)} />
         </>
       )}
+      {["security", "pin", "biometric", "auto-lock", "lock"].includes(page) && <SecurityPanel/>}
       {page === "opening-balances" && (
         <>
-          <AppText variant="h2">Start with sample records</AppText>
+          <AppText variant="h2">Start with your local records</AppText>
           <AppText>
-            Opening balances are already included in the fictional businesses.
-            Review balances in Accounts; no real funds are involved.
+            New businesses start with zero balances. Record owner contributions in Accounts and stock receipts in Purchases. A dedicated opening receivables/payables and inventory migration workflow is not yet available.
           </AppText>
           {businesses.map((b) => (
             <AppButton
               key={b.id}
               label={`${b.name} ${app.activeBusinessId === b.id ? "✓" : ""}`}
               variant="secondary"
-              onPress={() => app.setActiveBusiness(b.id)}
+               onPress={() => actions.switchBusiness(b.id).catch(() => toast.error('Could not switch business'))}
             />
           ))}
           {link("Continue", "/(setup)/complete")}
@@ -353,7 +305,7 @@ export function SettingsScreen({ page }: { page: string }) {
         <>
           <Logo />
           <AppText variant="h2">Welcome to {business.name}</AppText>
-          <AppText>Your demo workspace is ready to explore.</AppText>
+          <AppText>Your local workspace is ready.</AppText>
           <AppButton
             label="Open dashboard"
             onPress={() => router.replace("/(tabs)" as never)}

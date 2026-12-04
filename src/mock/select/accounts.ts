@@ -29,6 +29,20 @@ type Raw = Omit<AccountTransaction, 'balance'>;
  * which is also the order the fixtures are generated in.
  */
 const txnTable = memo((db) => {
+  if (db.persistedFinancialEntries) {
+    const out = new Map<ID, AccountTransaction[]>();
+    for (const account of db.accounts) {
+      let balance = 0;
+      out.set(account.id, db.persistedFinancialEntries.filter((row) => row.accountId === account.id).map((row): AccountTransaction => ({
+        id: row.id, date: row.date, refNumber: row.number, description: row.description,
+        refRoute: row.sourceType === 'payment' ? `/payments/${row.sourceId}` : row.sourceType === 'expense' ? `/expenses/${row.sourceId}` : `/accounts/${account.id}`,
+        kind: row.sourceType === 'expense' ? 'expense' : row.sourceType === 'payment' ? row.debitMinor ? 'receipt' : 'supplier_payment' : row.debitMinor ? 'deposit' : 'withdrawal',
+        direction: row.debitMinor ? 'in' : 'out', amount: (row.debitMinor || row.creditMinor) / 100,
+        balance: (balance += (row.debitMinor - row.creditMinor) / 100),
+      })));
+    }
+    return out;
+  }
   const ix = indexOf(db);
   const raw = new Map<ID, Raw[]>(db.accounts.map((a) => [a.id, []]));
   const add = (accountId: ID, r: Raw) => raw.get(accountId)?.push(r);

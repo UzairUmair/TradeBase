@@ -105,6 +105,7 @@ export interface Product {
   minPrice: number;
   taxRate: number;
   openingStock: number;
+  tracksInventory?: boolean;
   lowStockThreshold: number;
   status: 'active' | 'inactive';
   /** `null` exercises the missing-image state. */
@@ -120,6 +121,7 @@ export interface Service {
   categoryId: ID;
   rate: number;
   rateUnit: string;
+  unitId?: ID;
   taxRate: number;
   description: string;
   status: 'active' | 'inactive';
@@ -166,6 +168,8 @@ export interface LineItem {
 
 /** Fields shared by every priced document; `docTotals()` accepts this shape. */
 export interface PricedDocument {
+  /** Immutable SQLite amounts; prevents display adapters recalculating posted records. */
+  postedAmounts?: { grossMinor: number; itemDiscountMinor: number; documentDiscountMinor: number; taxMinor: number; shippingMinor: number; chargesMinor: number; totalMinor: number };
   items: LineItem[];
   discountPct: number;
   taxRate: number;
@@ -234,8 +238,10 @@ export interface PaymentAllocation {
 export interface Payment {
   id: ID;
   number: string;
-  /** `in` = received from a customer, `out` = paid to a supplier. */
+  /** Actual cash direction; refunds reverse the normal direction for the party. */
   direction: 'in' | 'out';
+  kind?: 'payment' | 'refund';
+  partyType?: 'customer' | 'supplier' | 'other';
   partyId: ID | null;
   date: ISODate;
   amount: number;
@@ -355,6 +361,7 @@ export interface ReturnItem {
 }
 
 export interface ReturnDoc {
+  postedTotalMinor?: number;
   id: ID;
   number: string;
   type: 'sale' | 'purchase';
@@ -429,6 +436,7 @@ export interface BackupEntry {
 }
 
 export type AuditAction =
+  | `${string}.${string}`
   | 'invoice_created' | 'invoice_cancelled' | 'payment_received' | 'purchase_recorded' | 'expense_added'
   | 'stock_adjusted' | 'customer_edited' | 'product_updated' | 'settings_changed';
 
@@ -470,6 +478,14 @@ export interface DeviceSession {
 
 /** Everything belonging to one business. Switching business swaps the whole dataset. */
 export interface Dataset {
+  persistedLedgerEntries?: { date: ISODate; accountKey: string; accountType: string; debitMinor: number; creditMinor: number }[];
+  persistedPartyBalances?: { partyType: 'customer' | 'supplier'; partyId: ID; accountKey: string; balanceMinor: number }[];
+  persistedFinancialEntries?: { id: ID; accountId: ID; date: ISODate; number: string; description: string; sourceType: string; sourceId: ID; debitMinor: number; creditMinor: number }[];
+  /** Present for SQLite datasets; source movements replace fixture-derived movements. */
+  persistedInventory?: {
+    movements: StockMovement[];
+    balances: { productId: ID; warehouseId: ID; quantityMilli: number; valueMinor: number }[];
+  };
   business: Business;
   categories: Category[];
   expenseCategories: ExpenseCategory[];

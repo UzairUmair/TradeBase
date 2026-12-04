@@ -1,18 +1,27 @@
 # Test report
 
-## Executed in this workspace
+## Current automated results
 
-Latest results: TypeScript passes; Jest passes 58 tests across four suites; Python SQLite passes six tests. Expo lint finishes with zero errors and three warnings in existing localization/fixture files. Jest integration uses Node's built-in `node:sqlite` (available in this workspace's Node 26) behind an Expo transport adapter. The integration suite requires a Node release that supplies `node:sqlite`.
+- `npm test -- --runInBand`: 83 tests pass across six suites.
+- `npm run typecheck`: passes.
+- `npm run lint`: zero errors, three existing warnings in localization and fixture files.
+- `python scripts/check_local_schema.py`: six checks pass.
+- `npm run export:web`: successful Expo web bundle.
 
-The production business, capital and journal reversal services are exercised against real SQLite. Coverage includes atomic defaults, concurrent operation retries, exact reversal, duplicate reversal rejection, cross-business financial-account rejection, invalid-date rollback, sequence rollback and reads waiting for unfinished writes. This remains distinct from testing Expo's native bindings.
+Production service integration runs migrations and real SQL against Node's built-in `node:sqlite` behind an Expo connection adapter. Backup tests adapt binary snapshot transport using actual Node SQLite files. Security service tests mock SecureStore and biometric APIs and use Node crypto. None of these adapters proves native Expo API behavior.
 
-- Jest unit tests: financial functions cover integer currency parsing/formatting, deterministic allocations, tax-exclusive/inclusive calculations, outstanding balance, partial returns, weighted-average receipt/issue, journal balancing/reversal, and trial balance. The existing fixture tests are also still present.
-- Python standard-library SQLite integration tests (`python scripts/check_local_schema.py`): execute the current migration SQL with foreign keys enabled; verify schema integrity, cross-business customer FK rejection, business-scoped SKU uniqueness, journal posting balance/immutability, and return quantity limits.
-- TypeScript check (`npm run typecheck`) and Expo lint (`npx expo lint`) are run before changes are declared stable.
+Coverage includes business defaults/isolation, master records, concurrent retry protection, sequence/operation rollback, capital/reversal, purchases, credit/POS sales, quotations/conversion, payment allocations, expenses, both return directions, refunds and later consumption of advances, stock operations, date guards, journal reports/dashboard, preferences/reminder reads/audit, backup validation/restore, CSV parsing/escaping/atomic imports and supplier terms, and escaped HTML/document totals. Disk close/reopen preserves posting/report/retry results in the Node transport.
 
-## Not executed / not proven
+## Representative six-transaction scenario
 
-- No installed Android/iOS development build or physical device is available in this workspace. Expo SQLite native open, close/reopen persistence, app-kill recovery, airplane mode, native file sharing/PDF, biometric APIs, SQLCipher, and local attachment persistence are not verified.
-- Python SQLite tests validate SQL semantics, not Expo's native bindings or app workflow services.
-- Required 6-transaction acceptance scenario is not implemented as a persistent SQLite service integration test. Do not treat the pure cost/invoice tests as passing that acceptance criterion.
-- No Maestro/E2E test or device restart test was executed.
+All amounts below use PKR with two decimal places. On 2026-12-03: contribute 1,000 capital; purchase 10 units at 50 on supplier credit; invoice 4 units at 100 on customer credit; receive/allocate 250; pay 50 rent; return/restock 1 sold unit with a 100 credit note. Expected closing values: cash 1,200, receivables 50, payables 500, stock 7 units valued at 350, net revenue 300, cost plus expense 200, profit 100, assets 1,600, liabilities 500, equity 1,100. All six journals balance. Oversell, excess allocation and over-return attempts fail without mutation.
+
+The original acceptance values were not recovered, so this is an explicitly representative scenario.
+
+## Browser observations
+
+Using the `Phase 2 Browser Verification` business: local onboarding, catalog persistence across a full load, stock adjustment to 10 units, and CSV customer validation/commit/reload have been observed. A fresh navigation to Customers after import showed `CSV Browser Customer` with its saved phone number. Customer CSV export produced a completed 174-byte download. Web backup export produced a completed 647,168-byte SQLite download. Independent Python reads of that downloaded file returned integrity `ok`, zero foreign-key violations, schema v2 and one imported verification customer. This demonstrates browser persistence and file delivery for these paths only. Restore and broader financial form acceptance remain to be checked separately.
+
+## Not verified
+
+No installed Android/iOS build or physical-device acceptance run is available. Native SQLite bindings, restart/app-kill recovery, airplane-mode execution, native file transport, PDF output, SecureStore persistence, biometrics, lifecycle masking/auto-lock and interrupted-restore recovery remain unverified. No Maestro run was performed. SQLCipher is not configured. Web build success does not prove offline loading of a cold browser session.

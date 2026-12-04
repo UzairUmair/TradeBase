@@ -1,17 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { AppText, AppTextInput, AppButton as Button, Card, EmptyState, ScreenContainer } from '@/components/ui';
 import { BarChart } from '@/components/charts/BarChart';
 import { useData, useFormatters, useDataActions } from '@/hooks/useData';
 import * as select from '@/mock/selectors';
-import { DEMO_TODAY } from '@/utils/format';
-import { returnTotals } from '@/utils/calc';
+import { returnValue } from '@/mock/select/core';
+import { todayLocal } from '@/utils/localDate';
+import { newUuid } from '@/database/ids';
+import { parseMinorUnits } from '@/domain/money';
+import { allocatePayment, postPayment } from '@/services/paymentService';
+import { postExpense } from '@/services/expenseService';
+import { postSalesReturn } from '@/services/salesReturnService';
+import { postPurchaseReturn } from '@/services/purchaseReturnService';
+import { postRefund } from '@/services/refundService';
+import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
+import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
+import { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } from '@/services/accountService';
+import { getFinancialReport } from '@/services/reportService';
 import type { PeriodKey } from '@/types';
 type Area = 'payments' | 'expenses' | 'accounts' | 'returns' | 'reports';
 const title = (s: string) => s.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 const go = (path: string) => router.push(path as Href);
-const uid = () => `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 function Choices({ values, value, onChange }: {
     values: {
         id: string;
@@ -26,7 +36,7 @@ function Shell({ heading, children }: {
     heading: string;
     children: React.ReactNode;
 }) {
-    return <ScreenContainer><View style={{ gap: 16, paddingBottom: 24 }}><AppText variant="h2">{heading}</AppText><AppText color="textSecondary">Sample business · changes last for this session</AppText>{children}</View></ScreenContainer>;
+    return <ScreenContainer><View style={{ gap: 16, paddingBottom: 24 }}><AppText variant="h2">{heading}</AppText><AppText color="textSecondary">Local business workspace</AppText>{children}</View></ScreenContainer>;
 }
 function Line({ name, detail, amount, onPress }: {
     name: string;
@@ -52,18 +62,31 @@ export function FinanceScreen({ area, mode = 'index' }: {
         return <Reports mode={mode}/>;
     if (create)
         return <FinanceForm key={`${db.business.id}-${area}-${mode}-${id}`} area={area} mode={mode} id={id}/>;
-    const rows = area === 'payments' ? db.payments.map(p => ({ id: p.id, name: p.number, detail: `${p.date} · ${p.direction === 'in' ? 'Received' : 'Paid'} · ${p.method} · ${p.status}`, amount: p.amount, kind: p.direction })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || e.recurring).map(e => ({ id: e.id, name: e.title, detail: `${e.date} · ${db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? 'Other'} · ${e.payee}`, amount: e.amount, kind: e.categoryId })) : area === 'accounts' ? db.accounts.map(a => ({ id: a.id, name: a.name, detail: `${a.type} · ${a.maskedNumber ?? a.provider ?? ''}`, amount: select.accountBalance(db, a.id), kind: a.type })) : db.returns.map(r => ({ id: r.id, name: r.number, detail: `${r.date} · ${r.type} return · ${r.reason.replace(/_/g, ' ')} · ${r.settlement}`, amount: returnTotals(r.items, r.taxRate).total, kind: r.type }));
+    const rows = area === 'payments' ? db.payments.map(p => ({ id: p.id, name: p.number, detail: `${p.date} · ${p.direction === 'in' ? 'Received' : 'Paid'} · ${p.method} · ${p.status}`, amount: p.amount, kind: p.direction })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || e.recurring).map(e => ({ id: e.id, name: e.title, detail: `${e.date} · ${db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? 'Other'} · ${e.payee}`, amount: e.amount, kind: e.categoryId })) : area === 'accounts' ? db.accounts.map(a => ({ id: a.id, name: a.name, detail: `${a.type} · ${a.maskedNumber ?? a.provider ?? ''}`, amount: select.accountBalance(db, a.id), kind: a.type })) : db.returns.map(r => ({ id: r.id, name: r.number, detail: `${r.date} · ${r.type} return · ${r.reason.replace(/_/g, ' ')} · ${r.settlement}`, amount: returnValue(r), kind: r.type }));
     const selected = id ? rows.find(r => r.id === id) : undefined;
     if (id && !selected)
         return <Shell heading="Record not found"><EmptyState title="This record is unavailable" message="Switch back to its business or choose another record."/></Shell>;
-    if (selected)
-        return <Shell heading={mode === 'receipt' ? 'Payment receipt' : mode === 'credit-note' ? 'Credit note' : selected.name}><Line {...selected} amount={f.money(selected.amount)}/>{area === 'accounts' ? select.accountTransactions(db, id).map(t => <Line key={t.id} name={t.refNumber || t.description} detail={`${t.date} · ${t.description}`} amount={`${t.direction === 'in' ? '+' : '−'} ${f.money(t.amount)}`}/>) : area === 'returns' ? db.returns.find(r => r.id === id)?.items.map(i => <Line key={i.lineId} name={i.name} detail={`${i.qty} × ${f.money(i.unitPrice)} · ${i.restock ? 'Restocked' : 'Not restocked'}`}/>) : null}{area === 'expenses' && <Button label="Edit expense" onPress={() => go(`/expenses/${id}/edit`)}/>}{area === 'payments' && <><AppText>{db.payments.find(p => p.id === id)?.note || 'No additional notes'}</AppText><AppText>Allocated: {f.money(db.payments.find(p => p.id === id)?.allocations.reduce((s, a) => s + a.amount, 0) ?? 0)}</AppText><Button label="Allocate payment" onPress={() => go(`/payments/allocate?id=${id}`)}/><Button label="View receipt" variant="secondary" onPress={() => go(`/payments/${id}/receipt`)}/></>}{area === 'returns' && mode !== 'credit-note' && <Button label="View credit note" onPress={() => go(`/returns/${id}/credit-note`)}/>}{['receipt', 'credit-note'].includes(mode) && <AppText color="textSecondary">On-screen mock document. No file has been exported or sent.</AppText>}</Shell>;
+    if (selected) {
+        const payment = db.payments.find(p => p.id === id);
+        return <Shell heading={mode === 'receipt' ? 'Payment receipt' : mode === 'credit-note' ? 'Credit note' : selected.name}>
+            <Line {...selected} amount={f.money(selected.amount)}/>
+            {area === 'accounts' ? select.accountTransactions(db, id).map(t => <Line key={t.id} name={t.refNumber || t.description} detail={`${t.date} · ${t.description}`} amount={`${t.direction === 'in' ? '+' : '−'} ${f.money(t.amount)}`}/>) : area === 'returns' ? db.returns.find(r => r.id === id)?.items.map(i => <Line key={i.lineId} name={i.name} detail={`${i.qty} × ${f.money(i.unitPrice)} · ${i.restock ? 'Restocked' : 'Not restocked'}`}/>) : null}
+            {area === 'expenses' && <Button label="Edit expense" onPress={() => go(`/expenses/${id}/edit`)}/>}
+            {area === 'payments' && <>
+                <AppText>{payment?.note || 'No additional notes'}</AppText>
+                {payment?.kind === 'refund' ? <AppText>Refund settled against {payment.partyType} credit.</AppText> : <><AppText>Allocated: {f.money(payment?.allocations.reduce((s, a) => s + a.amount, 0) ?? 0)}</AppText><Button label="Allocate payment" onPress={() => go(`/payments/allocate?id=${id}`)}/></>}
+                <Button label="View receipt" variant="secondary" onPress={() => go(`/payments/${id}/receipt`)}/>
+            </>}
+            {area === 'returns' && mode !== 'credit-note' && <Button label="View credit note" onPress={() => go(`/returns/${id}/credit-note`)}/>}
+            {(area === 'payments' || area === 'returns') && <ExportDocumentButton kind={area === 'payments' ? 'payment' : 'return'} id={id}/>}
+        </Shell>;
+    }
     if (mode === 'categories')
         return <Shell heading="Expense categories">{db.expenseCategories.map(c => <Line key={c.id} name={c.name} amount={f.money(db.expenses.filter(e => e.categoryId === c.id).reduce((s, e) => s + e.amount, 0))}/>)}</Shell>;
     if (mode === 'outstanding')
         return <Reports mode="receivables"/>;
     if (mode === 'closing')
-        return <Shell heading="Account closing balances"><AppText>As of {f.date(DEMO_TODAY)}. Transfers move money between accounts, not income.</AppText>{rows.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)}/>)}</Shell>;
+        return <Shell heading="Account closing balances"><AppText>As of {f.date(todayLocal())}. Transfers move money between accounts.</AppText>{rows.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)}/>)}</Shell>;
     const visible = rows.filter(r => (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
     const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding', 'refund'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
     return <Shell heading={mode === 'index' ? title(area) : title(mode)}><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={title(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View><AppTextInput label="Search records" value={search} onChangeText={setSearch}/><Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: 'All' }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/><AppText>{visible.length} records · {f.money(visible.reduce((s, r) => s + r.amount, 0))}</AppText>{visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title="No matching records" message="Try another filter or create a record."/>}</Shell>;
@@ -74,7 +97,7 @@ function FinanceForm({ area, mode, id }: {
     id?: string;
 }) {
     const db = useData();
-    const { add, update } = useDataActions();
+    const { refresh } = useDataActions();
     const f = useFormatters();
     const existing = db.expenses.find(e => e.id === id);
     const [name, setName] = useState(existing?.title ?? '');
@@ -83,86 +106,155 @@ function FinanceForm({ area, mode, id }: {
     const [target, setTarget] = useState(db.accounts[1]?.id ?? '');
     const [category, setCategory] = useState(existing?.categoryId ?? db.expenseCategories[0]?.id ?? '');
     const outgoing = mode === 'pay-supplier';
-    const parties = outgoing ? db.suppliers : db.customers;
+    const [refundPartyType, setRefundPartyType] = useState<'customer' | 'supplier'>('customer');
+    const parties = outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? db.suppliers : db.customers;
     const [party, setParty] = useState(parties[0]?.id ?? '');
-    const [kind, setKind] = useState('cash');
-    const invoices = db.invoices.filter(i => i.state === 'final');
+    const [kind, setKind] = useState(mode === 'transaction' ? 'deposit' : 'cash');
+    const invoices = db.invoices.filter(i => i.state === 'final' && i.customerId);
+    const [returnType, setReturnType] = useState<'sale' | 'purchase'>('sale');
+    const originalDocs = returnType === 'purchase' ? db.purchases.filter(p => p.state === 'final') : invoices;
     const [original, setOriginal] = useState(invoices[0]?.id ?? '');
     const [error, setError] = useState('');
     const [saved, setSaved] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [transactionDate, setTransactionDate] = useState(todayLocal);
+    const [operationId] = useState(newUuid);
+    const busy = useRef(false); const committed = useRef(false);
+    const [returnQuantities, setReturnQuantities] = useState<Record<string, string>>({});
+    const [restock, setRestock] = useState<Record<string, boolean>>({});
     const payment = db.payments.find(p => p.id === id);
     const allocateDocs = payment?.direction === 'out' ? db.purchases.filter(p => p.supplierId === payment.partyId && p.state === 'final') : invoices.filter(i => i.customerId === payment?.partyId);
     const [docId, setDocId] = useState(allocateDocs[0]?.id ?? '');
-    function save() {
-        if (mode === 'edit' && !existing)
-            return setError('Expense not found in this business.');
-        const n = Number(amount);
-        const recordId = uid();
-        setError('');
-        if (area !== 'returns' && !(area === 'accounts' && mode === 'new') && (!Number.isFinite(n) || n <= 0))
-            return setError('Enter an amount greater than zero.');
-        if (area !== 'returns' && !(area === 'accounts' && mode === 'new') && !account)
-            return setError('Create an account first.');
-        if (area === 'expenses') {
-            if (!name.trim() || !category)
-                return setError('Enter a title and select a category.');
-            const record = { title: name.trim(), amount: n, categoryId: category, date: existing?.date ?? DEMO_TODAY, method: 'cash' as const, accountId: account, payee: existing?.payee ?? '', notes: existing?.notes ?? '', hasReceipt: existing?.hasReceipt ?? false };
-            if (mode === 'edit' && existing)
-                update('expenses', existing.id, record);
-            else
-                add('expenses', { id: recordId, number: `EXP-${db.expenses.length + 1}`, ...record });
-        }
-        else if (area === 'accounts') {
-            if (mode === 'new') {
-                if (!name.trim())
-                    return setError('Enter an account name.');
-                add('accounts', { id: recordId, name: name.trim(), type: kind as 'cash' | 'bank' | 'wallet', openingBalance: 0, provider: '', maskedNumber: '' });
+    const returnable = (originalDocs.find(i => i.id === original)?.items ?? []).map(item => ({ ...item, remainingMilli: parseMinorUnits(String(item.qty), 3) - db.returns.filter(r => r.originalId === original).flatMap(r => r.items).filter(r => r.lineId === item.id).reduce((sum, row) => sum + parseMinorUnits(String(row.qty), 3), 0) })).filter(item => item.remainingMilli > 0);
+    async function save() {
+        if (busy.current) return;
+        busy.current = true; setSaving(true); setError('');
+        try {
+            if (!committed.current) {
+                const base = { businessId: db.business.id, operationId, transactionDate };
+                const amountMinor = area === 'returns' || (area === 'accounts' && mode === 'new') ? 0 : parseMinorUnits(amount);
+                if (area === 'expenses') {
+                    if (mode === 'edit') throw new Error('Posted expenses are immutable. Expense correction is not yet available.');
+                    await postExpense({ ...base, financialAccountId: account, categoryId: category || undefined, title: name, amountMinor });
+                } else if (area === 'accounts') {
+                    if (mode === 'new') await createFinancialAccount({ ...base, name, type: kind as 'cash' | 'bank' | 'wallet' });
+                    else if (mode === 'transfer') await postAccountTransfer({ ...base, fromAccountId: account, toAccountId: target, amountMinor, note: name });
+                    else await postOwnerAdjustment({ ...base, financialAccountId: account, kind: kind === 'withdrawal' ? 'withdrawal' : 'deposit', amountMinor, note: name });
+                } else if (area === 'payments') {
+                    if (mode === 'refund') {
+                        await postRefund({ ...base, partyType: refundPartyType, partyId: party, financialAccountId: account, amountMinor, note: name });
+                    } else if (mode === 'allocate') {
+                        if (!payment || payment.status !== 'completed' || !docId) throw new Error('Choose a completed payment and an outstanding document.');
+                        await allocatePayment({ ...base, paymentId: payment.id, allocations: [{ documentId: docId, amountMinor }] });
+                    } else await postPayment({ ...base, direction: outgoing ? 'out' : 'in', partyId: party, financialAccountId: account, amountMinor, note: name });
+                } else if (area === 'returns') {
+                    if (returnType === 'purchase') {
+                        await postPurchaseReturn({ ...base, purchaseId: original, items: returnable.map(item => ({ purchaseItemId: item.id, quantityMilli: parseMinorUnits(returnQuantities[item.id] ?? String(item.remainingMilli / 1000), 3) })).filter(item => item.quantityMilli !== 0) });
+                    } else await postSalesReturn({ ...base, invoiceId: original, items: returnable.map(item => ({ invoiceItemId: item.id, quantityMilli: parseMinorUnits(returnQuantities[item.id] ?? String(item.remainingMilli / 1000), 3), restock: item.kind === 'product' && (restock[item.id] ?? true) })).filter(item => item.quantityMilli !== 0) });
+                }
+                committed.current = true;
             }
-            else if (mode === 'transfer') {
-                if (!target || account === target)
-                    return setError('Select two different accounts.');
-                if (n > select.accountBalance(db, account))
-                    return setError('The source account has insufficient funds.');
-                add('transfers', { id: recordId, number: `TRF-${db.transfers.length + 1}`, fromAccountId: account, toAccountId: target, amount: n, date: DEMO_TODAY, note: name });
-            }
-            else
-                add('accountAdjustments', { id: recordId, number: `ADJ-${db.accountAdjustments.length + 1}`, accountId: account, type: kind === 'withdrawal' ? 'withdrawal' : 'deposit', amount: n, date: DEMO_TODAY, note: name });
-        }
-        else if (area === 'payments') {
-            if (mode === 'allocate') {
-                if (!payment || payment.status !== 'completed' || !docId)
-                    return setError('Choose a completed payment and an outstanding document.');
-                const available = payment.amount - payment.allocations.reduce((s, a) => s + a.amount, 0);
-                const due = payment.direction === 'in' ? select.invoiceBalance(db, db.invoices.find(d => d.id === docId)!) : select.purchaseBalance(db, db.purchases.find(d => d.id === docId)!);
-                if (n > available || n > due)
-                    return setError('Allocation exceeds the unallocated payment or document balance.');
-                update('payments', payment.id, { allocations: [...payment.allocations, { docId, amount: n }] });
-            }
-            else {
-                if (!party)
-                    return setError('Select a party.');
-                add('payments', { id: recordId, number: `PAY-${db.payments.length + 1}`, direction: outgoing ? 'out' : 'in', partyId: party, date: DEMO_TODAY, amount: n, method: 'cash', accountId: account, allocations: [], note: name, status: 'completed' });
-            }
-        }
-        else if (area === 'returns') {
-            const invoice = invoices.find(i => i.id === original);
-            if (!invoice)
-                return setError('Select a posted sales invoice.');
-            const items = invoice.items.filter(i => i.kind === 'product').map(i => ({ lineId: i.id, productId: i.refId!, name: i.name, qty: i.qty - db.returns.filter(r => r.originalId === invoice.id).flatMap(r => r.items).filter(r => r.lineId === i.id).reduce((s, r) => s + r.qty, 0), unitPrice: i.unitPrice * (1 - i.discountPct / 100) * (1 - invoice.discountPct / 100), restock: true })).filter(i => i.qty > 0);
-            if (!items.length)
-                return setError('No returnable product quantities remain.');
-            add('returns', { id: recordId, number: `RET-${db.returns.length + 1}`, type: 'sale', originalId: invoice.id, partyId: invoice.customerId, date: DEMO_TODAY, items, taxRate: invoice.taxRate, reason: 'not_required', settlement: 'balance', note: name });
-        }
-        setSaved(true);
+            await refresh(); setSaved(true);
+        } catch (cause) { setError(`${committed.current ? 'Saved locally. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not save transaction.'}`); }
+        finally { busy.current = false; setSaving(false); }
     }
     if (saved)
-        return <Shell heading="Saved for this session"><AppText>The {title(area)} list and related balances now reflect your changes.</AppText><Button label="View records" onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
-    if (mode === 'refund')
-        return <Shell heading="Refunds"><AppText>Record a return against the original invoice to adjust the customer balance. This mock does not initiate a bank or cash refund.</AppText><Button label="Create return" onPress={() => go('/returns/new')}/></Shell>;
-    return <Shell heading={title(mode === 'new' ? `New ${area.slice(0, -1)}` : mode)}><AppTextInput label={area === 'expenses' || (area === 'accounts' && mode === 'new') ? 'Name' : 'Note'} value={name} onChangeText={setName}/>{area === 'returns' ? <><AppText>Return all remaining product quantities from a posted invoice. Items are restocked and the customer balance is credited.</AppText><Choices value={original} onChange={setOriginal} values={invoices.map(i => ({ id: i.id, name: i.number }))}/></> : <>{!(area === 'accounts' && mode === 'new') && <><AppTextInput label="Amount" keyboardType="decimal-pad" value={amount} onChangeText={setAmount}/><AppText>Account</AppText><Choices value={account} onChange={setAccount} values={db.accounts}/></>}{area === 'expenses' && <Choices value={category} onChange={setCategory} values={db.expenseCategories}/>}{area === 'payments' && mode !== 'allocate' && <><AppText>{outgoing ? 'Supplier' : 'Customer'} · saved as unallocated credit</AppText><Choices value={party} onChange={setParty} values={parties}/></>}{mode === 'allocate' && <><AppText>Available: {f.money(payment ? payment.amount - payment.allocations.reduce((s, a) => s + a.amount, 0) : 0)}</AppText><Choices value={docId} onChange={setDocId} values={allocateDocs.map(d => ({ id: d.id, name: d.number }))}/></>}{mode === 'transfer' && <><AppText>Destination account</AppText><Choices value={target} onChange={setTarget} values={db.accounts}/></>}{area === 'accounts' && mode !== 'transfer' && <Choices value={kind} onChange={setKind} values={(mode === 'new' ? ['cash', 'bank', 'wallet'] : ['deposit', 'withdrawal']).map(k => ({ id: k, name: title(k) }))}/>}</>}{error && <AppText color="danger">{error}</AppText>}<Button label="Save for this session" onPress={save}/></Shell>;
+        return <Shell heading="Saved on this device"><AppText>The record and its related postings have been saved to the local database.</AppText><Button label="View records" onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
+    if (mode === 'edit') return <Shell heading="Posted expense"><AppText>Posted expenses are immutable. Expense correction is not yet available.</AppText><Button label="View expenses" onPress={() => router.replace('/expenses')}/></Shell>;
+    return <Shell heading={title(mode === 'new' ? `New ${area.slice(0, -1)}` : mode)}>
+        <AppTextInput label="Date (YYYY-MM-DD)" value={transactionDate} onChangeText={setTransactionDate}/>
+        {area !== 'returns' && <AppTextInput label={area === 'expenses' || (area === 'accounts' && mode === 'new') ? 'Name' : 'Note'} value={name} onChangeText={setName}/>}
+        <View pointerEvents={saving ? 'none' : 'auto'}>
+            {area === 'returns' ? <>
+                <Choices value={returnType} onChange={value => {
+                    const type = value as 'sale' | 'purchase'; setReturnType(type);
+                    setOriginal((type === 'purchase' ? db.purchases.filter(p => p.state === 'final') : invoices)[0]?.id ?? '');
+                    setReturnQuantities({}); setRestock({});
+                }} values={[{ id: 'sale', name: 'Customer return' }, { id: 'purchase', name: 'Supplier return' }]}/>
+                <AppText>{returnType === 'sale' ? 'Return quantities from a posted invoice. Paid portions become customer credit.' : 'Return stock from the original purchase warehouse. Paid portions become supplier credit. Cash settlement is recorded separately under Refunds.'} Enter zero to skip a line.</AppText>
+                <Choices value={original} onChange={value => { setOriginal(value); setReturnQuantities({}); setRestock({}); }} values={originalDocs.map(i => ({ id: i.id, name: i.number }))}/>
+                {!returnable.length && <AppText>No returnable lines in the selected document.</AppText>}
+                {returnable.map(item => <Card key={item.id}>
+                    <AppText>{item.name} · available {item.remainingMilli / 1000}</AppText>
+                    <AppTextInput label="Return quantity" keyboardType="decimal-pad" value={returnQuantities[item.id] ?? String(item.remainingMilli / 1000)} onChangeText={value => setReturnQuantities(old => ({ ...old, [item.id]: value }))}/>
+                    {returnType === 'sale' && item.kind === 'product' && <Button label={(restock[item.id] ?? true) ? 'Restock: yes' : 'Restock: no'} variant="secondary" onPress={() => setRestock(old => ({ ...old, [item.id]: !(old[item.id] ?? true) }))}/>}
+                </Card>)}
+            </> : <>
+                {!(area === 'accounts' && mode === 'new') && <><AppTextInput label="Amount" keyboardType="decimal-pad" value={amount} onChangeText={setAmount}/>{mode !== 'allocate' && <><AppText>Account</AppText><Choices value={account} onChange={setAccount} values={db.accounts}/></>}</>}
+                {area === 'expenses' && <Choices value={category} onChange={setCategory} values={db.expenseCategories}/>}
+                {area === 'payments' && mode !== 'allocate' && <>
+                    {mode === 'refund' && <>
+                        <Choices value={refundPartyType} onChange={value => { const type = value as 'customer' | 'supplier'; setRefundPartyType(type); setParty((type === 'customer' ? db.customers : db.suppliers)[0]?.id ?? ''); }} values={[{ id: 'customer', name: 'Refund customer' }, { id: 'supplier', name: 'Receive supplier refund' }]}/>
+                        <AppText>Settles existing party credit. Available credit now: {f.money((db.persistedPartyBalances ?? []).filter(row => row.partyType === refundPartyType && row.partyId === party && row.accountKey === (refundPartyType === 'customer' ? 'customer_advances' : 'supplier_advances')).reduce((sum, row) => sum + row.balanceMinor * (refundPartyType === 'customer' ? -1 : 1), 0) / 100)}. Dated credit and funds are checked when saving.</AppText>
+                    </>}
+                    <AppText>{outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? 'Supplier' : 'Customer'}{mode !== 'refund' ? ' · saved as unallocated credit' : ''}</AppText>
+                    <Choices value={party} onChange={setParty} values={parties}/>
+                </>}
+                {mode === 'allocate' && <><AppText>Unallocated on receipt: {f.money(payment && payment.kind !== 'refund' ? payment.amount - payment.allocations.reduce((s, a) => s + a.amount, 0) : 0)}. Available party credit is checked on save.</AppText><Choices value={docId} onChange={setDocId} values={allocateDocs.map(d => ({ id: d.id, name: d.number }))}/></>}
+                {mode === 'transfer' && <><AppText>Destination account</AppText><Choices value={target} onChange={setTarget} values={db.accounts}/></>}
+                {area === 'accounts' && mode !== 'transfer' && <Choices value={kind} onChange={setKind} values={(mode === 'new' ? ['cash', 'bank', 'wallet'] : ['deposit', 'withdrawal']).map(k => ({ id: k, name: title(k) }))}/>}
+            </>}
+        </View>
+        {error && <AppText color="danger">{error}</AppText>}
+        <Button label="Save locally" loading={saving} onPress={save}/>
+    </Shell>;
 }
 const reportNames = ['profit-loss', 'sales', 'sales-breakdown', 'expenses', 'cash-flow', 'balance-sheet', 'general-ledger', 'inventory', 'receivables', 'payables', 'margins', 'performance', 'targets', 'statements'];
 function Reports({ mode }: {
+    mode: string;
+}) {
+    const db = useData();
+    return db.persistedInventory ? <LocalReports mode={mode}/> : <SampleReports mode={mode}/>;
+}
+
+function LocalReports({ mode }: { mode: string }) {
+    const db = useData(); const f = useFormatters();
+    const [period, setPeriod] = useState<PeriodKey>('month');
+    const range = select.periodRange(period, todayLocal());
+    type Report = Awaited<ReturnType<typeof getFinancialReport>>;
+    const [loaded, setLoaded] = useState<{ dataset: typeof db; from: string; to: string; report?: Report; error?: string } | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+        if (mode === 'index' || mode === 'statements' || mode === 'targets') return;
+        let cancelled = false;
+        getFinancialReport(db.business.id, range.from, range.to).then(report => {
+            if (!cancelled) setLoaded({ dataset: db, from: range.from, to: range.to, report });
+        }).catch(cause => {
+            if (!cancelled) setLoaded({ dataset: db, from: range.from, to: range.to, error: cause instanceof Error ? cause.message : 'Could not load report.' });
+        });
+        return () => { cancelled = true; };
+    }, [db, range.from, range.to, mode, attempt]);
+    if (mode === 'index') return <Shell heading="Reports"><AppText>Reports use posted local journal entries and inventory movements.</AppText>{reportNames.map(name => <Line key={name} name={title(name)} detail="View report →" onPress={() => go(`/reports/${name}`)}/>)}</Shell>;
+    if (mode === 'statements') return <Shell heading="Account statements">{db.accounts.map(account => <Line key={account.id} name={account.name} amount={f.money(select.accountBalance(db, account.id))} onPress={() => go(`/accounts/${account.id}/statement`)}/>)}</Shell>;
+    if (mode === 'targets') return <Shell heading="Sales targets"><AppText>Persistent sales targets are not yet available.</AppText></Shell>;
+    const current = loaded?.dataset === db && loaded.from === range.from && loaded.to === range.to ? loaded : null;
+    const report = current?.report;
+    const lines: { name: string; amount: number; detail?: string }[] = [];
+    if (report) {
+        const balance = (key: string) => report.period.find(row => row.key === key)?.balanceMinor ?? 0;
+        if (['profit-loss', 'margins', 'performance'].includes(mode)) {
+            const cogs = balance('cost_of_goods_sold');
+            lines.push({ name: 'Net revenue', amount: report.revenueMinor / 100 }, { name: 'Cost of goods sold', amount: cogs / 100 }, { name: 'Gross profit', amount: (report.revenueMinor - cogs) / 100 }, { name: 'Operating expenses', amount: (report.expenseMinor - cogs) / 100 }, { name: 'Net profit', amount: report.profitMinor / 100 });
+        } else if (['sales', 'sales-breakdown', 'expenses'].includes(mode)) {
+            lines.push(...report.period.filter(row => row.type === (mode === 'expenses' ? 'expense' : 'income')).map(row => ({ name: row.name, amount: (mode === 'expenses' ? row.balanceMinor : -row.balanceMinor) / 100 })));
+        } else if (mode === 'cash-flow') {
+            lines.push({ name: 'Opening balance', amount: report.openingCashMinor / 100 }, ...report.cashMovements.filter(row => row.sourceType !== 'account_transfer').map(row => ({ name: title(row.sourceType.replace(/_/g, ' ')), amount: (row.debitMinor - row.creditMinor) / 100 })), { name: 'Closing balance', amount: report.closingCashMinor / 100 });
+        } else if (mode === 'balance-sheet') {
+            lines.push({ name: 'Assets', amount: report.assetsMinor / 100 }, { name: 'Liabilities', amount: report.liabilitiesMinor / 100 }, { name: 'Equity including retained profit', amount: report.equityMinor / 100 }, { name: 'Balance check', amount: (report.assetsMinor - report.liabilitiesMinor - report.equityMinor) / 100 });
+        } else if (mode === 'inventory') {
+            lines.push(...report.stocks.map(row => ({ name: db.products.find(product => product.id === row.productId)?.name ?? row.productId, detail: `${db.warehouses.find(warehouse => warehouse.id === row.warehouseId)?.name ?? row.warehouseId} · quantity ${row.quantityMilli / 1000}`, amount: row.valueMinor / 100 })), { name: 'Total stock value', amount: report.inventoryValueMinor / 100 });
+        } else if (mode === 'receivables' || mode === 'payables') {
+            const incoming = mode === 'receivables';
+            lines.push(...report.partyBalances.filter(row => row.partyType === (incoming ? 'customer' : 'supplier') && row.balanceMinor !== 0).map(row => ({ name: (incoming ? db.customers : db.suppliers).find(party => party.id === row.partyId)?.name ?? row.partyId, detail: title(row.accountKey.replace(/_/g, ' ')), amount: (incoming ? row.balanceMinor : -row.balanceMinor) / 100 })));
+        }
+    }
+    return <Shell heading={title(mode)}><Choices value={period} onChange={value => setPeriod(value as PeriodKey)} values={['today', 'week', 'month', 'year'].map(value => ({ id: value, name: title(value) }))}/><AppText>{f.date(range.from)} – {f.date(range.to)}{['balance-sheet', 'inventory', 'receivables', 'payables'].includes(mode) ? ' · closing balances as of end date' : ''}</AppText>{!current ? <AppText>Loading local postings…</AppText> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label="Retry" onPress={() => setAttempt(value => value + 1)}/></> : mode === 'general-ledger' && report ? <><AppText>Debits {f.money(report.debitMinor / 100)} · credits {f.money(report.creditMinor / 100)} · cumulative through end date</AppText>{report.ledger.map(row => <Line key={row.id} name={`${row.number} · ${row.accountName}`} detail={`${row.date} · ${row.description} · debit ${f.money(row.debitMinor / 100)} · credit ${f.money(row.creditMinor / 100)}`}/>)}</> : lines.map((line, index) => <Line key={`${line.name}-${index}`} {...line} amount={f.money(line.amount)}/>)}
+        {report && <ExportTableButtons title={`${title(mode)} ${range.from} to ${range.to}`} notes={`Currency: ${db.business.currency}. Balance sheet, inventory, party balances and general ledger are cumulative through ${range.to}. Other reports cover the selected period.`} columns={mode === 'general-ledger' ? ['Date', 'Entry', 'Account', 'Description', 'Debit', 'Credit'] : ['Description', 'Detail', `Amount (${db.business.currency})`]} rows={mode === 'general-ledger' ? report.ledger.map(row => [row.date, row.number, row.accountName, row.description, (row.debitMinor / 100).toFixed(2), (row.creditMinor / 100).toFixed(2)]) : lines.map(line => [line.name, line.detail ?? '', line.amount.toFixed(2)])}/>}
+        <AppText color="textSecondary">Local posted records</AppText>
+    </Shell>;
+}
+
+function SampleReports({ mode }: {
     mode: string;
 }) {
     const db = useData();

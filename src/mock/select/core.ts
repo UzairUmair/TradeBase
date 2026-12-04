@@ -26,7 +26,7 @@ export const memoBy = <R>(fn: (db: Dataset, key: string) => R): ((db: Dataset, k
 
 const byId = <T extends { id: ID }>(items: T[]): Map<ID, T> => new Map(items.map((i) => [i.id, i]));
 
-export const returnValue = (r: ReturnDoc): number => returnTotals(r.items, r.taxRate).total;
+export const returnValue = (r: ReturnDoc): number => r.postedTotalMinor !== undefined ? r.postedTotalMinor / 100 : returnTotals(r.items, r.taxRate).total;
 
 export interface Index {
   customers: Map<ID, Customer>;

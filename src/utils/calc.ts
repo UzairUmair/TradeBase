@@ -40,6 +40,14 @@ export interface DocTotals {
 }
 
 export const docTotals = (doc: PricedDocument): DocTotals => {
+  if (doc.postedAmounts) {
+    const p = doc.postedAmounts;
+    const gross = p.grossMinor / 100;
+    const itemDiscount = p.itemDiscountMinor / 100;
+    const subtotal = gross - itemDiscount;
+    const discount = p.documentDiscountMinor / 100;
+    return { gross, itemDiscount, subtotal, discount, taxable: subtotal - discount, tax: p.taxMinor / 100, shipping: p.shippingMinor / 100, otherCharges: p.chargesMinor / 100, total: p.totalMinor / 100, units: doc.items.reduce((sum, line) => sum + line.qty, 0) };
+  }
   const gross = doc.items.reduce((s, i) => s + lineGross(i), 0);
   const itemDiscount = doc.items.reduce((s, i) => s + lineDiscount(i), 0);
   const subtotal = gross - itemDiscount;

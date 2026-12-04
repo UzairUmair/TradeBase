@@ -38,7 +38,7 @@ export async function getDatabase(): Promise<Database> {
  * Expo's scoped async transaction includes any concurrent query on that same
  * connection; serializing access prevents unrelated operations joining it.
  */
-async function withQueuedConnection<T>(work: (db: Database) => Promise<T>): Promise<T> {
+export async function withQueuedConnection<T>(work: (db: Database) => Promise<T>): Promise<T> {
   let release!: () => void;
   const previous = writeTail;
   writeTail = new Promise<void>((resolve) => { release = resolve; });

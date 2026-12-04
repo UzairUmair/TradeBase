@@ -50,7 +50,7 @@ import { useResponsive } from '@/hooks/useResponsive';
 import { autoBucket, dashboardSnapshot, lowStockProducts, outOfStockProducts, recentActivity, timeSeries } from '@/mock';
 import { useAppStore } from '@/stores/appStore';
 import { colors, radius, spacing } from '@/theme';
-import { addDays, DEMO_TODAY, formatCompact, formatRelativeDay } from '@/utils/format';
+import { addDays, formatCompact, formatRelativeDay } from '@/utils/format';
 
 const QUICK: { key: string; labelKey: string; icon: LucideIcon; href: Href }[] = [
   { key: 'invoice', labelKey: 'nav:create.newInvoice', icon: FilePlus2, href: '/invoices/new' },
@@ -128,14 +128,12 @@ export function DashboardScreen() {
     );
   }
 
-  const snap = period === 'custom' ? null : dashboardSnapshot(db, period);
-  // Custom ranges reuse the month snapshot for balances, with metrics for the chosen dates.
-  const base = snap ?? dashboardSnapshot(db, 'month');
+  const base = dashboardSnapshot(db, period, range);
   const m = base.metrics.current;
   const ch = base.metrics.change;
 
   // A single day makes a poor trend line, so "today" charts the last seven days.
-  const chartRange = period === 'today' ? { from: addDays(DEMO_TODAY, -6), to: DEMO_TODAY } : range;
+  const chartRange = period === 'today' ? { from: addDays(range.to, -6), to: range.to } : range;
   const bucket = autoBucket(chartRange);
   const series = timeSeries(db, chartRange, bucket);
   const low = lowStockProducts(db);

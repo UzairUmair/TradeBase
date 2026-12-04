@@ -1,17 +1,9 @@
 # Local backup and restore
 
-## Status
+The Backup panel exports an unencrypted SQLite snapshot of the whole workspace. Native uses local files and the share dialog; web downloads a file. History records export requests, not proof that the user retained a copy.
 
-Backup/restore UI is still a prototype. No backup file is currently produced or restored by the app. The database schema includes backup history only; this does not mean a backup exists. Do not rely on app-private data for device-loss recovery.
+Restore chooses a file, displays its businesses and schema, and requires typing `RESTORE`. Replacement includes every business and local preference. Device PIN/biometric credentials stay in SecureStore and are not included. Externally referenced attachments are not packaged.
 
-## Required design before enabling controls
+The service limits files to 32 MiB and requires the exact supported schema. A staging connection validates the SQLite header/schema, integrity and foreign keys, balanced posted journals, and stock reconciliation before activation. Modified schemas and malformed inputs are rejected. Serialization and replacement run through the queued connection; replacement uses SQLite backup rather than copying a live WAL file.
 
-- Use a consistent SQLite snapshot or transactional versioned export; never copy a live WAL database file without its WAL state.
-- Include the schema/format/app versions, business UUIDs, record counts, timestamp, attachment manifest and integrity metadata.
-- Clearly define full replacement semantics. Validate in a staging database, run migrations, `integrity_check`, `foreign_key_check`, journal balance and inventory reconciliation before activation.
-- Preserve current data in a recovery snapshot and leave it active if staging validation fails.
-- User must explicitly confirm export/import and affected businesses/record counts.
-- If encrypted export is offered, use a vetted authenticated cipher and password KDF; do not invent encryption. Unencrypted export must require an explicit warning/confirmation.
-- Include attachments as stable copied application-controlled files, not temporary picker URIs.
-
-Encryption key handling, archive format, attachment packaging, native file picker/sharing, backup history UI, and restore rollback have not been implemented or verified.
+Production service tests verify restore, accounting/retry preservation and rejection without mutation using a Node SQLite binary transport adapter. Browser export produced a completed 647,168-byte file; independent Python inspection found integrity `ok`, no foreign-key violations and the imported verification customer. Browser restore, native transport and native interrupted-replacement recovery still need runtime verification. Keep a separate current snapshot before replacement; do not assume an automatic recovery file exists. Protect exported files because they contain all local business data in plaintext.

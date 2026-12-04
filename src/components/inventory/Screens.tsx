@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { Package, ChevronRight } from 'lucide-react-native';
@@ -15,7 +15,7 @@ import {
   PressableScale,
 } from '@/components/ui';
 import { ProductThumb } from '@/components/brand/ProductThumb';
-import { useData, useDataActions, newId } from '@/hooks/useData';
+import { useData, useDataActions } from '@/hooks/useData';
 import {
   productViews,
   stockOf,
@@ -31,6 +31,14 @@ import {
 } from '@/mock/selectors';
 import { DEMO_TODAY } from '@/utils/format';
 import { toast } from '@/stores/uiStore';
+import { newUuid } from '@/database/ids';
+import { postPurchase } from '@/services/purchaseService';
+import { postStockChange } from '@/services/stockService';
+import { createWarehouse } from '@/services/warehouseService';
+import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
+import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
+import { calculateInvoice, parseMinorUnits } from '@/domain/money';
+import { todayLocal } from '@/utils/localDate';
 import type { Product, Dataset } from '@/types';
 
 const warehouseStock = (db: Dataset, product: string, warehouse: string) =>
@@ -58,8 +66,8 @@ function Frame({
       <View style={{ gap: 16 }}>
         <InfoBanner
           tone="info"
-          title="Demo workspace"
-          message="Changes stay in this session. No orders, payments or stock updates are sent to a server."
+          title="Local workspace"
+          message="Catalog, stock and posted purchases are saved on this device."
         />
         {children}
       </View>
@@ -316,7 +324,8 @@ export function ProductForm() {
   );
   const [unit, setUnit] = useState(p?.unitId ?? db.units[0]?.id ?? '');
   const [error, setError] = useState('');
-  const save = () => {
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
     if (
       !name.trim() ||
       !sku.trim() ||
@@ -342,22 +351,19 @@ export function ProductForm() {
       categoryId: category,
       unitId: unit,
     };
-    if (p) actions.update('products', p.id, patch);
-    else
-      actions.add('products', {
-        ...patch,
-        id: newId('product'),
-        barcode: '',
-        description: '',
-        wholesalePrice: number(price),
-        minPrice: 0,
-        taxRate: 0,
-        openingStock: 0,
-        status: 'active',
-        image: 'box',
-      });
-    toast.success('Product saved for this session');
-    router.back();
+    setSaving(true);
+    try {
+      await actions.saveCatalogItem({
+        itemType: 'product', name: patch.name, sku: patch.sku, barcode: p?.barcode ?? '', categoryId: category, unitId: unit,
+        description: p?.description ?? '', purchasePriceMinor: Math.round(number(cost) * 100), retailPriceMinor: Math.round(number(price) * 100),
+        wholesalePriceMinor: Math.round((p?.wholesalePrice ?? number(price)) * 100), minimumPriceMinor: Math.round((p?.minPrice ?? 0) * 100),
+        taxRateBps: Math.round((p?.taxRate ?? 0) * 100), tracksInventory: true, lowStockMilli: Math.round(number(threshold) * 1000),
+      }, p?.id);
+      toast.success('Product saved on this device');
+      router.back();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save product.');
+    } finally { setSaving(false); }
   };
   if (id && !p)
     return (
@@ -404,7 +410,7 @@ export function ProductForm() {
         purchase to add units.
       </AppText>
       <ErrorText text={error} />
-      <AppButton label="Save product" onPress={save} />
+      <AppButton label="Save product" loading={saving} onPress={save} />
     </Frame>
   );
 }
@@ -440,7 +446,7 @@ export function CatalogScreen({ units = false }: { units?: boolean }) {
           <ErrorText text={error} />
           <AppButton
             label="Add"
-            onPress={() => {
+            onPress={async () => {
               if (!name.trim() || (units && !short.trim()))
                 return setError('Fill in all fields.');
               if (
@@ -449,22 +455,12 @@ export function CatalogScreen({ units = false }: { units?: boolean }) {
                 )
               )
                 return setError('That name already exists.');
-              if (units)
-                actions.add('units', {
-                  id: newId('unit'),
-                  name: name.trim(),
-                  short: short.trim(),
-                });
-              else
-                actions.add('categories', {
-                  id: newId('category'),
-                  name: name.trim(),
-                  kind: 'product',
-                });
-              setName('');
-              setShort('');
-              setError('');
-              toast.success('Added for this session');
+              try {
+                if (units) await actions.addUnit(name, short);
+                else await actions.addCategory('product', name);
+                setName(''); setShort(''); setError('');
+                toast.success('Saved on this device');
+              } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this record.'); }
             }}
           />
         </View>
@@ -599,65 +595,24 @@ export function StockForm({
   const [reason, setReason] = useState<
     'count_correction' | 'damaged' | 'found'
   >('count_correction');
+  const [date, setDate] = useState(todayLocal());
+  const [unitCost, setUnitCost] = useState('');
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
+  const operationId = useRef(newUuid());
   const stock = warehouseStock(db, product, warehouse);
-  const save = () => {
-    const amount = number(qty);
-    const delta = mode === 'reconcile' ? amount - stock : amount;
-    if (!product || !warehouse || !Number.isFinite(amount) || !note.trim())
-      return setError(
-        'Select a product and warehouse, enter a quantity and explain the change.',
-      );
-    if (mode === 'transfer') {
-      if (
-        !destination ||
-        warehouse === destination ||
-        amount <= 0 ||
-        amount > stock
-      )
-        return setError(
-          'Choose a different destination and a positive quantity no greater than available stock.',
-        );
-      actions.add('stockTransfers', {
-        id: newId('transfer'),
-        number: `TR-${Date.now()}`,
-        productId: product,
-        fromWarehouseId: warehouse,
-        toWarehouseId: destination,
-        qty: amount,
-        date: DEMO_TODAY,
-        note: note.trim(),
-      });
-    } else {
-      if (
-        mode === 'adjust' &&
-        ((reason === 'damaged' && delta > 0) ||
-          (reason === 'found' && delta < 0))
-      )
-        return setError(
-          'Damaged stock must remove units; found stock must add units.',
-        );
-      if (
-        (mode === 'reconcile' && amount < 0) ||
-        stock + delta < 0 ||
-        delta === 0
-      )
-        return setError(
-          'The change must be non-zero and cannot leave negative stock.',
-        );
-      actions.add('stockAdjustments', {
-        id: newId('adjustment'),
-        number: `ADJ-${Date.now()}`,
-        productId: product,
-        warehouseId: warehouse,
-        qty: delta,
-        reason: mode === 'reconcile' ? 'count_correction' : reason,
-        date: DEMO_TODAY,
-        note: note.trim(),
-        userId: db.employees[0]?.id ?? 'demo-user',
-      });
-    }
-    toast.success('Stock updated for this session');
-    go('/inventory/stock');
+  const save = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setSaving(true); setError('');
+    try {
+      if (!product || !warehouse || (mode === 'transfer' && !destination)) throw new Error('Select the product and warehouses.');
+      await postStockChange({ businessId: db.business.id, operationId: operationId.current, transactionDate: date, catalogItemId: product, warehouseId: warehouse, destinationWarehouseId: destination || undefined, quantityMilli: parseMinorUnits(qty, 3), mode, reason, note, unitCostMinor: unitCost.trim() ? parseMinorUnits(unitCost) : undefined });
+      await actions.refresh();
+      toast.success('Stock saved on this device');
+      go('/inventory/stock');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to save stock. Retry to reload the same operation.'); }
+    finally { submitting.current = false; setSaving(false); }
   };
   return (
     <Frame
@@ -719,6 +674,8 @@ export function StockForm({
           ]}
         />
       )}
+      <AppTextInput label="Transaction date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
+      {mode !== 'transfer' && <><AppTextInput label="Unit cost for added stock (optional)" value={unitCost} onChangeText={setUnitCost} keyboardType="decimal-pad" /><AppText variant="caption" color="textMuted">Added stock uses this cost or the product purchase cost. Stock reductions use stored moving-average cost. Gains and losses are recorded in the ledger.</AppText></>}
       <AppTextInput
         label="Note"
         value={note}
@@ -729,6 +686,7 @@ export function StockForm({
       <AppButton
         label={mode === 'transfer' ? 'Transfer stock' : 'Save stock adjustment'}
         onPress={save}
+        loading={saving}
       />
     </Frame>
   );
@@ -736,9 +694,26 @@ export function StockForm({
 export function WarehousesScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const db = useData();
+  const actions = useDataActions();
+  const [name, setName] = useState('');
+  const [city, setCity] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
+  const operationId = useRef(newUuid());
+  const save = async () => {
+    if (submitting.current) return;
+    submitting.current = true; setSaving(true); setError('');
+    try {
+      await createWarehouse({ businessId: db.business.id, operationId: operationId.current, transactionDate: todayLocal(), name, city });
+      await actions.refresh(); operationId.current = newUuid(); setName(''); setCity(''); toast.success('Warehouse saved on this device');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save warehouse.'); }
+    finally { submitting.current = false; setSaving(false); }
+  };
   const warehouses = db.warehouses.filter((w) => !id || w.id === id);
   return (
     <Frame title={id ? 'Warehouse details' : 'Warehouses'}>
+      {!id && <><AppTextInput label="New warehouse name" value={name} onChangeText={setName} /><AppTextInput label="City" value={city} onChangeText={setCity} /><ErrorText text={error} /><AppButton label="Add warehouse" onPress={save} loading={saving} /></>}
       {warehouses.map((w) => {
         const summary = warehouseSummary(db, w.id)!;
         return (
@@ -794,7 +769,6 @@ export function PurchasesScreen({
 }) {
   const { id } = useLocalSearchParams<{ id: string }>();
   const db = useData();
-  const actions = useDataActions();
   const [search, setSearch] = useState('');
   const purchases = db.purchases.filter((p) =>
     detail
@@ -856,21 +830,9 @@ export function PurchasesScreen({
                   value={<FinancialAmount value={purchaseBalance(db, p)} />}
                 />
                 <AppText>{p.notes}</AppText>
+                <ExportDocumentButton kind="purchase" id={p.id}/>
                 {p.state === 'draft' ? (
-                  <>
-                    <InfoBanner
-                      tone="warning"
-                      title="Awaiting receipt"
-                      message="Receiving adds all items to warehouse stock and creates the supplier payable in this demo."
-                    />
-                    <AppButton
-                      label="Receive all items"
-                      onPress={() => {
-                        actions.update('purchases', p.id, { state: 'final' });
-                        toast.success('Purchase received in this session');
-                      }}
-                    />
-                  </>
+                  <InfoBanner tone="warning" title="Prototype draft" message="This draft is not posted to SQLite. Create a new purchase to record stock and supplier balance locally." />
                 ) : (
                   <AppText color="textMuted">
                     {p.state === 'final'
@@ -907,9 +869,19 @@ export function PurchaseForm() {
   const [warehouse, setWarehouse] = useState(db.warehouses[0]?.id ?? '');
   const [product, setProduct] = useState(db.products[0]?.id ?? '');
   const [qty, setQty] = useState('1');
+  const [unitCost, setUnitCost] = useState(String(db.products[0]?.purchasePrice ?? 0));
+  const [transactionDate, setTransactionDate] = useState(todayLocal);
+  const [dueDate, setDueDate] = useState(todayLocal);
   const [notes, setNotes] = useState('');
+  const [billNo, setBillNo] = useState('');
   const [error, setError] = useState('');
-  const [lines, setLines] = useState<{ productId: string; qty: number }[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [lines, setLines] = useState<{ productId: string; qty: number; unitCost: number }[]>([]);
+  const [operationId] = useState(() => newUuid());
+  const busy = useRef(false);
+  const posted = useRef<Awaited<ReturnType<typeof postPurchase>> | null>(null);
+  const postingItems = lines.map(line => ({ catalogItemId: line.productId, quantityMilli: parseMinorUnits(String(line.qty), 3), unitCostMinor: parseMinorUnits(String(line.unitCost)), taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === line.productId)?.taxRate ?? 0)) }));
+  const previewTotal = calculateInvoice({ lines: postingItems.map(item => ({ ...item, id: item.catalogItemId, unitPriceMinor: item.unitCostMinor })) }).totalMinor / 100;
   const items = lines.map((l) => {
     const p = db.products.find((x) => x.id === l.productId)!;
     return {
@@ -920,29 +892,10 @@ export function PurchaseForm() {
       name: p.name,
       unit: db.units.find((u) => u.id === p.unitId)?.short ?? 'pcs',
       qty: l.qty,
-      unitPrice: p.purchasePrice,
+      unitPrice: l.unitCost,
       discountPct: 0,
     };
   });
-  const [purchaseId] = useState(() => newId('purchase'));
-  const [purchaseNumber] = useState(() => `PO-${Date.now()}`);
-  const draft = {
-    id: purchaseId,
-    number: purchaseNumber,
-    supplierId: supplier,
-    billNo: '',
-    warehouseId: warehouse,
-    date: DEMO_TODAY,
-    dueDate: DEMO_TODAY,
-    items,
-    discountPct: 0,
-    taxRate: db.business.defaultTaxRate,
-    shipping: 0,
-    otherCharges: 0,
-    state: 'draft' as const,
-    notes,
-    hasAttachment: false,
-  };
   return (
     <Frame title="New purchase">
       <SelectField
@@ -960,9 +913,19 @@ export function PurchaseForm() {
       <SelectField
         label="Product"
         value={product}
-        onChange={setProduct}
+        onChange={(value) => {
+          setProduct(value);
+          const selected = db.products.find((row) => row.id === value);
+          if (selected) setUnitCost(String(selected.purchasePrice));
+        }}
         options={options(db.products)}
         searchable
+      />
+      <AppTextInput
+        label="Supplier bill number"
+        value={billNo}
+        onChangeText={setBillNo}
+        autoCapitalize="characters"
       />
       <AppTextInput
         label="Quantity"
@@ -970,22 +933,26 @@ export function PurchaseForm() {
         onChangeText={setQty}
         keyboardType="decimal-pad"
       />
+      <AppTextInput
+        label="Unit cost"
+        value={unitCost}
+        onChangeText={setUnitCost}
+        keyboardType="decimal-pad"
+      />
       <AppButton
         label="Add item"
         variant="secondary"
-        onPress={() => {
-          if (!product || !Number.isFinite(number(qty)) || number(qty) <= 0)
-            return setError('Choose a product and a positive quantity.');
-          setLines((old) =>
-            old.some((l) => l.productId === product)
-              ? old.map((l) =>
-                  l.productId === product
-                    ? { ...l, qty: l.qty + number(qty) }
-                    : l,
-                )
-              : [...old, { productId: product, qty: number(qty) }],
-          );
-          setError('');
+        onPress={async () => {
+          try {
+            const quantityMilli = parseMinorUnits(qty, 3); const unitCostMinor = parseMinorUnits(unitCost);
+            if (!product || quantityMilli <= 0 || unitCostMinor < 0) throw new Error('Choose a product, positive quantity and non-negative unit cost.');
+            if (lines.some((line) => line.productId === product)) throw new Error('This product is already listed. Remove it before adding it again.');
+            // Validate the complete preview before adding a potentially oversized line.
+            const next = [...postingItems, { catalogItemId: product, quantityMilli, unitCostMinor, taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === product)?.taxRate ?? 0)) }];
+            calculateInvoice({ lines: next.map(item => ({ ...item, id: item.catalogItemId, unitPriceMinor: item.unitCostMinor })) });
+            setLines(old => [...old, { productId: product, qty: quantityMilli / 1000, unitCost: unitCostMinor / 100 }]);
+            setError('');
+          } catch (cause) { setError(cause instanceof Error ? cause.message : 'Enter a valid quantity and unit cost.'); }
         }}
       />
       {items.map((i) => (
@@ -1003,8 +970,10 @@ export function PurchaseForm() {
       ))}
       <Row
         title="Purchase total"
-        value={<FinancialAmount value={purchaseTotals(draft).total} />}
+        value={<FinancialAmount value={previewTotal} />}
       />
+      <AppTextInput label="Purchase date (YYYY-MM-DD)" value={transactionDate} onChangeText={setTransactionDate} placeholder="2026-12-04" />
+      <AppTextInput label="Due date (YYYY-MM-DD)" value={dueDate} onChangeText={setDueDate} placeholder="2026-12-04" />
       <AppTextInput
         label="Notes"
         value={notes}
@@ -1013,15 +982,37 @@ export function PurchaseForm() {
       />
       <ErrorText text={error} />
       <AppButton
-        label="Save purchase draft"
-        onPress={() => {
+        label="Receive and save purchase"
+        loading={saving}
+        onPress={async () => {
+          if (busy.current) return;
           if (!supplier || !warehouse || !items.length)
             return setError(
               'Select supplier, warehouse and add at least one item.',
             );
-          actions.add('purchases', draft);
-          toast.success('Draft saved. Receive it to update stock.');
-          router.replace(`/purchases/${draft.id}` as Href);
+          busy.current = true; setSaving(true);
+          setError('');
+          try {
+            const purchase = posted.current ?? await postPurchase({
+              businessId: db.business.id,
+              operationId,
+              supplierId: supplier,
+              warehouseId: warehouse,
+              transactionDate,
+              dueDate,
+              supplierBillNo: billNo,
+              notes,
+              items: postingItems,
+            });
+            posted.current = purchase;
+            await actions.refresh();
+            toast.success(`Purchase ${purchase.number} saved on this device`);
+            router.replace(`/purchases/${purchase.id}` as Href);
+          } catch (cause) {
+            setError(`${posted.current ? 'Saved locally. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`);
+          } finally {
+            busy.current = false; setSaving(false);
+          }
         }}
       />
     </Frame>
@@ -1107,6 +1098,7 @@ export function SuppliersScreen({
               {(ledger || statement) && (
                 <>
                   <AppText variant="h3">Ledger activity</AppText>
+                  <ExportTableButtons title={`${s.name} supplier statement`} columns={['Date', 'Reference', 'Description', 'Debit', 'Credit', 'Balance']} rows={supplierLedger(db, s.id).map(entry => [entry.date, entry.refNumber, entry.description, entry.debit.toFixed(2), entry.credit.toFixed(2), entry.balance.toFixed(2)])} notes={`All posted dates. Currency: ${db.business.currency}. Positive balance is payable to supplier.`}/>
                   {supplierLedger(db, s.id).map((entry) => (
                     <Row
                       key={entry.id}
@@ -1124,7 +1116,7 @@ export function SuppliersScreen({
                     />
                   ))}
                   <AppText color="textMuted">
-                    Session statement preview. Current payable includes opening
+                    Current payable includes opening
                     balance, finalized purchases, returns and completed
                     payments; drafts do not affect it.
                   </AppText>
@@ -1176,7 +1168,7 @@ export function SupplierForm() {
       <ErrorText text={error} />
       <AppButton
         label="Save supplier"
-        onPress={() => {
+        onPress={async () => {
           if (!name.trim()) return setError('Supplier name is required.');
           if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
             return setError('Enter a valid email or leave it blank.');
@@ -1188,20 +1180,11 @@ export function SupplierForm() {
             city: city.trim(),
             address: address.trim(),
           };
-          if (s) actions.update('suppliers', s.id, patch);
-          else
-            actions.add('suppliers', {
-              ...patch,
-              id: newId('supplier'),
-              openingBalance: 0,
-              paymentTermsDays: 30,
-              code: `SUP-${Date.now()}`,
-              status: 'active',
-              notes: '',
-              createdAt: DEMO_TODAY,
-            });
-          toast.success('Supplier saved for this session');
-          router.back();
+          try {
+            await actions.saveParty('supplier', { ...patch, paymentTermsDays: s?.paymentTermsDays ?? 30, notes: s?.notes ?? '' }, s?.id);
+            toast.success('Supplier saved on this device');
+            router.back();
+          } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save supplier.'); }
         }}
       />
     </Frame>

@@ -5,7 +5,7 @@ import { Logo } from '@/components/brand';
 import { AppText } from '@/components/ui';
 import { colors } from '@/theme';
 
-export function AuthFrame({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
+export function AuthFrame({ title, subtitle, children, local = false }: { title: string; subtitle: string; children: ReactNode; local?: boolean }) {
   return <SafeAreaView style={styles.safe}>
     <KeyboardAvoidingView style={styles.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
@@ -13,7 +13,7 @@ export function AuthFrame({ title, subtitle, children }: { title: string; subtit
           <Logo size={40} />
           <View style={styles.heading}><AppText variant="h1">{title}</AppText><AppText color="textSecondary">{subtitle}</AppText></View>
           {children}
-          <View style={styles.notice}><AppText variant="caption" color="textSecondary">Demo only · Use made-up details, never a real password. Authentication is simulated; no email is sent and no credentials are saved.</AppText></View>
+          <View style={styles.notice}><AppText variant="caption" color="textSecondary">{local ? 'Local workspace · Your records are stored on this device. No online account is required. Device storage is not encrypted by TradeBase.' : 'Demo only · Use made-up details, never a real password. Authentication is simulated; no email is sent and no credentials are saved.'}</AppText></View>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>

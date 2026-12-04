@@ -5,6 +5,7 @@ import type {
 import { DocTotals, docTotals, ratio } from '@/utils/calc';
 import { DEMO_TODAY, diffDays } from '@/utils/format';
 import { WALK_IN_LABEL, indexOf, memo } from './core';
+import { todayLocal } from '@/utils/localDate';
 
 // ---------- invoices ----------
 
@@ -23,7 +24,7 @@ export const invoiceBalance = (db: Dataset, inv: Invoice): number => {
 };
 
 /** Past due with money outstanding reads as overdue even when partly paid. */
-export const invoiceStatus = (db: Dataset, inv: Invoice, today: ISODate = DEMO_TODAY): InvoiceStatus => {
+export const invoiceStatus = (db: Dataset, inv: Invoice, today: ISODate = db.persistedInventory ? todayLocal() : DEMO_TODAY): InvoiceStatus => {
   if (inv.state === 'draft') return 'draft';
   if (inv.state === 'cancelled') return 'cancelled';
   const balance = invoiceBalance(db, inv);
@@ -46,7 +47,7 @@ export interface InvoiceView {
   paidPct: number;
 }
 
-export const invoiceView = (db: Dataset, inv: Invoice, today: ISODate = DEMO_TODAY): InvoiceView => {
+export const invoiceView = (db: Dataset, inv: Invoice, today: ISODate = db.persistedInventory ? todayLocal() : DEMO_TODAY): InvoiceView => {
   const ix = indexOf(db);
   const customer = inv.customerId ? ix.customers.get(inv.customerId) ?? null : null;
   const totals = invoiceTotals(inv);
@@ -87,7 +88,7 @@ export const purchaseBalance = (db: Dataset, p: Purchase): number => {
   const ix = indexOf(db);
   return Math.max(0, purchaseTotals(p).total - (ix.paidByDoc.get(p.id) ?? 0) - (ix.balanceReturnedByDoc.get(p.id) ?? 0));
 };
-export const purchaseStatus = (db: Dataset, p: Purchase, today: ISODate = DEMO_TODAY): PurchaseStatus => {
+export const purchaseStatus = (db: Dataset, p: Purchase, today: ISODate = db.persistedInventory ? todayLocal() : DEMO_TODAY): PurchaseStatus => {
   if (p.state === 'draft') return 'draft';
   if (p.state === 'cancelled') return 'cancelled';
   if (purchaseBalance(db, p) <= 0) return 'paid';
@@ -108,7 +109,7 @@ export interface PurchaseView {
   paidPct: number;
 }
 
-export const purchaseView = (db: Dataset, p: Purchase, today: ISODate = DEMO_TODAY): PurchaseView => {
+export const purchaseView = (db: Dataset, p: Purchase, today: ISODate = db.persistedInventory ? todayLocal() : DEMO_TODAY): PurchaseView => {
   const supplier = indexOf(db).suppliers.get(p.supplierId) ?? null;
   const totals = purchaseTotals(p);
   const balance = purchaseBalance(db, p);
@@ -145,7 +146,7 @@ export interface QuotationView {
   status: QuotationStatus;
 }
 
-export const quotationView = (db: Dataset, q: Quotation, today: ISODate = DEMO_TODAY): QuotationView => {
+export const quotationView = (db: Dataset, q: Quotation, today: ISODate = db.persistedInventory ? todayLocal() : DEMO_TODAY): QuotationView => {
   const customer = indexOf(db).customers.get(q.customerId) ?? null;
   const daysLeft = diffDays(q.validUntil, today);
   return {

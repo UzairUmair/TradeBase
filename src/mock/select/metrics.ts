@@ -26,6 +26,7 @@ import { payablesTotal, receivablesTotal } from './parties';
 import { totalFunds } from './accounts';
 import { inRange, periodRange, previousRange } from './periods';
 import { byRange, saleReturnLines, salesLines } from './sales';
+import { todayLocal } from '@/utils/localDate';
 
 export interface DayAgg {
   sales: number;
@@ -35,11 +36,12 @@ export interface DayAgg {
   purchases: number;
   cogs: number;
   expenses: number;
+  otherIncome: number;
   cashReceived: number;
   cashPaid: number;
   invoiceCount: number;
 }
-const zeroDay = (): DayAgg => ({ sales: 0, salesInclTax: 0, taxCollected: 0, chargesCollected: 0, purchases: 0, cogs: 0, expenses: 0, cashReceived: 0, cashPaid: 0, invoiceCount: 0 });
+const zeroDay = (): DayAgg => ({ sales: 0, salesInclTax: 0, taxCollected: 0, chargesCollected: 0, purchases: 0, cogs: 0, expenses: 0, otherIncome: 0, cashReceived: 0, cashPaid: 0, invoiceCount: 0 });
 
 /** One pass over every document, bucketed by day; all period figures sum these. */
 export const dailyAggregates = memo((db): Map<ISODate, DayAgg> => {
@@ -84,6 +86,19 @@ export const dailyAggregates = memo((db): Map<ISODate, DayAgg> => {
     if (p.direction === 'in') day(p.date).cashReceived += p.amount;
     else day(p.date).cashPaid += p.amount;
   }
+  if (db.persistedLedgerEntries) {
+    // Historical profits use posted costs and discounts, never today's catalog prices.
+    for (const a of days.values()) { a.sales = 0; a.cogs = 0; a.expenses = 0; a.taxCollected = 0; a.otherIncome = 0; }
+    for (const line of db.persistedLedgerEntries) {
+      const a = day(line.date);
+      const debit = (line.debitMinor - line.creditMinor) / 100;
+      if (['sales_revenue', 'service_revenue', 'sales_returns'].includes(line.accountKey)) a.sales -= debit;
+      else if (line.accountType === 'income') a.otherIncome -= debit;
+      else if (line.accountKey === 'cost_of_goods_sold') a.cogs += debit;
+      else if (line.accountType === 'expense') a.expenses += debit;
+      if (line.accountKey === 'sales_tax_payable') a.taxCollected -= debit;
+    }
+  }
   return days;
 });
 
@@ -119,7 +134,7 @@ export interface PeriodMetrics {
 export const periodMetrics = byRange((db, range): PeriodMetrics => {
   const a = sumDays(db, range);
   const grossProfit = a.sales - a.cogs;
-  const netProfit = grossProfit - a.expenses;
+  const netProfit = grossProfit - a.expenses + a.otherIncome;
   return {
     sales: a.sales,
     salesInclTax: a.salesInclTax,
@@ -174,8 +189,8 @@ export interface DashboardSnapshot {
   inventoryValue: number;
 }
 
-export const dashboardSnapshot = (db: Dataset, period: PeriodKey): DashboardSnapshot => {
-  const range = periodRange(period);
+export const dashboardSnapshot = (db: Dataset, period: PeriodKey, selectedRange?: DateRange): DashboardSnapshot => {
+  const range = selectedRange ?? periodRange(period, db.persistedInventory ? todayLocal() : DEMO_TODAY);
   const overdue = invoiceViews(db).filter((v) => v.status === 'overdue');
   return {
     period,
@@ -243,7 +258,7 @@ export const timeSeries = (db: Dataset, range: DateRange, bucket: Bucket = autoB
       const a = days.get(d);
       if (a) (Object.keys(t) as (keyof DayAgg)[]).forEach((k) => (t[k] += a[k]));
     }
-    return { ...w, sales: t.sales, profit: t.sales - t.cogs - t.expenses, orders: t.invoiceCount, purchases: t.purchases, expenses: t.expenses, cashIn: t.cashReceived, cashOut: t.cashPaid };
+    return { ...w, sales: t.sales, profit: t.sales - t.cogs - t.expenses + t.otherIncome, orders: t.invoiceCount, purchases: t.purchases, expenses: t.expenses, cashIn: t.cashReceived, cashOut: t.cashPaid };
   });
 };
 
