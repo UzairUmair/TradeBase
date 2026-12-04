@@ -53,6 +53,9 @@ example
 *.sqlite3
 *.backup
 *.tbbackup
+*.tbworkspace
+/supabase/.temp/
+/supabase/.branches/
 .env
 .env.*
 !.env.example
