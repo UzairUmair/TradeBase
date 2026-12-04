@@ -809,4 +809,59 @@ export const migrations: readonly Migration[] = [
       ON journal_entries(business_id,reversal_of_id) WHERE reversal_of_id IS NOT NULL;
     `,
   },
+  {
+    version: 3,
+    name: 'controlled_opening_balances_and_corrections',
+    sql: `
+      CREATE TABLE opening_balances (
+        id TEXT PRIMARY KEY NOT NULL,
+        business_id TEXT NOT NULL,
+        entity_type TEXT NOT NULL CHECK(entity_type IN ('customer','supplier','account','inventory')),
+        entity_id TEXT NOT NULL,
+        warehouse_id TEXT NOT NULL DEFAULT '',
+        amount_minor INTEGER NOT NULL,
+        quantity_milli INTEGER NOT NULL DEFAULT 0 CHECK(quantity_milli >= 0),
+        operation_id TEXT NOT NULL,
+        journal_id TEXT,
+        transaction_date TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+        created_at TEXT NOT NULL,
+        UNIQUE(business_id,entity_type,entity_id,warehouse_id),
+        FOREIGN KEY(business_id) REFERENCES businesses(id),
+        FOREIGN KEY(operation_id) REFERENCES operations(id),
+        FOREIGN KEY(business_id,journal_id) REFERENCES journal_entries(business_id,id)
+      );
+      CREATE TABLE transaction_corrections (
+        id TEXT PRIMARY KEY NOT NULL,
+        business_id TEXT NOT NULL,
+        original_type TEXT NOT NULL,
+        original_id TEXT NOT NULL,
+        correction_type TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+        operation_id TEXT NOT NULL,
+        correction_journal_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(business_id,original_type,original_id),
+        FOREIGN KEY(business_id) REFERENCES businesses(id),
+        FOREIGN KEY(operation_id) REFERENCES operations(id),
+        FOREIGN KEY(business_id,correction_journal_id) REFERENCES journal_entries(business_id,id)
+      );
+      CREATE TABLE opening_migration_reviews (
+        business_id TEXT PRIMARY KEY NOT NULL REFERENCES businesses(id),
+        operation_id TEXT NOT NULL UNIQUE,
+        summary TEXT NOT NULL,
+        reviewed_at TEXT NOT NULL
+      );
+      -- Supported v1/v2 store no legacy balance columns. Existing journals and
+      -- stock are authoritative; inventing carry-forward entries would double them.
+      INSERT INTO opening_migration_reviews (business_id,operation_id,summary,reviewed_at)
+      SELECT id,'schema3-opening-review:' || id,
+        'Schema v1/v2 has no legacy opening balance fields. Existing journals and stock preserved; no automatic opening entries created.',
+        strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM businesses;
+      INSERT INTO operations (id,business_id,operation_type,entity_type,entity_id,state,result_json,created_at,completed_at)
+      SELECT operation_id,business_id,'opening.migration_review','business',business_id,'completed',
+        '{"entriesCreated":0,"legacyBalanceFields":false}',reviewed_at,reviewed_at FROM opening_migration_reviews;
+      CREATE INDEX journal_party_control ON journal_lines(business_id,party_type,party_id,account_id);
+    `,
+  },
 ];

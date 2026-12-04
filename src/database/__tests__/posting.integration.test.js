@@ -66,6 +66,7 @@ const { dashboardSnapshot, periodMetrics, timeSeries } = require('@/mock/selecto
 const { commitImport, previewImport, exportRecords } = require('@/services/dataTransferService');
 const { parseCsv, writeCsv } = require('@/utils/csv');
 const { businessDocument, tableDocument } = require('@/services/documentBuilder');
+const { postOpeningBalance } = require('@/services/openingBalanceService');
 
 async function scenario(name) {
   const business = await createBusiness({ name });
@@ -91,6 +92,90 @@ describe('persistent accounting service integration', () => {
     )).id);
   });
   afterAll(() => require('expo-sqlite').__cleanupForTest());
+
+  test('required Phase 2C financial acceptance survives close and reopen', async () => {
+    const s = await scenario('Phase 2C exact acceptance');
+    const base = { businessId: s.businessId, transactionDate: s.transactionDate };
+    await recordOwnerContribution({ ...base, operationId: '2c-capital', financialAccountId: s.cashId, amountMinor: 10_000_000 });
+    const purchase = await postPurchase({ ...base, operationId: '2c-purchase', supplierId: s.supplierId, items: [{ catalogItemId: s.productId, quantityMilli: 100_000, unitCostMinor: 80_000 }] });
+    const invoice = await postInvoice({ ...base, operationId: '2c-invoice', customerId: s.customerId, items: [{ catalogItemId: s.productId, quantityMilli: 10_000, unitPriceMinor: 120_000 }] });
+    for (const [index, amountMinor] of [500_000, 700_000].entries()) await postPayment({ ...base, operationId: `2c-receipt-${index}`, direction: 'in', partyId: s.customerId, financialAccountId: s.cashId, amountMinor, allocations: [{ documentId: invoice.id, amountMinor }] });
+    await postPayment({ ...base, operationId: '2c-supplier-payment', direction: 'out', partyId: s.supplierId, financialAccountId: s.cashId, amountMinor: 2_000_000, allocations: [{ documentId: purchase.id, amountMinor: 2_000_000 }] });
+    await postExpense({ ...base, operationId: '2c-expense', title: 'Operating rent', expenseAccountKey: 'rent', financialAccountId: s.cashId, amountMinor: 150_000 });
+    const line = await inReadTransaction(db => db.getFirstAsync('SELECT id FROM invoice_items WHERE business_id=? AND invoice_id=?', s.businessId, invoice.id));
+    await postSalesReturn({ ...base, operationId: '2c-return', invoiceId: invoice.id, items: [{ invoiceItemId: line.id, quantityMilli: 2_000, restock: true }] });
+    await postRefund({ ...base, operationId: '2c-refund', partyType: 'customer', partyId: s.customerId, financialAccountId: s.cashId, amountMinor: 240_000 });
+    const verify = async () => {
+      const r = await getFinancialReport(s.businessId, '2026-12-01', '2026-12-31');
+      const balance = key => r.trialBalance.find(a => a.key === key).balanceMinor;
+      expect(balance('cash')).toBe(8_810_000);
+      expect(balance('accounts_receivable')).toBe(0);
+      expect(balance('customer_advances')).toBe(0);
+      expect(balance('accounts_payable')).toBe(-6_000_000);
+      expect(balance('inventory')).toBe(7_360_000);
+      expect(balance('cost_of_goods_sold')).toBe(640_000);
+      expect(r).toMatchObject({ revenueMinor: 960_000, expenseMinor: 790_000, profitMinor: 170_000, assetsMinor: 16_170_000, liabilitiesMinor: 6_000_000, equityMinor: 10_170_000, inventoryValueMinor: 7_360_000, closingCashMinor: 8_810_000 });
+      expect(r.stocks[0].quantityMilli).toBe(92_000);
+      expect(r.debitMinor).toBe(r.creditMinor);
+      expect(r.assetsMinor).toBe(r.liabilitiesMinor + r.equityMinor);
+      const d = await loadDataset(s.business);
+      expect(stockOf(d, s.productId)).toBe(92);
+      expect(accountBalance(d, s.cashId)).toBe(88_100);
+      expect(customerSummary(d, s.customerId).outstanding).toBe(0);
+      expect(await inReadTransaction(db => checkDatabaseIntegrity(db))).toMatchObject({ ok: true, issues: [] });
+      return r;
+    };
+    const before = await verify();
+    require('expo-sqlite').__reopenForTest();
+    expect(await verify()).toEqual(before);
+  });
+
+  test('opening setup classifies party advances and stock without revenue; retries do not duplicate', async () => {
+    const s = await scenario('Opening setup');
+    const base = { businessId: s.businessId, transactionDate: '2026-01-01', reason: 'Verified prior books' };
+    const receivable = { ...base, operationId: 'opening-customer', entityType: 'customer', entityId: s.customerId, amountMinor: 50_000 };
+    expect(await postOpeningBalance(receivable)).toEqual(await postOpeningBalance(receivable));
+    await expect(postOpeningBalance({ ...receivable, operationId: 'opening-duplicate' })).rejects.toThrow('already has an opening');
+    const advanceCustomer = await createOrUpdateParty(s.businessId, 'customer', { name: 'Advance customer' });
+    const advanceSupplier = await createOrUpdateParty(s.businessId, 'supplier', { name: 'Advance supplier' });
+    await postOpeningBalance({ ...base, operationId: 'opening-customer-advance', entityType: 'customer', entityId: advanceCustomer, amountMinor: -2_000 });
+    await postOpeningBalance({ ...base, operationId: 'opening-supplier', entityType: 'supplier', entityId: s.supplierId, amountMinor: 40_000 });
+    await postOpeningBalance({ ...base, operationId: 'opening-supplier-advance', entityType: 'supplier', entityId: advanceSupplier, amountMinor: -3_000 });
+    await postOpeningBalance({ ...base, operationId: 'opening-cash', entityType: 'account', entityId: s.cashId, amountMinor: 100_000 });
+    await postOpeningBalance({ ...base, operationId: 'opening-stock', entityType: 'inventory', entityId: s.productId, quantityMilli: 5_000, unitCostMinor: 1_000, amountMinor: 5_000 });
+    const report = await getFinancialReport(s.businessId, '2026-01-01', '2026-12-31');
+    const balance = key => report.trialBalance.find(a => a.key === key).balanceMinor;
+    expect(balance('accounts_receivable')).toBe(50_000);
+    expect(balance('accounts_payable')).toBe(-40_000);
+    expect(balance('customer_advances')).toBe(-2_000);
+    expect(balance('supplier_advances')).toBe(3_000);
+    expect(balance('inventory')).toBe(5_000);
+    expect(report.profitMinor).toBe(0);
+    expect(report.assetsMinor).toBe(report.liabilitiesMinor + report.equityMinor);
+    await expect(postOpeningBalance({ ...base, operationId: 'opening-cross', entityType: 'customer', entityId: s.customerId, businessId: second.id, amountMinor: 100 })).rejects.toThrow('unavailable');
+    expect(await inReadTransaction(db => db.getFirstAsync('SELECT id FROM operations WHERE id=?', 'opening-cross'))).toBeNull();
+    require('expo-sqlite').__reopenForTest();
+    expect(await getFinancialReport(s.businessId, '2026-01-01', '2026-12-31')).toEqual(report);
+  });
+
+  test('opening setup handles zero and rejects ambiguous history without partial entries', async () => {
+    const s = await scenario('Opening history safeguards');
+    const base = { businessId: s.businessId, transactionDate: '2026-01-01', reason: 'Opening records checked' };
+    const zero = await postOpeningBalance({ ...base, operationId: 'opening-zero', entityType: 'supplier', entityId: s.supplierId, amountMinor: 0 });
+    expect(zero.journalId).toBeNull();
+    await recordOwnerContribution({ ...base, operationId: 'opening-existing-capital', financialAccountId: s.cashId, amountMinor: 500 });
+    await expect(postOpeningBalance({ ...base, operationId: 'opening-existing-cash', entityType: 'account', entityId: s.cashId, amountMinor: 500 })).rejects.toThrow('already has accounting history');
+    await expect(postOpeningBalance({ ...base, operationId: 'opening-bad-value', entityType: 'inventory', entityId: s.productId, quantityMilli: 1000, unitCostMinor: 100, amountMinor: 101 })).rejects.toThrow('must equal');
+    const db = await getDatabase();
+    await db.execAsync("CREATE TRIGGER fail_opening BEFORE INSERT ON opening_balances WHEN NEW.operation_id='opening-rollback' BEGIN SELECT RAISE(ABORT,'forced opening failure'); END");
+    await expect(postOpeningBalance({ ...base, operationId: 'opening-rollback', entityType: 'customer', entityId: s.customerId, amountMinor: 100 })).rejects.toThrow('forced opening failure');
+    await db.execAsync('DROP TRIGGER fail_opening');
+    await inReadTransaction(async tx => {
+      expect(await tx.getFirstAsync("SELECT id FROM operations WHERE id IN ('opening-existing-cash','opening-bad-value','opening-rollback')")).toBeNull();
+      expect(await tx.getFirstAsync("SELECT id FROM journal_entries WHERE operation_id='opening-rollback'")).toBeNull();
+    });
+    expect(await postOpeningBalance({ ...base, operationId: 'opening-rollback', entityType: 'customer', entityId: s.customerId, amountMinor: 100 })).toMatchObject({ totalMinor: 100 });
+  });
 
   test('business bootstrap persists defaults and operation/audit atomically', async () => {
     await inReadTransaction(async (db) => {
