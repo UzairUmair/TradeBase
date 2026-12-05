@@ -1,0 +1,18 @@
+# Production release blockers
+
+Status: 2026-12-04, Phase 3B implementation and development acceptance in progress. Production cloud, sync, migration, recovery and native release acceptance remain **NOT ACCEPTED**. See the [A–N report](PHASE3B_ACCEPTANCE.md) for the integrated implementation status. Existing local/SQL checks do not establish actual service or native results.
+
+| Gate | Evidence required to close | Current disposition |
+| --- | --- | --- |
+| Cloud service acceptance | Real isolated Supabase Auth, PostgREST and private Storage HTTP tests: two users/tenants, confirmation, refresh/rotation, expiry/logout, role changes, RPC rollback/retry, private object bytes and revocation. Record tested revisions and failures. | Open; bounded actual HTTP run failed immediate Storage revocation on a previously used authenticated URL. Actual Auth, financial golden, PostgREST/lifecycle and Storage-byte results are recorded in [HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md). Recovery delivery/completion, restricted-role surfaces and documented parity gaps also remain blockers. SQL harness results alone are insufficient. |
+| Phase 4A owner gate | Cloud service acceptance above **and explicit owner authorization of the specific PowerSync environment and scope**. Identify isolated source, endpoint, deployment owner, synthetic data policy and permitted operations without publishing secrets. | Closed to implementation/connection until both conditions hold. Phase 3B parallel authorization permits these docs and research only. |
+| Sync security and correctness | Executed stream isolation/revocation, command replay/conflict/crash, projection reconciliation and two-device offline tests. | Unexecuted, not accepted; [sync report](SYNC_TEST_REPORT.md). |
+| Native release and encryption | Actual Android/iOS binaries, toolchain/link compatibility, lock/backup behavior, SQLCipher fail-closed checks and rollback/recovery tests. | Unexecuted, not accepted; [native verification](NATIVE_VERIFICATION.md). |
+| Local-to-cloud history migration | Supported-field inventory, synthetic import, exact integer/identity/file reconciliation and injected-failure rollback. | Unimplemented/unexecuted, not accepted; [migration contract](LOCAL_TO_CLOUD_MIGRATION.md). |
+| Device recovery | Lost device/key, interrupted upload, revoked user, fresh-device hydration and portable backup restore on native devices. | Cloud/sync recovery unexecuted, not accepted; [recovery contract](DEVICE_RECOVERY.md). |
+
+No gate authorizes provisioning, signing, paid builds, production records, irreversible encryption migration, or production cutover. Those actions need their own authorized scope. No PowerSync dependency, client, connector, deployed stream or connection is introduced by these contracts.
+
+The selected future architecture is a separate PowerSync projection database preserving the existing Expo SQLite engine. Atomic local effect plus command-outbox capture is a **future requirement, not implemented**; see [architecture](POWERSYNC_ARCHITECTURE.md), [protocol](SYNC_COMMAND_PROTOCOL.md), [lifecycle](OFFLINE_COMMAND_LIFECYCLE.md) and [conflicts](SYNC_CONFLICT_POLICY.md). Encrypted portable backups already have an AES-256-GCM implementation; this does not encrypt the live SQLite database or certify native recovery.
+
+Acceptance records must name the revision, environment, synthetic fixture, command/scenario, expected and actual result, sanitized evidence and reviewer. “Documented”, “implemented”, “SQL-tested”, “service-tested”, and “native-tested” are separate claims. Leave failures/open cases visible; never infer a pass from configuration or a proposed procedure.

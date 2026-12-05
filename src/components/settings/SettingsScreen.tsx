@@ -149,6 +149,7 @@ function SettingsContent({ page }: { page: string }) {
           ].map(([title, path]) => link(title, path))}
           {link("Security", "/security")}
           {link("Backup & sync", "/backup")}
+          {link("Cloud account (optional)", "/cloud/account")}
         </>
       )}
       {["business", "setup-business"].includes(page) && (
