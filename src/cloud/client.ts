@@ -7,6 +7,19 @@ export type CloudAccountScope = { url: string; userId: string; revision: number 
 type Session = { access: string; refresh: string; expires: number };
 type Json = Record<string, unknown>;
 export type CloudTransport = (url: string, init?: RequestInit) => Promise<Response>;
+export type RecoveryPKCE = { callback: string; createProof: () => Promise<{ verifier: string; challenge: string }> };
+
+// Deployment-owned exact URLs only; never derive an allowlist from an incoming URL.
+export function recoveryCallback(callback?: string, allowlist?: string, development = false): string | null {
+  if (!callback || !allowlist?.split(',').includes(callback)) return null;
+  try {
+    const url = new URL(callback);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.href !== callback || url.username || url.password || url.search || url.hash || url.pathname !== '/cloud/recovery' ||
+      !(url.protocol === 'https:' || (development && loopback && url.protocol === 'http:'))) return null;
+    return callback;
+  } catch { return null; }
+}
 function record(value: unknown): Json {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Cloud returned an invalid response.');
   return value as Json;
@@ -18,9 +31,7 @@ class AuthError extends Error {
 // Keep the public authorized transport limited to the attachment module's exact
 // endpoints. Never resolve caller paths with URL(): normalization can hide traversal.
 const attachmentUuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const attachmentObject = `${attachmentUuid}/(?:businesses|customers|suppliers|warehouses|catalog_items|financial_documents|payments)/${attachmentUuid}/${attachmentUuid}`;
-const attachmentDownload = new RegExp(`^/storage/v1/object/authenticated/tradebase-attachments/${attachmentObject}$`);
-const attachmentUpload = new RegExp(`^/storage/v1/object/tradebase-attachments/${attachmentObject}$`);
+const attachmentUpload = new RegExp(`^/storage/v1/object/tradebase-attachments-gateway/v1/${attachmentUuid}/${attachmentUuid}$`);
 const attachmentMetadata = new RegExp(`^/rest/v1/attachment_metadata\\?business_id=eq\\.${attachmentUuid}&id=eq\\.${attachmentUuid}&select=\\*$`);
 
 export class CloudAuthClient {
@@ -28,10 +39,12 @@ export class CloudAuthClient {
   private state: CloudStatus = { optedIn: false, user: null };
   private generation = 0;
   private recoveryGeneration = 0;
+  private recoveryProof: { email: string; verifier: string; expires: number; generation: number } | null = null;
+  private recoverySendBusy = false;
   private refreshFlight: Promise<void> | null = null;
   private storageQueue: Promise<void> = Promise.resolve();
   private listeners = new Set<() => void>();
-  constructor(private config: CloudConfig, private storage: CredentialStorage, private transport: CloudTransport = fetch) {}
+  constructor(private config: CloudConfig, private storage: CredentialStorage, private transport: CloudTransport = fetch, private pkce?: RecoveryPKCE) {}
   getStatus = (): CloudStatus => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(user: CloudUser | null) { this.state = { ...this.state, user }; this.listeners.forEach((listener) => listener()); }
@@ -51,6 +64,7 @@ export class CloudAuthClient {
     try {
       response = await this.transport(`${config.url}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
         method, headers: { apikey: config.key, 'Content-Type': 'application/json', ...(access ? { Authorization: `Bearer ${access}` } : {}) },
+        credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
     } catch { throw new Error('Could not reach cloud authentication. Check your connection.'); }
@@ -85,6 +99,7 @@ export class CloudAuthClient {
   }
   async restore() {
     const config = this.requireConfig();
+    this.discardPasswordRecovery();
     const generation = ++this.generation;
     await this.persist(() => Promise.resolve());
     const saved = await this.storage.read();
@@ -99,6 +114,7 @@ export class CloudAuthClient {
   async authenticate(email: string, password: string, signup = false): Promise<'signed-in' | 'confirmation-required'> {
     this.requireConfig();
     if (!email.trim() || !password) throw new Error('Enter an email and password.');
+    this.discardPasswordRecovery();
     const generation = ++this.generation;
     this.session = null;
     this.publish(null);
@@ -113,9 +129,55 @@ export class CloudAuthClient {
   async requestPasswordRecovery(email: string): Promise<void> {
     this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) throw new Error('Enter a valid cloud email.');
+    this.discardPasswordRecovery();
     const generation = this.generation;
     await this.request('/recover', 'POST', { email: email.trim() });
     this.check(generation);
+  }
+  async requestPKCEPasswordRecovery(email: string): Promise<void> {
+    this.requireConfig();
+    if (!this.pkce) throw new Error('Recovery links are not configured in this build.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) throw new Error('Enter a valid cloud email.');
+    if (this.recoverySendBusy) throw new Error('A recovery email request is already in progress.');
+    this.discardPasswordRecovery();
+    const generation = this.generation;
+    const recovery = this.recoveryGeneration;
+    const check = () => { this.check(generation); if (recovery !== this.recoveryGeneration) throw new Error('Cloud recovery cancelled. Request a new link.'); };
+    this.recoverySendBusy = true;
+    try {
+      let proof: { verifier: string; challenge: string };
+      try { proof = await this.pkce.createProof(); } catch { throw new Error('Secure recovery could not start on this device.'); }
+      check();
+      if (!/^[A-Za-z0-9._~-]{43,128}$/.test(proof.verifier) || !/^[A-Za-z0-9_-]{43}$/.test(proof.challenge)) throw new Error('Secure recovery proof is invalid.');
+      await this.request(`/recover?redirect_to=${encodeURIComponent(this.pkce.callback)}`, 'POST', { email: email.trim(), code_challenge: proof.challenge, code_challenge_method: 's256' });
+      check();
+      this.recoveryProof = { email: email.trim(), verifier: proof.verifier, expires: Date.now() + 5 * 60 * 1000, generation };
+    } finally { this.recoverySendBusy = false; }
+  }
+  discardPasswordRecovery = () => { this.cancelPasswordRecovery(); this.recoveryProof = null; };
+  async completePKCEPasswordRecovery(email: string, callback: string, password: string): Promise<void> {
+    const { url, key } = this.requireConfig();
+    const proof = this.recoveryProof;
+    if (!this.pkce || !proof || proof.expires <= Date.now() || proof.generation !== this.generation) {
+      this.recoveryProof = null;
+      throw new Error('Request a new recovery link in this screen. Keep this app or tab open.');
+    }
+    if (proof.email.toLowerCase() !== email.trim().toLowerCase() || password.length < 8) throw new Error('Use the requested cloud email and a new password of at least eight characters.');
+    let code: string;
+    try {
+      // Strict raw matching also rejects normalization, duplicate parameters, fragments,
+      // token hashes, bearer credentials and caller-controlled redirect instructions.
+      const prefix = `${this.pkce.callback}?code=`;
+      if (!callback.startsWith(prefix)) throw new Error();
+      code = callback.slice(prefix.length);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(code)) throw new Error();
+    } catch { throw new Error('Use only the recovery callback URL from the configured app address.'); }
+    // Consume before HTTP. Neither duplicate taps nor uncertain exchanges replay a code.
+    this.recoveryProof = null;
+    const generation = this.generation;
+    const recovery = ++this.recoveryGeneration;
+    const check = () => { this.check(generation); if (recovery !== this.recoveryGeneration) throw new Error('Cloud recovery cancelled. Request a new link.'); };
+    await this.withRecoverySession({ url, key }, '/token?grant_type=pkce', { auth_code: code, code_verifier: proof.verifier }, proof.email, password, check);
   }
   async requestSignupConfirmation(email: string): Promise<void> {
     this.requireConfig();
@@ -127,6 +189,7 @@ export class CloudAuthClient {
   async confirmSignup(email: string, code: string): Promise<void> {
     this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !/^\d{6}$/.test(code)) throw new Error('Enter your cloud email and six-digit signup confirmation code.');
+    this.discardPasswordRecovery();
     const generation = ++this.generation;
     const confirmation = ++this.recoveryGeneration;
     this.session = null;
@@ -150,14 +213,56 @@ export class CloudAuthClient {
   }
   cancelPasswordRecovery = () => { ++this.recoveryGeneration; };
   async completePasswordRecovery(email: string, code: string, password: string): Promise<void> {
-    this.requireConfig();
+    const { url, key } = this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !/^\d{6}$/.test(code) || password.length < 8) throw new Error('Enter your email, six-digit recovery code and a new password of at least eight characters.');
+    this.discardPasswordRecovery();
     const generation = this.generation;
     const recovery = ++this.recoveryGeneration;
     const check = () => { this.check(generation); if (recovery !== this.recoveryGeneration) throw new Error('Cloud recovery cancelled. Request a new code if needed.'); };
     // Recovery credentials live only in this invocation, never in normal session storage.
-    const data = record(await this.request('/verify', 'POST', { email: email.trim(), token: code, type: 'recovery' }));
-    check();
+    await this.withRecoverySession({ url, key }, '/verify', { email: email.trim(), token: code, type: 'recovery' }, email.trim(), password, check);
+  }
+  private recoveryCleanupStatus: 'not-attempted' | 'revoked' | 'unconfirmed' = 'not-attempted';
+  // Token-free diagnostic for the most recently settled cleanup attempt. A failed
+  // cleanup must never be mistaken for verified revocation or replace the action result.
+  getRecoveryCleanupStatus = () => this.recoveryCleanupStatus;
+  private async withRecoverySession(config: { url: string; key: string }, path: string, body: Json, email: string, password: string, check: () => void): Promise<void> {
+    let data: Json | null = null;
+    try {
+      data = record(await this.request(path, 'POST', body));
+      check();
+      await this.updateRecoveryPassword(data, email, password, check);
+    } finally {
+      // Enclose even the first cancellation check: a late exchange still created
+      // a real server session. Use only that session's bearer and the pre-exchange
+      // project snapshot, regardless of current opt-in/account/generation state.
+      if (typeof data?.access_token === 'string' && data.access_token) {
+        this.recoveryCleanupStatus = await this.revokeRecoverySession(config, data.access_token);
+      }
+    }
+  }
+  private async revokeRecoverySession(config: { url: string; key: string }, access: string): Promise<'revoked' | 'unconfirmed'> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async (): Promise<'revoked' | 'unconfirmed'> => {
+          try {
+            const response = await this.transport(`${config.url}/auth/v1/logout?scope=local`, {
+              method: 'POST', headers: { apikey: config.key, Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+              signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+            });
+            return response.ok ? 'revoked' : 'unconfirmed';
+          } catch { return 'unconfirmed'; }
+        })(),
+        new Promise<'unconfirmed'>((resolve) => { timer = setTimeout(() => { resolve('unconfirmed'); controller.abort(); }, 5000); }),
+      ]);
+    } catch { return 'unconfirmed'; }
+    finally { if (timer !== undefined) clearTimeout(timer); }
+    // Even confirmed refresh-session revocation does not invalidate an already
+    // issued access JWT before its server expiry. Never retain either credential.
+  }
+  private async updateRecoveryPassword(data: Json, email: string, password: string, check: () => void): Promise<void> {
     if (typeof data.access_token !== 'string' || !data.access_token || typeof data.expires_in !== 'number' || !Number.isFinite(data.expires_in) || data.expires_in <= 0) throw new Error('Cloud did not return a valid recovery session.');
     const user = record(await this.request('/user', 'GET', undefined, data.access_token));
     check();
@@ -181,8 +286,9 @@ export class CloudAuthClient {
     const denied = () => new Error('Cloud attachment request is not allowed.');
     const method = init.method?.toUpperCase() ?? 'GET';
     const upload = attachmentUpload.test(path);
-    const allowed = method === 'GET' ? attachmentDownload.test(path) || attachmentMetadata.test(path) : method === 'POST' && (
+    const allowed = method === 'GET' ? attachmentMetadata.test(path) : method === 'POST' && (
       upload || path === '/rest/v1/attachment_metadata?on_conflict=business_id,id' ||
+      path === '/functions/v1/download-private-attachment' || path === '/rest/v1/rpc/reserve_gateway_attachment' ||
       path === '/rest/v1/rpc/finalize_attachment' || path === '/rest/v1/rpc/archive_attachment');
     if (typeof path !== 'string' || !/^[\x21-\x7e]+$/.test(path) || !allowed || (init.credentials !== undefined && init.credentials !== 'omit') || init.signal?.aborted) throw denied();
     let headers: Headers;
@@ -255,7 +361,7 @@ export class CloudAuthClient {
     }
   }
   async signOut() {
-    this.cancelPasswordRecovery();
+    this.discardPasswordRecovery();
     const access = this.session?.access;
     const canRequest = this.config.enabled && this.state.optedIn;
     ++this.generation;

@@ -40,3 +40,8 @@ double_confirm_changes = true
 
 [analytics]
 enabled = false
+
+# Retain the platform JWT check in addition to Auth /user and auth.sessions.
+# Platform API-key compatibility is not sufficient user authentication.
+[functions.download-private-attachment]
+verify_jwt = true

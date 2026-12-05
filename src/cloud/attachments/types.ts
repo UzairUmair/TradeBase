@@ -1,6 +1,6 @@
 import { MAX_ATTACHMENT_BYTES } from '@/services/attachmentValidation';
 
-export const BUCKET = 'tradebase-attachments';
+export const BUCKET = 'tradebase-attachments-gateway';
 export const ENTITY_TYPES = ['businesses', 'customers', 'suppliers', 'warehouses', 'catalog_items', 'financial_documents', 'payments'] as const;
 export type EntityType = typeof ENTITY_TYPES[number];
 export type TransferStatus = 'upload_pending' | 'uploading' | 'download_pending' | 'downloading' | 'client_verified' | 'failed' | 'archived';
@@ -28,7 +28,11 @@ export interface TransferFiles {
   readActive(key: string): Promise<Uint8Array>;
 }
 /** Relative paths only; supplied by the one existing auth client. Must reject actor changes/opt-out. */
-export type AuthorizedRequest = (path: string, init: RequestInit, expectedActor: string) => Promise<Response>;
+export interface AuthorizedRequest {
+  (path: string, init: RequestInit, expectedActor: string): Promise<Response>;
+  /** Local account revision/opt-in check, including cached reads without HTTP. */
+  assertCurrent(): void;
+}
 export class TransferError extends Error {
   constructor(public code: 'permission' | 'integrity' | 'transfer') { super(`Attachment ${code === 'integrity' ? 'bytes or metadata do not match' : code === 'permission' ? 'access denied' : 'transfer failed; retry with the same ID'}.`); }
 }

@@ -9,6 +9,7 @@ function exclusive<T>(work: () => Promise<T>): Promise<T> {
 export class AttachmentTransfers {
   constructor(private project: string, private actor: string, private store: TransferStore, private files: TransferFiles, private request: AuthorizedRequest) {}
   private check(row: Transfer) {
+    this.request.assertCurrent();
     if (row.transfer_actor_id !== this.actor || (row.direction === 'upload' && row.actor_user_id !== this.actor) || row.project !== this.project || row.object_path !== objectPath(row)) throw new TransferError('permission');
   }
   private async save(row: Transfer) { this.check(row); row.updated_at = new Date().toISOString(); await this.store.put(row); return row; }
@@ -40,19 +41,16 @@ export class AttachmentTransfers {
     return response;
   }
   private async download(row: Transfer): Promise<Uint8Array | null> {
-    const response = await this.call(`/storage/v1/object/authenticated/${BUCKET}/${row.object_path}`, { method: 'GET' });
+    const response = await this.call('/functions/v1/download-private-attachment', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ business_id: row.business_id, attachment_id: row.id }),
+    });
     if (response.status === 404) return null;
-    // Some Storage gateway versions wrap a missing object in HTTP 400.
-    if (response.status === 400) {
-      const error: unknown = await response.json().catch(() => null);
-      if (error && typeof error === 'object' && 'statusCode' in error && String(error.statusCode) === '404' &&
-          'error' in error && error.error === 'not_found') return null;
-    }
     if (!response.ok) throw new TransferError('transfer');
     const length = response.headers.get('content-length');
     if (length !== null && (!/^\d+$/.test(length) || Number(length) !== row.size_bytes || Number(length) > MAX_ATTACHMENT_BYTES)) throw new TransferError('integrity');
     if (response.headers.get('content-type')?.split(';')[0].trim() !== row.mime_type) throw new TransferError('integrity');
-    // Storage enforces the same 10 MiB cap; verify actual length even if headers are absent.
+    // The gateway bounds bytes; independently verify actual length and hash here.
     const bytes = new Uint8Array(await response.arrayBuffer());
     await this.bytes(row, bytes); return bytes;
   }
@@ -62,6 +60,16 @@ export class AttachmentTransfers {
     });
     if (!response.ok) throw new TransferError('transfer');
     await this.checkRemote(row);
+    const location = await this.call('/rest/v1/rpc/reserve_gateway_attachment', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_business_id: row.business_id, p_attachment_id: row.id }),
+    });
+    if (!location.ok) throw new TransferError('transfer');
+    const result: unknown = await location.json();
+    const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+    if (!Array.isArray(result) || result.length !== 1 || result[0]?.bucket_id !== BUCKET ||
+        typeof result[0]?.object_path !== 'string' || !new RegExp(`^v1/${uuid}/${uuid}$`).test(result[0].object_path)) throw new TransferError('integrity');
+    return result[0].object_path as string;
   }
   private async checkRemote(row: Transfer) {
     const read = await this.call(`/rest/v1/attachment_metadata?business_id=eq.${row.business_id}&id=eq.${row.id}&select=*`, { method: 'GET' });
@@ -79,12 +87,13 @@ export class AttachmentTransfers {
       row.status = row.direction === 'upload' ? 'uploading' : 'downloading'; row.failure = null; row.attempts++;
       await this.save(row);
       try {
-        if (row.direction === 'upload') await this.reserve(row); else await this.checkRemote(row);
-        // First GET reconciles an upload whose response was lost. Never overwrite collisions.
+        const uploadPath = row.direction === 'upload' ? await this.reserve(row) : null;
+        if (row.direction === 'download') await this.checkRemote(row);
+        // Gateway reads reconcile uploads whose response was lost. Never overwrite collisions.
         let bytes = await this.download(row);
         if (!bytes && row.direction === 'upload' && row.source_key !== null) {
           const source = await this.files.readSource(row.source_key); await this.bytes(row, source);
-          const response = await this.call(`/storage/v1/object/${BUCKET}/${row.object_path}`, {
+          const response = await this.call(`/storage/v1/object/${BUCKET}/${uploadPath}`, {
             method: 'POST', headers: { 'Content-Type': row.mime_type, 'x-upsert': 'false' }, body: source.slice().buffer,
           });
           // Storage versions use 400 or 409 for duplicate objects. GET + hash is the authority.
@@ -99,8 +108,10 @@ export class AttachmentTransfers {
           const final = await this.call('/rest/v1/rpc/finalize_attachment', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ p_business_id: row.business_id, p_attachment_id: row.id }) });
           if (!final.ok) throw new TransferError('transfer');
         }
+        this.check(row);
         await this.files.activate(key);
         await this.bytes(row, await this.files.readActive(key));
+        this.check(row);
         row.status = 'client_verified'; return await this.save(row);
       } catch (error) {
         row.status = 'failed'; row.failure = error instanceof TransferError ? error.code : 'transfer';
@@ -133,7 +144,7 @@ export class AttachmentTransfers {
       const row = await this.store.get(id);
       if (!row) throw new TransferError('transfer'); this.check(row);
       if (row.status !== 'client_verified') throw new TransferError('transfer');
-      const bytes = await this.files.readActive(await this.localKey(row)); await this.bytes(row, bytes); return bytes;
+      const bytes = await this.files.readActive(await this.localKey(row)); await this.bytes(row, bytes); this.check(row); return bytes;
     });
   }
   archive(id: string): Promise<Transfer> {

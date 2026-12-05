@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import { attachmentHash } from '@/services/attachmentValidation';
 import { AttachmentTransfers } from './transfer';
-import { type AttachmentMetadata, type Transfer, type TransferFiles, type TransferStore, objectPath } from './types';
+import { type AttachmentMetadata, type Transfer, type TransferFiles, type TransferStore, TransferError, objectPath } from './types';
 
 jest.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'sha256' },
@@ -33,21 +33,23 @@ async function fixture() {
     readStage: async key => staging.get(key)!, activate: async key => { active.set(key,staging.get(key)!); staging.delete(key); },
     discardStage: async key => { staging.delete(key); }, readActive: async key => active.get(key)! };
   let object: Uint8Array | null = null; let denied = false; let loseUploadResponse = false; let finalizations = 0;
-  const request = jest.fn(async (path: string, init: RequestInit, expectedActor: string) => {
+  let current = true;
+  const request = Object.assign(jest.fn(async (path: string, init: RequestInit, expectedActor: string) => {
     if (expectedActor !== actor || denied) return response({},403);
     if (path.includes('/rpc/finalize_attachment')) { finalizations++; return response({}); }
     if (path.includes('/rpc/archive_attachment')) return response({});
+    if (path.includes('/rpc/reserve_gateway_attachment')) return response([{bucket_id:'tradebase-attachments-gateway',object_path:`v1/${input.business_id}/${input.id}`}]);
     if (path.startsWith('/rest/v1/attachment_metadata')) return response(init.method === 'GET' ? [{...input,status:'client_verified'}] : {});
-    if (init.method === 'GET') return object ? response({},200,object) : response({},404);
+    if (path === '/functions/v1/download-private-attachment') return object ? response({},200,object) : response({},404);
     if (object) return response({},409);
     object = new Uint8Array(init.body as ArrayBuffer).slice();
     if (loseUploadResponse) throw new Error('connection lost after server commit');
     return response({},200);
-  });
+  }), { assertCurrent: () => { if (!current) throw new TransferError('permission'); } });
   const make = () => new AttachmentTransfers('https://synthetic.invalid',actor,store,files,request);
   return { input, store, files, request, persisted, staging, active, make, finalizations: () => finalizations,
     setObject: (value: Uint8Array | null) => { object = value; }, deny: (value: boolean) => { denied = value; },
-    corruptStage: () => { stagedCorrupt = true; }, changeSource: () => { source = new Uint8Array(pdf.length); }, loseResponse: () => { loseUploadResponse = true; } };
+    changeAccount: () => { current = false; }, corruptStage: () => { stagedCorrupt = true; }, changeSource: () => { source = new Uint8Array(pdf.length); }, loseResponse: () => { loseUploadResponse = true; } };
 }
 
 test('explicit upload verifies returned bytes, persists stable ID and survives a new adapter', async () => {
@@ -112,15 +114,48 @@ test('invalid path, oversized size and MIME mismatch are rejected before enqueue
   await expect(f.make().enqueue({...f.input,mime_type:'image/png'},'source')).rejects.toThrow();
   expect(f.request).not.toHaveBeenCalled();
 });
-test('Storage gateway 400 with explicit not_found/404 is reconciled as missing', async () => {
+test('gateway errors never trigger a legacy download or an upload fallback', async () => {
   const f = await fixture(); await f.make().enqueue(f.input,'source');
   const original = f.request.getMockImplementation()!;
   let missing = true;
   f.request.mockImplementation(async (path,init,expectedActor) => {
-    if (missing && path.startsWith('/storage/') && init.method === 'GET') {
-      missing = false; return response({statusCode:'404',error:'not_found'},400);
+    if (missing && path === '/functions/v1/download-private-attachment') {
+      missing = false; return response({error:'unavailable'},503);
     }
     return original(path,init,expectedActor);
   });
+  await expect(f.make().run(f.input.id)).rejects.toThrow('transfer failed');
+  expect(f.request.mock.calls.some(([path]) => path.startsWith('/storage/'))).toBe(false);
   expect((await f.make().run(f.input.id)).status).toBe('client_verified');
+});
+test('gateway request uses metadata IDs and a server reservation controls the upload location', async () => {
+  const f = await fixture(); await f.make().enqueue(f.input,'source'); await f.make().run(f.input.id);
+  const reads = f.request.mock.calls.filter(([path]) => path === '/functions/v1/download-private-attachment');
+  expect(reads).toHaveLength(2);
+  for (const [, init] of reads) expect(JSON.parse(init.body as string)).toEqual({business_id:f.input.business_id,attachment_id:f.input.id});
+  expect(f.request.mock.calls.some(([path]) => path.includes('/authenticated/'))).toBe(false);
+  expect(f.request.mock.calls.some(([path]) => path === `/storage/v1/object/tradebase-attachments-gateway/v1/${f.input.business_id}/${f.input.id}`)).toBe(true);
+});
+test('malformed or legacy server location is rejected before any byte request', async () => {
+  const f = await fixture(); await f.make().enqueue(f.input,'source');
+  const original = f.request.getMockImplementation()!;
+  f.request.mockImplementation(async (path,init,actor) => path.includes('/rpc/reserve_gateway_attachment') ? response([{bucket_id:'tradebase-attachments',object_path:objectPath(f.input)}]) : original(path,init,actor));
+  await expect(f.make().run(f.input.id)).rejects.toThrow('do not match');
+  expect(f.request.mock.calls.some(([path]) => path.startsWith('/storage/') || path.startsWith('/functions/'))).toBe(false);
+});
+test('a retained adapter cannot expose cached bytes after logout, opt-out or account change', async () => {
+  const f = await fixture(); const adapter = f.make();
+  await adapter.enqueue(f.input,'source'); await adapter.run(f.input.id);
+  expect(await adapter.read(f.input.id)).toEqual(pdf);
+  f.request.mockClear(); f.changeAccount();
+  await expect(adapter.read(f.input.id)).rejects.toThrow('access denied');
+  await expect(adapter.run(f.input.id)).rejects.toThrow('access denied');
+  expect(f.request).not.toHaveBeenCalled();
+});
+test('account change while cached bytes are being read prevents returning those bytes', async () => {
+  const f = await fixture(); const adapter = f.make();
+  await adapter.enqueue(f.input,'source'); await adapter.run(f.input.id);
+  const original = f.files.readActive;
+  f.files.readActive = async key => { const bytes = await original(key); f.changeAccount(); return bytes; };
+  await expect(adapter.read(f.input.id)).rejects.toThrow('access denied');
 });

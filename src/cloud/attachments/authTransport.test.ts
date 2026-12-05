@@ -4,7 +4,7 @@ import type { CloudAccountScope } from '../client';
 
 const actor = 'a7000000-0000-0000-0000-000000000001';
 const scope: CloudAccountScope = {url:'https://synthetic.invalid',userId:actor,revision:1};
-const path = '/storage/v1/object/tradebase-attachments/b7000000-0000-0000-0000-000000000001/businesses/b7000000-0000-0000-0000-000000000001/d7000000-0000-0000-0000-000000000001';
+const path = '/storage/v1/object/tradebase-attachments-gateway/v1/b7000000-0000-0000-0000-000000000001/d7000000-0000-0000-0000-000000000001';
 function fixture() {
   let account = {...scope}; let optedIn = true;
   const request = jest.fn(async (_scope: CloudAccountScope,_path: string,_init: RequestInit) => ({status:409,ok:false}) as Response);

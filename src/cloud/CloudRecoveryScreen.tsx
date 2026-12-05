@@ -3,7 +3,7 @@ import { AppState, Platform } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { AppButton, AppHeader, AppText, AppTextInput, Card, ScreenContainer } from '@/components/ui';
 import { cloudConfig } from './config';
-import { cloudAuth, cloudEmailCodesEnabled } from './runtime';
+import { cloudAuth, cloudEmailCodesEnabled, cloudRecoveryCallback } from './runtime';
 
 export function useCloudSecretCleanup(clear: () => void) {
   useFocusEffect(useCallback(() => {
@@ -34,6 +34,7 @@ export function CloudRecoveryScreen() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const running = useRef(false);
+  useFocusEffect(useCallback(() => () => cloudAuth.discardPasswordRecovery(), []));
   useCloudSecretCleanup(useCallback(() => { setCode(''); setPassword(''); setConfirmation(''); }, []));
   const run = async (action: () => Promise<void>) => {
     if (running.current) return;
@@ -44,21 +45,25 @@ export function CloudRecoveryScreen() {
   };
   return <ScreenContainer header={<AppHeader title="Recover cloud password" />}>
     <Card><AppText>Recovery applies only to your optional cloud account. It does not unlock your local app PIN.</AppText></Card>
-    {!cloudConfig.enabled ? <AppText>{cloudConfig.reason}</AppText> : !cloudEmailCodesEnabled ? <Card><AppText>Password recovery by email code is not available in this build. Contact your cloud administrator to enable email-code templates.</AppText></Card> : !status.optedIn ? <AppButton label="Enable cloud account access" disabled={busy} onPress={() => run(() => cloudAuth.optIn())} /> : <>
-      <AppTextInput label="Cloud email" value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email" keyboardType="email-address" editable={!busy} />
-      <AppButton label="Send recovery code" disabled={busy} onPress={() => run(async () => {
-        await cloudAuth.requestPasswordRecovery(email);
-        setMessage('If this email is eligible, a recovery email will arrive. Enter its code below.');
+    {!cloudConfig.enabled ? <AppText>{cloudConfig.reason}</AppText> : !cloudEmailCodesEnabled && !cloudRecoveryCallback ? <Card><AppText>Password recovery is not configured in this build. Your cloud administrator must configure a recovery callback address or email-code templates.</AppText></Card> : !status.optedIn ? <AppButton label="Enable cloud account access" disabled={busy} onPress={() => run(() => cloudAuth.optIn())} /> : <>
+      <AppTextInput label="Cloud email" value={email} onChangeText={(value) => { setEmail(value); setCode(''); cloudAuth.discardPasswordRecovery(); }} autoCapitalize="none" autoComplete="email" keyboardType="email-address" editable={!busy} />
+      {cloudRecoveryCallback ? <Card><AppText>Keep this screen open. Open the recovery email link in a separate browser tab, then copy its final app address back here within five minutes. Returning to this screen does not sign you in.</AppText></Card> : null}
+      <AppButton label={cloudRecoveryCallback ? 'Send recovery link' : 'Send recovery code'} disabled={busy} onPress={() => run(async () => {
+        if (cloudRecoveryCallback) await cloudAuth.requestPKCEPasswordRecovery(email);
+        else await cloudAuth.requestPasswordRecovery(email);
+        setMessage(cloudRecoveryCallback ? 'If this email is eligible, a recovery email will arrive. Open its link separately and return the final app address to this screen.' : 'If this email is eligible, a recovery email will arrive. Enter its code below.');
       })} />
-      <AppTextInput label="Six-digit recovery code" value={code} onChangeText={setCode} keyboardType="number-pad" autoComplete="off" secureTextEntry maxLength={6} editable={!busy} />
+      <AppTextInput label={cloudRecoveryCallback ? 'Final recovery callback URL' : 'Six-digit recovery code'} value={code} onChangeText={setCode} keyboardType={cloudRecoveryCallback ? 'url' : 'number-pad'} autoCapitalize="none" autoCorrect={false} autoComplete="off" secureTextEntry maxLength={cloudRecoveryCallback ? 2048 : 6} editable={!busy} />
       <AppTextInput label="New cloud password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoComplete="off" editable={!busy} />
       <AppTextInput label="Confirm new password" value={confirmation} onChangeText={setConfirmation} secureTextEntry autoCapitalize="none" autoComplete="off" editable={!busy} />
       <AppButton label="Reset cloud password" disabled={busy} onPress={() => run(async () => {
         if (password !== confirmation) throw new Error('New passwords must match.');
-        await cloudAuth.completePasswordRecovery(email, code, password);
+        if (cloudRecoveryCallback) await cloudAuth.completePKCEPasswordRecovery(email, code, password);
+        else await cloudAuth.completePasswordRecovery(email, code, password);
         setMessage('Cloud password updated. Return to Cloud account and sign in with the new password.');
       })} />
-      <AppText variant="caption">Codes and passwords are cleared when you leave or background this screen. If verification fails or the code expires, request another code.</AppText>
+      <AppButton label="Cancel recovery" variant="secondary" onPress={() => { cloudAuth.discardPasswordRecovery(); setCode(''); setPassword(''); setConfirmation(''); setMessage('Recovery cancelled. Request a new email to start again.'); }} />
+      <AppText variant="caption">Codes, callback input and passwords clear when you leave or background this screen. Request a new email after an expired link, failed exchange or uncertain password update. Sending another link replaces the previous request.</AppText>
     </>}
     {message ? <AppText accessibilityLiveRegion="polite">{message}</AppText> : null}
   </ScreenContainer>;
