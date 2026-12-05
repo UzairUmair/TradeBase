@@ -1,5 +1,106 @@
 # Cloud master compatibility with local schema 6
 
+## Phase 3C additive completion (012)
+
+`202612050012_master_parity_completion.sql` adds executable create retries,
+master audit capture and financial-account lifecycle support. It leaves the
+existing `create_master` and `update_master` contracts unchanged. The original
+006 mappings below remain the baseline; this section supersedes their statements
+that general master auditing and financial-account lifecycle are absent.
+
+```sql
+select public.create_master_idempotent(business_id, operation_uuid, 'customers', customer_uuid,
+  '{"name":"Customer","code":"CUS-00001","credit_days":30}'::jsonb);
+select public.update_financial_account(business_id, account_uuid, 1,
+  '{"name":"Current account"}'::jsonb);
+select public.update_financial_account(business_id, account_uuid, 2,
+  '{"archived":true}'::jsonb);
+select public.update_financial_account(business_id, account_uuid, 3,
+  '{"archived":false}'::jsonb);
+```
+
+The create RPC accepts customers, suppliers, warehouses, catalog_items and all
+four tables accepted by the original create RPC. Callers supply a stable record
+UUID and a separate operation UUID. An operation is scoped to a business and the
+master-create command family; it is separate from financial `operations` IDs.
+Its durable private receipt binds the table, entity UUID and exact JSONB input.
+JSON object key order is immaterial; omitted defaults and explicit defaults are
+different payloads. Reusing an operation with a different table, ID or payload
+raises `22023`. An exact retry returns the saved creation result, even after
+subsequent edits or business archival, and never changes the current row. Current
+active, enabled membership is checked before returning any saved result. New
+writes still require active-business command access and existing role, reference,
+price and inventory guards. Concurrent calls serialize on the business row.
+Receipts, insertion and audit capture commit together; failed creates leave no
+receipt. A new operation against an existing entity still raises a uniqueness
+error. Create/update master RPCs remain separate: there is no implicit upsert.
+
+`master_audit` captures actual inserts and updates from installation onward for
+customers, suppliers, warehouses, catalog_items, categories, units,
+business_settings, catalog_variant_links and financial_accounts. It records full
+before/after row JSON, the current JWT actor when available, and server time;
+archive/restore transitions have explicit actions. A privileged maintenance write
+without JWT claims has a null actor. The audit is append-only, member-readable
+only through the enabled financial-read boundary, and has no client write grants.
+The receipts are private and append-only. No existing rows are copied into a
+fabricated audit, and no local audit/operation history is imported. Existing
+lifecycle and financial audits remain independent records of their own commands.
+Business profile edits appear as settings-row audit changes; canonical business
+row changes do not have a separate master-audit stream.
+
+Financial accounts gain `archived_at`, `version`, `created_at` and `updated_at`.
+Legacy account timestamps remain NULL because their true values are unknown;
+version starts at 1 without rewriting history. New accounts keep the existing
+`setup`/`account_create` commands and receive real timestamps. The new account
+update RPC accepts only name, account_type and a boolean archived state, requires
+the existing managerial account-create permission, compares the expected version
+(`40001` on conflict), and increments once per accepted write. Clients cannot
+write identity, ledger key, timestamps or version, or update accounts directly.
+Archived accounts must be restored before ordinary editing. Account type is
+fixed once journal-line history exists.
+
+Archival requires zero net posted balance, no referencing draft journal lines,
+and removal of the default-financial-account preference. Historical posted
+references remain intact. New payment and journal-line inserts reject archived
+accounts, covering transfers and older command implementations at the common
+write boundary. Restore an archived account before posting a correction or
+reversal against it; existing historical references remain readable. Other
+command-level correction and dated-funds checks still apply.
+An archive changes availability, not past ledger balances or snapshots. There
+is no general chart-of-accounts import, account deletion, automatic default
+replacement, or client account screen wiring in this migration.
+
+Number allocation, quotations and any numbering preference expansion belong to
+011. Migration 012 neither replaces numbering functions nor expands the existing
+006 settings allowlist. In particular it does not promise arbitrary local
+document_sequences import. Variant children retain their independent catalog
+identities and permanent links. Existing restrictions on equal active product
+units, nesting, history and tracking remain. Local untracked products and their
+variants remain unsupported; 012 does not relax the constraint while posting
+still infers inventory movement from product kind. Local unit/category archive
+policies and automatic party-code generation are not claimed as exact parity.
+
+Run `supabase/tests/master-parity-completion.sql` with `psql -v ON_ERROR_STOP=1`
+after all migrations. Its isolated fixtures roll back. The optional upgrade
+arguments `-v upgrade_business_id=UUID -v upgrade_account_id=UUID` additionally
+verify a pre-012 account with posted balance 321 retains that exact balance,
+starts at version 1 with unknown timestamps, and acquires no invented audit.
+Create that fixture before installing 012, using setup and owner_contribution.
+Run the same suite on an empty database migrated from 001 for the fresh path;
+the upgrade path must contain committed data before 012. Native PostgreSQL tests
+exercise SQL roles and JWT claims, not PostgREST, GoTrue or hosted deployment.
+
+Native PostgreSQL 17 verification for 012 covered a fresh 001–012 installation,
+the committed pre-012 account upgrade described above, and an exact create retry
+from a second psql session after committing creation and a later edit. The saved
+creation version remained 1, the current row remained at version 2, and the retry
+added no audit. The completion, restricted-role, financial lifecycle, private
+attachment gateway and all nine original SQL suites passed together on a fresh
+database. The completion suite also tests disabled-role RPC denial, collisions,
+rollback/reuse after failed creation, integer precision, unsupported untracked
+products, stale versions, default references, funded-account archival denial,
+archived-account transfer denial, and actual audit immutability and RLS.
+
 Migration `202612040006_master_parity.sql` is additive and follows lifecycle 004
 and financial expansion 005. It does not change SQLite or connect local screens
 to the cloud. UUIDs supplied by the caller remain stable, including variant child

@@ -1,5 +1,107 @@
 # Cloud command roles and lifecycle
 
+## Phase 3C containment: restricted roles remain disabled
+
+Migration `202612050010_restricted_roles.sql` does **not** activate manager,
+salesperson, or accountant. Both the original membership CHECK and the
+`set_business_member` allowlist continue to reject those assignments. No database
+setting, JWT claim, client feature flag, or capability string enables them.
+Activation requires a separate reviewed migration after all affected surfaces
+have passed actual authenticated HTTP acceptance. Native PostgreSQL tests alone
+cannot close that gate.
+
+`app_private.is_member(uuid)` retains its original active membership meaning.
+It is an identity check, not authorization for financial or master data. The new
+`app_private.role_has_capability(b uuid, capability text)` authorizes only active,
+signed-in owner/admin/member actors. Unknown capabilities and disabled roles
+return false. This separation preserves ownership and membership invariants and
+the existing fully trusted `member` role, including raw purchase/cost access.
+The report API's existing narrower member report allowlist is unchanged.
+
+| Surface after 010 | Owner/admin/member behavior | Manager/salesperson/accountant, even if inserted by a privileged writer |
+| --- | --- | --- |
+| Raw business and membership rows, masters, settings, catalog prices, documents/items, payments, journals, inventory, operations and audits | Original grants and policies preserved | Restrictive `restricted_role_guard` denies every existing business-scoped public table |
+| Cost/profit in catalog columns, nested snapshots, operation payload/result, financial audit result | Legacy trusted access preserved | Whole row denied; column selection and unrelated permissive policies cannot bypass the guard |
+| New commands and exact committed retries | Original payload collision, archival retry and result semantics preserved | Public command wrapper denies before returning any saved result; rechecks capability after the business row lock |
+| Report RPCs, including customer and sales reports | Existing report allowlists preserved | Public report wrapper denies before the SECURITY DEFINER report engine |
+| Reconciliation, lifecycle, master writes and attachment writes | Existing management/command rules preserved | Existing management/command gates deny; guarded attachment helper also denies source access |
+| Legacy Storage object paths and metadata | Original canonical source validation and historical read behavior preserved | `can_access_attachment` denies all entity types before source lookup |
+| Gateway 009 | Its service-only resolver separately enforces active owner/admin/member, session existence, attachment state and active business | Its role allowlist denies all three restricted roles |
+| New sales projection | Trusted roles can call the explicit cost-free projection | Denied while activation is blocked |
+
+The restrictive table guard is added to the business-scoped RLS tables present
+at installation time. Future tables, views, RPCs and publication/sync projections
+must supply equivalent authorization; the migration is not an event trigger that
+automatically secures future schema additions. Private chained command/report
+engines have all client EXECUTE privileges revoked. Shared `authenticated` table
+grants cannot implement JWT-role-specific column security, so restricted roles
+receive no raw rows and future sales access must use an explicit projection.
+
+### Projection and attachment authorization contracts
+
+`public.sales_document(p_business_id uuid, p_document_id uuid) returns jsonb`
+provides a version-1 projection for same-business customer invoices and sales
+returns. It builds an allowlist of document identity, number, date, party,
+warehouse, original ID, state, sale total, and line identity, quantity, sale
+price, subtotal, tax and total. Monetary and quantity integers are decimal
+strings. It never includes arbitrary snapshots, catalog purchase prices, costs,
+stock values, journal lines, operation payloads/results or audit JSON. Missing,
+foreign and non-sales documents all fail with `42501`. This is a prepared read
+boundary, not a complete salesperson workflow or a claim of role acceptance.
+
+`public.can_download_attachment(p_business_id uuid, p_attachment_id uuid)
+returns boolean` is an authenticated caller-JWT authorization probe. It returns
+false for missing/foreign metadata, inactive membership, anonymous claims and
+disabled roles, and validates the canonical attachment entity/path. Like the
+legacy read surface it allows historical archived metadata and pending upload
+reconciliation. It does not authenticate a service-supplied user ID, return an
+object location, verify bytes, or certify immediate cache revocation. Gateway
+009's `resolve_private_attachment_download` is the actual service resolver and
+retains its stricter active-business/attachment/session contract. Do not replace
+that resolver with this probe or invoke the probe using a service JWT.
+
+### Remaining activation gate
+
+All three restricted roles are **unassignable / not accepted**. Their eventual
+positive capability matrices are not implemented by 010. A complete activation
+must independently verify direct REST reads with explicit sensitive columns,
+embedded relations, count/head requests, every write/RPC and saved command retry,
+all report and supplier/party filters, audits, arbitrary snapshot/settings JSON,
+attachment metadata, Storage signing/list/download APIs and actual gateway bytes
+before and after role changes, deactivation and logout. Manager/accountant
+differences, salesperson command input references and first-response/retry
+cost sanitization need their own positive and negative acceptance vectors.
+Service bypass credentials and arbitrary privileged database tampering are not
+client entitlements. Existing issued URLs and downloaded copies are not revoked
+by these SQL changes.
+
+`supabase/tests/restricted-roles.sql` runs in a rollback-only native PostgreSQL
+transaction. It first proves assignment/CHECK rejection, then temporarily drops
+only the role CHECK to simulate privileged insertion and exercises denial for
+all three roles without changing `is_member`. It tests table/column boundaries,
+permissive-policy resistance, command names, committed retries, report names,
+master/lifecycle/ownership RPCs, attachment metadata/object reads, gateway probe,
+private engine privileges, exact trusted member results and allowlisted sales
+projection fields. The fixture never persists enabled roles. Its Storage rows
+are synthetic metadata; HTTP bytes, hosted JWT behavior and cache revocation
+require separate service evidence.
+
+Verification on 2026-12-05 used the private PostgreSQL 17.12 runtime at port
+55432 with `psql -X -w -v ON_ERROR_STOP=1`. The original 001–008 plus 010
+chain passed **378** assertion-helper checks in `restricted-roles.sql`, and all
+nine original acceptance suites passed. A fresh combined 001–012 database,
+`tradebase_test_roles_final_6bcc723a`, passed **406** restricted-role checks after
+011 and 012 added their own restrictive guards. This includes actual execution
+as native `service_role` of 009's resolver: owner succeeds and each disabled role
+with a current synthetic session and verified metadata receives no row. The
+combined database also passed ownership, financial, storage, security catalog,
+lifecycle, financial expansion, master parity, attachment transfer, reporting,
+private gateway and master parity completion suites. `npm run lint` and
+`npm run typecheck` passed. Sanitized SQL logs remain in the runtime directory
+under `roles-final-*.log` and `restricted-role-*.txt.final.log`. These are local
+SQL/grant/RLS results; no hosted migration, deployment, HTTP role activation or
+production acceptance is asserted.
+
 Migration `202612040004_lifecycle.sql` preserves the existing public command API and the three assignable roles. The `business_members` constraint and `set_business_member` RPC continue to reject manager, salesperson, and accountant assignments. These roles are deliberately disabled until their complete command, report, document, storage, and financial read surfaces have been implemented and verified. Do not enable a salesperson by only adding a role value: document items contain cost and operation results contain cost/profit inputs.
 
 | Capability | Owner | Admin | Member | Manager / salesperson / accountant |
