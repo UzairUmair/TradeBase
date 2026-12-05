@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$PgBin,
   [Parameter(Mandatory=$true)][string]$PasswordFile,
-  [ValidateRange(1024,65535)][int]$Port = 55432
+  [ValidateRange(1024,65535)][int]$Port = 55432,
+  [switch]$Phase3C
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -12,11 +13,13 @@ foreach ($executable in @($psql,$createdb)) {
 }
 $tests = @('ownership.sql','financial.sql','storage.sql','security-catalog.sql',
   'lifecycle.sql','financial-expansion.sql','master-parity.sql','attachment-transfer.sql','reporting.sql')
+if ($Phase3C) { $tests += @('private-attachment-gateway.sql','restricted-roles.sql','financial-lifecycle.sql','master-parity-completion.sql') }
 foreach ($test in @('bootstrap-native.sql') + $tests) {
   if (!(Test-Path -LiteralPath (Join-Path $root "supabase/tests/$test") -PathType Leaf)) { throw "Required PostgreSQL suite missing: $test" }
 }
-$migrations = @(foreach ($number in 1..8) {
-  $prefix = '20261204{0:D4}_' -f $number
+$lastMigration = if ($Phase3C) { 12 } else { 8 }
+$migrations = @(foreach ($number in 1..$lastMigration) {
+  $prefix = if ($number -le 8) { '20261204{0:D4}_' -f $number } else { '20261205{0:D4}_' -f $number }
   $matching = @(Get-ChildItem (Join-Path $root "supabase/migrations/$prefix*.sql"))
   if ($matching.Count -ne 1) { throw "Expected exactly one migration matching $prefix*.sql; found $($matching.Count)." }
   $matching[0]
@@ -91,7 +94,7 @@ end $$;
 commit;
 '@ 'Committed Phase 3A fixture'
   Write-Output 'PASS: Phase 3A financial fixture committed before additive migrations.'
-  foreach ($migration in $migrations[3..7]) { Invoke-SqlFile $migration.FullName }
+  foreach ($migration in $migrations[3..($migrations.Count-1)]) { Invoke-SqlFile $migration.FullName }
   Invoke-SqlText @'
 begin;
 -- Compare every original field and row count, allowing only added columns.
@@ -134,7 +137,7 @@ rollback;
     Invoke-SqlFile (Join-Path $root "supabase/tests/$test")
     Write-Output "PASS: upgraded PostgreSQL acceptance $test ($database)"
   }
-  Write-Output "PASS: incremental 001-003 to 004-008 upgrade and all required acceptance suites ($database)."
+  Write-Output "PASS: incremental 001-003 through migration $lastMigration and all required acceptance suites ($database)."
   Write-Output 'Native SQL only; Auth/Storage HTTP and hosted deployment were not exercised.'
 } finally {
   $env:PGPASSWORD = $previousPassword

@@ -1,5 +1,7 @@
 # Phase 3B acceptance and release gates
 
+Phase 3B remains historical evidence. Continue from the [Phase 3C checkpoint](PHASE3C_ACCEPTANCE.md) for the newer gateway, recovery, role containment, financial/master candidates and validation. Gate A remains open; no PowerSync start boundary has been accepted.
+
 This report separates implemented behavior, PostgreSQL evidence, actual hosted service evidence, and unexecuted work. It does not authorize production deployment or a PowerSync connection.
 
 ## A — Repository

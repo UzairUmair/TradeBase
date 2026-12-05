@@ -24,3 +24,27 @@ Each migration completed successfully in the SQL editor. A subsequent hosted cat
 SQL editor execution does not register CLI migration history. The preflight found no `supabase_migrations` schema. Before any future linked CLI deployment, an authorized operator must compare the deployed schema and these sources, then deliberately repair migration history as applied; do not blindly replay 001–008 or run a hosted reset. The repository remains unlinked to a hosted project.
 
 Actual service results are maintained in [HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md); complete gate status is in [Phase 3B acceptance](PHASE3B_ACCEPTANCE.md). A successful migration statement is not proof of email recovery, HTTP authorization, byte transfer or sync readiness.
+# Phase 3C deployment status
+
+Migrations 009–012 and `supabase/functions/download-private-attachment` are reviewed local candidates. They have **not** been deployed to the authorized development project `rkwkthhdjbxkmypsvbic`. The authenticated dashboard connection was unavailable after the server restart. Real HTTP acceptance during Phase 3C therefore exercised deployed 001–008 only. The original eight files were compared byte-for-byte with `f5d7841` and remain unchanged.
+
+Before deploying candidates, verify the dashboard/project reference, inspect its actual schema and migration catalog, compare the eight recorded source hashes below, and explicitly reconcile the SQL-editor deployment with CLI migration history. Never issue a blind linked `db push`, mark unapplied candidate versions as applied, or deploy the native test bootstrap. A migration-history repair is only appropriate after proving those exact migrations are already represented in the hosted schema. Preserve an inventory of the history comparison and resulting entries.
+
+After that review, apply candidates in version order, deploy only `download-private-attachment` to this reference, and retain `verify_jwt=true` from the committed config. The function additionally verifies the exact bearer with Auth and current `auth.sessions`/membership through its service-only resolver. Its existing Supabase runtime environment supplies server credentials; no service credential belongs in an Expo variable, app bundle, test output or Git. Set only an owner-reviewed exact `ATTACHMENT_ALLOWED_ORIGINS` allowlist for browser callers; no wildcard. See the [gateway deployment and acceptance procedure](PRIVATE_ATTACHMENT_GATEWAY.md).
+
+Do not enable recovery configuration, send an email, remove legacy objects, purge CDN caches, rotate keys, or activate restricted roles as a side effect of this deployment. Recovery email has its own explicit authorization requirement. Legacy URL remediation requires verified copies, retention and a separately reviewed cutover described in the [revocation policy](STORAGE_REVOCATION_POLICY.md). Gate A remains open until actual same-request gateway revocation/direct-bypass/lifecycle acceptance, legacy capability disposition, real recovery and the remaining parity requirements pass.
+
+Historical Phase 3B deployment evidence and hashes follow below.
+
+Candidate source SHA-256 values, calculated from exact Git blobs at `ad90b33` (not normalized working-tree text):
+
+| Candidate file | SHA-256 |
+| --- | --- |
+| `202612050009_private_attachment_gateway.sql` | `9098f63edfe6d869fbfb2ce78b4cb1fcdd22adaa28277eaba844775c4d5b35ca` |
+| `202612050010_restricted_roles.sql` | `50ae42ed6ea45bc0ec9501bca42d2a9b4a122f3607c06b3d63cf16bfe901b3d3` |
+| `202612050011_financial_lifecycle.sql` | `97d0ed9ea689868a5e2fd66140ffeeae0acdf453c788023515e9f16c84865deb` |
+| `202612050012_master_parity_completion.sql` | `3c32e9cc3d7a07c9010ee89a45a8000ad3029cea9bb29c5bb251540fb06c53d4` |
+| `functions/download-private-attachment/gateway.ts` | `96db36408143fba2b9dbcff06a3a8c32c3b4c90e9d09b5d0a5860e44419988c2` |
+| `functions/download-private-attachment/index.ts` | `cdf53405f2034652b19efc3dac3b9cfa000962945c4df13972a251d3e60384bc` |
+
+These identify reviewed source candidates. They are not deployment receipts or proof of hosted schema equivalence.

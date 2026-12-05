@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -22,7 +22,12 @@ function insist(condition, check, response) {
   if (!condition) { emit(check, 'FAIL', response, response ? errorCode(response) : undefined); throw new Error('acceptance_failed'); }
   emit(check, 'PASS', response);
 }
-async function save() { await mkdir(dirname(privatePath), { recursive: true }); await writeFile(privatePath, JSON.stringify(state), { mode: 0o600 }); }
+async function save() {
+  await mkdir(dirname(privatePath), { recursive: true });
+  const pending = `${privatePath}.pending`;
+  await writeFile(pending, JSON.stringify(state), { mode: 0o600 });
+  await rename(pending, privatePath);
+}
 async function request(path, { method = 'GET', body, access, bytes, headers = {}, cache } = {}) {
   const response = await fetch(`${origin}${path}`, { method, redirect: 'error', signal: AbortSignal.timeout(30000),
     ...(cache ? { cache } : {}),
@@ -166,7 +171,8 @@ async function auth(withIsolation = false) {
     await expiredToken();
     if (withIsolation) {
       if (accounts.a && accounts.b) {
-        const suites = withIsolation === 'financial' ? [() => goldenFinancial(accounts.a, accounts.b)] : [() => isolation(accounts.a, accounts.b), () => goldenFinancial(accounts.a, accounts.b)];
+        const financialSuites = [() => goldenFinancial(accounts.a, accounts.b), () => expandedFinancial(accounts.a), () => apiContention(accounts.a)];
+        const suites = withIsolation === 'financial' ? financialSuites : [() => isolation(accounts.a, accounts.b), ...financialSuites];
         let failed = false;
         for (const suite of suites) {
           try { await suite(); }
@@ -174,10 +180,15 @@ async function auth(withIsolation = false) {
         }
         if (failed) throw new Error('acceptance_failed');
       }
-      else emit('tenant_and_storage', 'BLOCKED', undefined, 'two_confirmed_accounts_required');
+      else insist(false, 'two_confirmed_accounts_required');
     }
   } finally {
-    for (const label of ['a', 'b']) if (accounts[label]?.session) await logout(accounts[label], label);
+    let cleanupFailed = false;
+    for (const label of ['a', 'b']) {
+      try { if (state.accounts[label]?.session) await logout(state.accounts[label], label); }
+      catch { cleanupFailed = true; emit(`cleanup_${label}`, 'FAIL', undefined, 'logout_cleanup_failed'); }
+    }
+    if (cleanupFailed) throw new Error('acceptance_failed');
   }
 }
 async function run() {
@@ -540,6 +551,199 @@ async function lifecycleFinancial(a, b, f, money) {
     insist(hidden.length === 0, 'revoked_same_jwt_operations_hidden');
   } finally { insist((await rpc('set_business_member', { ...membership, p_active: false }, access)).ok, 'golden_member_left_inactive'); }
 }
+async function financialFixture(label, access) {
+  state[label] ??= { operation: randomUUID() }; const f = state[label]; await save();
+  const created = await rpc('create_business', { p_name: `HTTP synthetic ${label}`, p_currency_code: 'PKR', p_operation_id: f.operation }, access);
+  insist(created.ok && typeof created.data === 'string', `${label}_business`, created);
+  f.business = created.data; await save(); return f;
+}
+async function stage(f, label, work) {
+  f.completed ??= {};
+  if (f.completed[label]) { emit(label, 'PREVIOUSLY_PASSED'); return; }
+  await work(); f.completed[label] = true; await save();
+}
+const financialTables = ['operations', 'financial_accounts', 'journal_entries', 'journal_lines', 'financial_documents', 'financial_document_items', 'payments', 'payment_allocations', 'stock_balances', 'stock_movements', 'financial_audit', 'customers'];
+async function financialSnapshot(f, access) {
+  const snapshot = {};
+  for (const table of financialTables) snapshot[table] = (await rows(table, f.business, access)).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+  return snapshot;
+}
+function ledgerSum(lines, key, account) {
+  return lines.filter((r) => (!key || r.account_key === key) && (!account || r.financial_account_id === account))
+    .reduce((sum, r) => sum + BigInt(r.debit_minor) - BigInt(r.credit_minor), 0n);
+}
+async function financialInvariants(f, access, actor, label) {
+  const s = await financialSnapshot(f, access);
+  insist(s.journal_entries.length > 0 && s.journal_entries.every((e) => {
+    const lines = s.journal_lines.filter((l) => l.journal_entry_id === e.id);
+    return e.state === 'posted' && lines.length >= 2 && ledgerSum(lines) === 0n;
+  }), `${label}_balanced_posted`);
+  insist(s.journal_lines.every((l) => (l.account_key === 'cash') === !!l.financial_account_id), `${label}_cash_attribution`);
+  insist(s.stock_balances.every((b) => {
+    const moves = s.stock_movements.filter((m) => m.catalog_item_id === b.catalog_item_id && m.warehouse_id === b.warehouse_id);
+    return BigInt(b.quantity_milli) >= 0n && BigInt(b.inventory_value_minor) >= 0n
+      && moves.reduce((n, m) => n + BigInt(m.quantity_delta_milli), 0n) === BigInt(b.quantity_milli)
+      && moves.reduce((n, m) => n + BigInt(m.value_delta_minor), 0n) === BigInt(b.inventory_value_minor);
+  }), `${label}_stock_movements_reconcile`);
+  insist(ledgerSum(s.journal_lines, 'inventory') === s.stock_balances.reduce((n, b) => n + BigInt(b.inventory_value_minor), 0n), `${label}_inventory_ledger_reconciles`);
+  insist(s.operations.every((o) => o.actor_user_id === actor && o.result) && s.financial_audit.length === s.operations.length
+    && s.operations.every((o) => s.financial_audit.filter((e) => e.operation_id === o.id && e.actor_user_id === actor && isDeepStrictEqual(e.result_snapshot, o.result)).length === 1), `${label}_exact_actor_audit_results`);
+  const reconciliation = await rpc('reconcile_business', { p_business_id: f.business }, access);
+  insist(reconciliation.ok && reconciliation.data?.ok === true, `${label}_server_reconciliation`, reconciliation);
+  return s;
+}
+async function expandedFinancial(a) {
+  const access = a.session.access_token; const f = await financialFixture('expansion', access);
+  const customer = await master(f, 'customer', 'customers', { name: 'Expansion customer' }, access);
+  const openingCustomer = await master(f, 'opening_customer', 'customers', { name: 'Opening customer' }, access);
+  const supplier = await master(f, 'supplier', 'suppliers', { name: 'Expansion supplier' }, access);
+  const warehouse = await master(f, 'source', 'warehouses', { name: 'Source' }, access);
+  const destination_warehouse_id = await master(f, 'destination', 'warehouses', { name: 'Destination' }, access);
+  const product = await master(f, 'product', 'catalog_items', { name: 'Weighted product', sku: 'EXP-P', kind: 'product' }, access);
+  const openingProduct = await master(f, 'opening_product', 'catalog_items', { name: 'Opening product', sku: 'EXP-O', kind: 'product' }, access);
+  const service = await master(f, 'service', 'catalog_items', { name: 'Service', sku: 'EXP-S', kind: 'service' }, access);
+  const pricing = [];
+  for (const name of ['A', 'B']) pricing.push(await master(f, `pricing_${name}`, 'catalog_items', { name: `Pricing ${name}`, sku: `EXP-${name}`, kind: 'product' }, access));
+  pricing.sort(); // UUID order is the documented largest-remainder tie breaker.
+  const cash = (await post(f, 'setup', 'setup', { name: 'Cash' }, access)).id;
+  const bank = (await post(f, 'bank', 'account_create', { name: 'Bank', account_type: 'bank' }, access)).id;
+  const wallet = (await post(f, 'wallet', 'account_create', { name: 'Wallet', account_type: 'wallet' }, access)).id;
+  const date = '2026-12-04'; const later = '2026-12-05'; const saleDate = '2026-12-06';
+  const money = (amount_minor, financial_account_id = cash, transaction_date = date) => ({ transaction_date, financial_account_id, amount_minor });
+  const send = (label, cmd, payload) => post(f, label, cmd, payload, access);
+  const reject = (label, cmd, payload, pattern) => rejectCommand(f, label, cmd, payload, access, 'P0001', pattern);
+  const item = (catalog_item_id, quantity_milli, unit_price_minor) => ({ catalog_item_id, quantity_milli, unit_price_minor });
+  await stage(f, 'expansion_accounts', async () => {
+    await send('capital', 'owner_contribution', money(10000));
+    // This probe must not be replayed after a later transfer has funded the bank.
+    await stage(f, 'empty_bank_probe', () => reject('empty_bank_denied', 'expense', money(1, bank), /Insufficient dated funds/));
+    const transferPayload = { transaction_date: date, from_account_id: cash, to_account_id: bank, amount_minor: 3000 };
+    const transfer = await send('transfer', 'account_transfer', transferPayload);
+    await send('transfer', 'account_transfer', transferPayload);
+    insist(transfer.number === 'TRF-000001', 'expansion_transfer_number');
+    await send('transfer_reverse', 'account_transfer_reverse', { transaction_date: date, journal_id: transfer.journal_id, reason: 'Wrong account' });
+    await reject('duplicate_transfer_reverse_denied', 'account_transfer_reverse', { transaction_date: date, journal_id: transfer.journal_id, reason: 'Again' }, /already reversed/);
+    await send('future_transfer', 'account_transfer', { ...transferPayload, transaction_date: later, amount_minor: 9000 });
+    await reject('future_cash_protected', 'expense', money(1001), /Insufficient dated funds/);
+    await reject('same_account_transfer_denied', 'account_transfer', { ...transferPayload, to_account_id: cash }, /Two distinct/);
+    const expense = await send('bank_expense', 'expense', money(101, bank, later));
+    await send('bank_correct', 'correct', { transaction_date: later, journal_id: expense.journal_id, reason: 'Duplicate' });
+    const transfer2 = await send('wallet_transfer', 'account_transfer', { transaction_date: later, from_account_id: bank, to_account_id: wallet, amount_minor: 100 });
+    await send('wallet_spent', 'expense', money(100, wallet, later));
+    await reject('spent_reversal_denied', 'account_transfer_reverse', { transaction_date: later, journal_id: transfer2.journal_id, reason: 'Spent funds' }, /Insufficient dated funds/);
+    const lines = await rows('journal_lines', f.business, access);
+    insist(ledgerSum(lines, null, cash) === 1000n && ledgerSum(lines, null, bank) === 8900n && ledgerSum(lines, null, wallet) === 0n, 'expansion_accounts_1000_8900_0');
+    insist(lines.some((l) => l.journal_entry_id === f.commands.bank_correct.result.journal_id && l.financial_account_id === bank), 'correction_retains_bank');
+  });
+  await stage(f, 'expansion_supplier_stock', async () => {
+    const purchase = await send('weighted_purchase_a', 'purchase', { transaction_date: date, party_id: supplier, warehouse_id: warehouse, items: [item(product, 3000, 100)] });
+    await send('weighted_purchase_b', 'purchase', { transaction_date: date, party_id: supplier, warehouse_id: warehouse, items: [item(product, 2000, 200)] });
+    const returnPayload = { transaction_date: date, purchase_id: purchase.id, items: [{ purchase_item_id: purchase.item_ids[0], quantity_milli: 1000 }] };
+    const returned = await send('weighted_return_a', 'purchase_return', returnPayload);
+    insist(Number(returned.total_minor) === 100 && Number(returned.cost_minor) === 140, 'supplier_credit_100_cost_140');
+    await reject('supplier_overallocation_denied', 'supplier_payment', { ...money(201, bank, later), party_id: supplier, allocations: [{ document_id: purchase.id, amount_minor: 201 }] }, /Allocation exceeds purchase balance/);
+    await send('supplier_settle', 'supplier_payment', { ...money(200, bank, later), party_id: supplier, allocations: [{ document_id: purchase.id, amount_minor: 200 }] });
+    await send('weighted_return_paid', 'purchase_return', { ...returnPayload, transaction_date: later });
+    const stock = { transaction_date: later, catalog_item_id: product, warehouse_id: warehouse, quantity_milli: 1000, reason: 'Synthetic count' };
+    await send('stock_transfer', 'stock_transfer', { ...stock, destination_warehouse_id });
+    await send('stock_reconcile', 'stock_reconcile', stock);
+    await send('stock_adjust', 'stock_adjust', { ...stock, unit_cost_minor: 50 });
+    await send('supplier_refund', 'refund', { ...money(100, bank, later), party_type: 'supplier', party_id: supplier });
+    const balances = await rows('stock_balances', f.business, access); const lines = await rows('journal_lines', f.business, access);
+    insist(balances.reduce((n, r) => n + BigInt(r.quantity_milli), 0n) === 3000n && ledgerSum(lines, 'inventory') === 330n, 'stock_final_3000_value_330');
+    insist(ledgerSum(lines, 'supplier_advances') === 0n && ledgerSum(lines, 'inventory_losses') === 220n, 'supplier_credit_refunded_losses_220');
+  });
+  await stage(f, 'expansion_pricing', async () => {
+    const opening = { transaction_date: saleDate, catalog_item_id: openingProduct, warehouse_id: warehouse, quantity_milli: 3000, unit_cost_minor: 1000, reason: 'Opening count' };
+    const opened = await send('opening_stock', 'opening_stock', opening);
+    insist(Number(opened.total_minor) === 3000, 'opening_stock_equity_3000');
+    await send('zero_opening', 'opening_stock', { ...opening, warehouse_id: destination_warehouse_id, quantity_milli: 1000, unit_cost_minor: 0 });
+    const zero = await send('zero_reconcile', 'stock_reconcile', { transaction_date: saleDate, catalog_item_id: openingProduct, warehouse_id: destination_warehouse_id, quantity_milli: 0, reason: 'Clear zero value' });
+    insist(zero.journal_id === null && Number(zero.total_minor) === 0, 'zero_value_stock_no_money_journal');
+    const salePayload = { transaction_date: saleDate, financial_account_id: wallet, warehouse_id: warehouse, document_discount_minor: 500, shipping_minor: 200,
+      items: [{ ...item(openingProduct, 2000, 10000), discount: { kind: 'percentage', value: 1000 }, tax_rate_bps: 1500 }] };
+    const before = await financialSnapshot(f, access);
+    await reject('atomic_cash_sale_stock_failure', 'cash_sale', { ...salePayload, items: [...salePayload.items, item(pricing[1], 1000, 1000)] }, /Insufficient stock/);
+    insist(isDeepStrictEqual(before, await financialSnapshot(f, access)), 'cash_sale_failure_all_twelve_tables_unchanged');
+    const sale = await send('exclusive_sale', 'cash_sale', salePayload);
+    await send('exclusive_sale', 'cash_sale', salePayload);
+    insist(Number(sale.total_minor) === 20325 && Number(sale.cost_minor) === 2000 && sale.number === 'INV-000001' && sale.payment_number === 'REC-000001', 'exclusive_sale_20325_cost_2000_number_rollback');
+    const inclusive = await send('inclusive_sale', 'cash_sale', { transaction_date: saleDate, financial_account_id: wallet, warehouse_id: warehouse, additional_charges: [{ amount_minor: 500 }], items: [{ ...item(service, 1000, 11500), tax_rate_bps: 1500, tax_inclusive: true }] });
+    insist(Number(inclusive.total_minor) === 12000 && inclusive.party_id === sale.party_id, 'inclusive_sale_12000_same_walk_in');
+    const purchase = await send('landed_purchase', 'purchase', { transaction_date: saleDate, party_id: supplier, warehouse_id: warehouse, document_discount_minor: 3, shipping: { amount_minor: 10, tax_rate_bps: 1000 }, additional_charges: [{ amount_minor: 11, tax_rate_bps: 1000, tax_inclusive: true }],
+      items: [...pricing].reverse().map((id) => ({ ...item(id, 1000, 115), discount_bps: 1000, tax_rate_bps: 1500, tax_inclusive: true })) });
+    insist(Number(purchase.total_minor) === 225 && Number(purchase.cost_minor) === 225, 'landed_purchase_225');
+    const items = await rows('financial_document_items', f.business, access);
+    const first = items.find((r) => r.document_id === purchase.id && r.catalog_item_id === pricing[0]);
+    const second = items.find((r) => r.document_id === purchase.id && r.catalog_item_id === pricing[1]);
+    insist(Number(first.document_discount_minor) === 2 && Number(first.total_minor) === 112 && Number(first.landed_charges_minor) === 11 && Number(second.document_discount_minor) === 1 && Number(second.total_minor) === 113, 'landed_remainder_112_113_uuid_tie');
+    const returned = await send('landed_return', 'purchase_return', { transaction_date: saleDate, purchase_id: purchase.id, items: [{ purchase_item_id: first.id, quantity_milli: 1000 }] });
+    insist(Number(returned.total_minor) === 112 && Number(returned.cost_minor) === 112, 'landed_supplier_return_112');
+    const docs = await rows('financial_documents', f.business, access);
+    const exclusiveDoc = docs.find((r) => r.id === sale.id); const inclusiveDoc = docs.find((r) => r.id === inclusive.id);
+    insist(Number(exclusiveDoc.subtotal_minor) === 17500 && Number(exclusiveDoc.tax_minor) === 2625 && Number(inclusiveDoc.subtotal_minor) === 10000 && Number(inclusiveDoc.tax_minor) === 1500, 'exclusive_inclusive_exact_tax_snapshots');
+    insist(docs.find((r) => r.id === returned.id).snapshot_status === 'inherited' && first.catalog_snapshot.kind === 'product', 'return_inherited_catalog_snapshot');
+    const s = await financialSnapshot(f, access);
+    insist(s.operations.filter((o) => [sale.operation_id, sale.invoice_operation_id, sale.receipt_operation_id].includes(o.id)).length === 3
+      && s.financial_audit.filter((e) => e.operation_id === sale.operation_id || e.parent_operation_id === sale.operation_id).length === 3, 'cash_sale_exact_three_operations_audits');
+    insist(ledgerSum(s.journal_lines, 'accounts_receivable') === 0n && ledgerSum(s.journal_lines, 'customer_advances') === 0n && ledgerSum(s.journal_lines, null, wallet) === 32325n, 'walk_in_zero_ar_advance_wallet_32325');
+  });
+  await stage(f, 'expansion_advances', async () => {
+    const opened = await send('customer_opening', 'opening', { transaction_date: saleDate, party_type: 'customer', party_id: openingCustomer, amount_minor: -10000 });
+    const invoice = await send('advance_invoice', 'invoice', { transaction_date: saleDate, party_id: openingCustomer, warehouse_id: warehouse, items: [item(service, 1000, 6000)] });
+    await send('advance_apply', 'advance_application', { transaction_date: saleDate, party_type: 'customer', party_id: openingCustomer, opening_id: opened.id, amount_minor: 6000, allocations: [{ document_id: invoice.id, amount_minor: 6000 }] });
+    await send('advance_refund', 'refund', { ...money(4000, wallet, saleDate), party_type: 'customer', party_id: openingCustomer, opening_id: opened.id });
+    await reject('exhausted_opening_credit_denied', 'refund', { ...money(1, wallet, saleDate), party_type: 'customer', party_id: openingCustomer, opening_id: opened.id }, /Insufficient|opening/i);
+    const debt = await send('positive_opening', 'opening', { transaction_date: saleDate, party_type: 'customer', party_id: customer, amount_minor: 10000 });
+    await send('opening_settlement', 'opening_settlement', { ...money(10000, bank, saleDate), party_type: 'customer', party_id: customer, opening_id: debt.id });
+  });
+  const before = await financialSnapshot(f, access);
+  await reject('expanded_backdate_denied', 'stock_transfer', { transaction_date: date, catalog_item_id: product, warehouse_id: warehouse, destination_warehouse_id, quantity_milli: 1000, reason: 'Backdate' }, /Stock cannot predate/);
+  await reject('expanded_client_total_denied', 'cash_sale', { transaction_date: saleDate, financial_account_id: wallet, warehouse_id: warehouse, amount_minor: 1, items: [item(service, 1000, 1)] }, /Unsupported payload fields/);
+  await reject('expanded_fraction_denied', 'expense', money(1.5, bank, saleDate), /Integer required/);
+  await reject('expanded_exhausted_advance_denied', 'refund', { ...money(1, wallet, saleDate), party_type: 'customer', party_id: openingCustomer, opening_id: f.commands.customer_opening.result.id }, /Insufficient|opening/i);
+  insist(isDeepStrictEqual(before, await financialSnapshot(f, access)), 'expanded_rejections_all_twelve_tables_unchanged');
+  const s = await financialInvariants(f, access, a.session.user.id, 'expanded');
+  insist(ledgerSum(s.journal_lines, null, cash) === 1000n && ledgerSum(s.journal_lines, null, bank) === 18800n && ledgerSum(s.journal_lines, null, wallet) === 28325n, 'expanded_final_accounts_1000_18800_28325');
+  insist(ledgerSum(s.journal_lines, 'inventory') === 1443n && ledgerSum(s.journal_lines, 'accounts_receivable') === 0n && ledgerSum(s.journal_lines, 'customer_advances') === 0n && ledgerSum(s.journal_lines, 'supplier_advances') === 0n, 'expanded_final_inventory_1443_zero_ar_advances');
+}
+async function apiContention(a) {
+  const access = a.session.access_token; const f = await financialFixture('contention', access);
+  const customer = await master(f, 'customer', 'customers', { name: 'Contention customer' }, access);
+  const warehouse = await master(f, 'warehouse', 'warehouses', { name: 'Contention warehouse' }, access);
+  const product = await master(f, 'product', 'catalog_items', { name: 'Contention product', sku: 'CONT-P', kind: 'product' }, access);
+  const cash = (await post(f, 'setup', 'setup', { name: 'Cash' }, access)).id;
+  await post(f, 'stock', 'opening_stock', { transaction_date: '2026-12-04', warehouse_id: warehouse, catalog_item_id: product, quantity_milli: 5000, unit_cost_minor: 1, reason: 'Contention seed' }, access);
+  const payload = { transaction_date: '2026-12-04', warehouse_id: warehouse, party_id: customer, items: [{ catalog_item_id: product, quantity_milli: 4000, unit_price_minor: 10 }] };
+  const operations = [];
+  for (const label of ['invoice_a', 'invoice_b', 'same_contribution']) operations.push(await stableId(f, label));
+  const calls = operations.slice(0, 2).map((operation_id) => ({ business_id: f.business, operation_id, command: 'invoice', payload }));
+  const contribution = { business_id: f.business, operation_id: operations[2], command: 'owner_contribution', payload: { transaction_date: '2026-12-04', financial_account_id: cash, amount_minor: 100 } };
+  const requests = [...calls, contribution, contribution];
+  f.concurrentRequests ??= requests;
+  insist(isDeepStrictEqual(f.concurrentRequests, requests), 'contention_stable_saved_payloads'); await save();
+  // Dispatch together over real HTTP. No claim about backend overlap or lock waits.
+  const results = await Promise.allSettled(f.concurrentRequests.map((body) => rpc('post_command', body, access)));
+  insist(results.every((r) => r.status === 'fulfilled'), 'contention_four_http_responses_received');
+  const responses = results.map((r) => r.value);
+  insist(responses.slice(0, 2).filter((r) => r.ok).length === 1 && responses.slice(0, 2).filter((r) => !r.ok && errorCode(r) === 'P0001' && /Insufficient stock/.test(r.data?.message ?? '')).length === 1, 'contention_one_invoice_one_stock_rejection');
+  insist(responses[2].ok && responses[3].ok && isDeepStrictEqual(responses[2].data, responses[3].data), 'contention_identical_retry_results');
+  const sealedResults = responses.map((r) => r.ok ? r.data : null);
+  if (f.sealedResults) insist(isDeepStrictEqual(f.sealedResults, sealedResults), 'contention_restart_identical_results');
+  f.sealedResults = sealedResults; await save();
+  const s = await financialInvariants(f, access, a.session.user.id, 'contention');
+  insist(s.operations.length === 4 && s.journal_entries.length === 3 && s.financial_documents.filter((d) => d.kind === 'invoice').length === 1 && s.stock_movements.length === 2, 'contention_exact_committed_counts');
+  insist(s.stock_balances.length === 1 && Number(s.stock_balances[0].quantity_milli) === 1000 && Number(s.stock_balances[0].inventory_value_minor) === 1 && ledgerSum(s.journal_lines, null, cash) === 100n, 'contention_final_stock_1000_value_1_cash_100');
+  f.apiObservations = { checkedAt: new Date().toISOString(), statuses: responses.map((r) => r.status), operations: 4, journals: 3, quantityMilli: 1000, inventoryMinor: 1, backendLockOverlapObserved: false }; await save();
+  emit('contention_backend_lock_overlap', 'LIMITATION', undefined, 'http_dispatch_does_not_prove_lock_wait');
+}
+async function gatewayAcceptance() {
+  // Separate future stage: never send gateway calls against an unverified deployment.
+  if (process.env.CLOUD_HTTP_GATEWAY_STAGE !== 'lead-verified') {
+    emit('gateway_acceptance', 'BLOCKED', undefined, 'lead_verified_gateway_deployment_required'); process.exitCode = 1; return;
+  }
+  emit('gateway_acceptance', 'BLOCKED', undefined, 'contract_acceptance_pending'); process.exitCode = 1;
+}
 try {
   if (!origin || !key || !privatePath || !isAbsolute(privatePath) || new URL(origin).origin !== origin || !origin.startsWith('https://')) throw new Error('invalid_configuration');
   const location = relative(resolve('.'), resolve(privatePath));
@@ -561,6 +765,7 @@ try {
     if (process.env.CLOUD_HTTP_STAGE !== 'ready') emit('financial_acceptance', 'BLOCKED', undefined, 'deployment_ready_required');
     else await auth('financial');
   }
+  else if (command === 'gateway') await gatewayAcceptance();
   else if (command === 'recover') await recovery();
   else if (command === 'verify-recovery') await recovery(true);
   else if (command === 'status') {
@@ -572,3 +777,8 @@ try {
   emit('runner', 'FAIL', undefined, safe.includes(error.message) ? error.message : 'transport_or_private_state_error');
   process.exitCode = 1;
 }
+console.log(JSON.stringify({ check: 'acceptance_summary', result: process.exitCode ? 'FAIL' : 'COMPLETE',
+  pass: evidence.filter((r) => r.result === 'PASS').length, fail: evidence.filter((r) => r.result === 'FAIL').length,
+  previouslyPassed: evidence.filter((r) => r.result === 'PREVIOUSLY_PASSED').length,
+  blocked: evidence.filter((r) => r.result === 'BLOCKED').length, pending: evidence.filter((r) => r.result === 'PENDING').length,
+  limitations: evidence.filter((r) => r.result === 'LIMITATION').length }));
