@@ -2,6 +2,10 @@
 
 Date: December 5, 2026. **Gate A remains open.** This checkpoint records implemented and tested work, not completion of every Phase 3C requirement. Local PostgreSQL, mocked/runtime-handler tests and hosted HTTP evidence are separated below. It does not authorize PowerSync or production deployment.
 
+Continuation after owner authorization: the owner explicitly approved project verification, additive 009–012/function deployment, the exact `http://localhost:8081/cloud/recovery` redirect after port/compatibility verification, and exactly one recovery email to the existing synthetic account. The actual 8081 listener and callback instruction route were verified in the browser with a synthetic code. The Supabase dashboard tab remained unresponsive and its sign-in handoff timed out, so schema/history/redirect verification and deployment remain blocked. No email has been sent and its authorization is unconsumed. Earlier references below to missing email authorization are historical and superseded by this paragraph; inbox participation and actual recovery acceptance remain necessary.
+
+Independent UI work continued: the recovery screen now provides numbered steps, password confirmation, a guarded single-send action, explicit callback return guidance, cancellation handling and clear uncertain-cleanup messaging. Seven new screen behavior tests bring integrated acceptance to **268 tests / 19 suites**; lint, typecheck and web export passed. See [recovery UX evidence](RECOVERY_UX.md). This changes no hosted acceptance result or independent gate.
+
 ## A — Repository
 
 Work continues on `feature/cloud-infrastructure` from `f5d78411fd9fdd128448ffb791ecd12e4112384e`. Accepted local `6320bf3`, original cloud `954a8ad`, Phase 3B implementation `525e3a7` and their history remain preserved. Migrations 001–008 were compared byte-for-byte with the checkpoint and are unchanged. New migrations are 009–012. The local accounting engine, UI assets and encrypted portable backup format were not replaced.
