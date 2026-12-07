@@ -42,7 +42,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Logo } from '@/components/brand/Logo';
+import { Logo, LogoMark } from '@/components/brand/Logo';
 import { useBusiness, useBusinesses, useData, useDataActions } from '@/hooks/useData';
 import { useResponsive } from '@/hooks/useResponsive';
 import { periodRange } from '@/mock';
@@ -156,7 +156,7 @@ export function OfflineBanner() {
   );
 }
 
-/** Active business chip; opens the switcher sheet. Switching swaps all sample data. */
+/** Active local business chip; opens the switcher sheet. */
 export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'card' | 'inverse' }) {
   const { t } = useTranslation();
   const business = useBusiness();
@@ -176,9 +176,9 @@ export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'car
           <AppText variant={variant === 'card' ? 'title' : 'labelStrong'} color={inverse ? 'onPrimary' : 'textPrimary'} numberOfLines={1}>
             {business.name}
           </AppText>
-          {variant === 'card' ? (
+          {variant === 'card' && (business.city || business.ownerName) ? (
             <AppText variant="caption" color="textMuted" numberOfLines={1}>
-              {business.city} · {business.ownerName}
+              {[business.city, business.ownerName].filter(Boolean).join(' · ')}
             </AppText>
           ) : null}
         </View>
@@ -221,9 +221,9 @@ export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'car
                 <AppText variant="title" numberOfLines={1}>
                   {b.name}
                 </AppText>
-                <AppText variant="caption" color="textMuted" numberOfLines={1}>
-                  {b.city} · {b.ownerName}
-                </AppText>
+                {b.city || b.ownerName ? <AppText variant="caption" color="textMuted" numberOfLines={1}>
+                  {[b.city, b.ownerName].filter(Boolean).join(' · ')}
+                </AppText> : null}
               </View>
               {active ? <Check size={18} color={colors.primary} strokeWidth={2.6} /> : null}
             </PressableScale>
@@ -262,7 +262,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const isRTL = useIsRTL();
-  const { gutter } = useResponsive();
+  const { gutter, isCompact } = useResponsive();
   const openDrawer = useUIStore((s) => s.openDrawer);
   const business = useBusiness();
   const unread = useData().notifications.some((n) => !n.read);
@@ -283,8 +283,8 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
                 {title}
               </AppText>
             ) : (
-              <View style={{ flex: 1, alignItems: 'flex-start' }}>
-                <Logo size={24} />
+              <View style={{ flex: 1, minWidth: 0, alignItems: 'flex-start' }}>
+                {isCompact ? <LogoMark size={24} /> : <Logo size={24} />}
               </View>
             )}
             {right}
@@ -296,7 +296,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
               accessibilityLabel={t('actions.openProfile')}
               hitSlop={6}
               style={{ marginStart: spacing.xs, marginEnd: spacing.sm }}>
-              <Avatar name={business.ownerName} size={32} brand />
+              <Avatar name={business.ownerName || business.name} size={32} brand />
             </PressableScale>
           </>
         ) : (

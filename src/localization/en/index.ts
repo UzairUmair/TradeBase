@@ -23,5 +23,8 @@ import security from './security';
 import activity from './activity';
 import search from './search';
 import showcase from './showcase';
+import beginner from './beginner';
+import commerceV2 from './commerceV2';
+import financeV2 from './financeV2';
 
-export default { common, nav, onboarding, dashboard, sales, pos, quotations, customers, products, inventory, purchases, suppliers, payments, expenses, returns, accounts, reports, notifications, backup, importExport, settings, security, activity, search, showcase };
+export default { common, nav, onboarding, dashboard, sales, pos, quotations, customers, products, inventory, purchases, suppliers, payments, expenses, returns, accounts, reports, notifications, backup, importExport, settings, security, activity, search, showcase, beginner, commerceV2, financeV2 };

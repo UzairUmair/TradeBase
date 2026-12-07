@@ -10,6 +10,7 @@ import { loadDatasets } from '@/repositories/localDatasetRepository';
 import { loadPreferences } from '@/services/preferenceService';
 import { useDataStore } from '@/stores/dataStore';
 import { useAppStore } from '@/stores/appStore';
+import { useExperienceStore } from '@/stores/experienceStore';
 import { BACKUP_CONTENTS, decryptBackup, encryptBackup, generateRecoveryKey, MAX_PORTABLE_BACKUP_BYTES, validateBackupFilename } from '@/services/encryptedBackupService';
 
 export function BackupPanel({ page }: { page: string }) {
@@ -39,6 +40,7 @@ export function BackupPanel({ page }: { page: string }) {
     const datasets = await loadDatasets(bootstrap.businesses);
     useDataStore.getState().replaceAll(datasets, bootstrap.businesses.map(b => b.id));
     useAppStore.setState({ ...await loadPreferences(), activeBusinessId: bootstrap.activeBusinessId ?? '', startupState: bootstrap.activeBusinessId ? 'ready' : 'needs_business' });
+    await useExperienceStore.getState().hydrate();
     router.replace(bootstrap.activeBusinessId ? '/' : '/business-profile');
   };
   return <>

@@ -70,5 +70,9 @@ export const useDataStore = create<DataState>((set) => ({
     })),
   replaceAll: (datasets, order) => set({ datasets, order }),
   replaceDataset: (businessId, dataset) => set((s) => ({ datasets: { ...s.datasets, [businessId]: dataset }, order: s.order.includes(businessId) ? s.order : [...s.order, businessId] })),
-  reset: () => set({ datasets: clone(), order: Object.keys(seedDatasets) }),
+  reset: () => {
+    const isolatedDemo = typeof __DEV__ !== 'undefined' && __DEV__ && process.env.EXPO_PUBLIC_ISOLATED_DEMO === 'true';
+    if (process.env.NODE_ENV !== 'test' && !isolatedDemo) throw new Error('Demo reset is unavailable in a business session.');
+    set({ datasets: clone(), order: Object.keys(seedDatasets) });
+  },
 }));

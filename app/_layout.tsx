@@ -17,18 +17,20 @@ import { ToastHost } from '@/components/ui';
 import i18n from '@/localization';
 import { useAppStore } from '@/stores/appStore';
 import { useDataStore } from '@/stores/dataStore';
+import { useExperienceStore } from '@/stores/experienceStore';
 import { toast, useUIStore } from '@/stores/uiStore';
 import { getDatabase } from '@/database/client';
 import { loadDatasets } from '@/repositories/localDatasetRepository';
 import { loadLocalBootstrap } from '@/services/localBootstrap';
 import { loadPreferences, savePreferences } from '@/services/preferenceService';
+import { isWorkspaceBusy, openWithBusyRetry } from '@/services/startupRecovery';
 import { colors } from '@/theme';
 import { AppLockBoundary } from '@/components/auth/AppLockBoundary';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 // Development hook for `scripts/shot.mjs` to drive demo state (language, sync, business).
-if (__DEV__) {
+if (__DEV__ && process.env.EXPO_PUBLIC_ISOLATED_DEMO === 'true') {
   (globalThis as { __tb?: unknown }).__tb = { app: useAppStore, ui: useUIStore, data: useDataStore };
 }
 
@@ -47,6 +49,7 @@ export default function RootLayout() {
   const setActiveBusiness = useAppStore((s) => s.setActiveBusiness);
   const setStartupState = useAppStore((s) => s.setStartupState);
   const [databaseState, setDatabaseState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [databaseBusy, setDatabaseBusy] = useState(false);
   const [databaseAttempt, setDatabaseAttempt] = useState(0);
 
   useEffect(() => {
@@ -59,9 +62,11 @@ export default function RootLayout() {
 
   useEffect(() => {
     let active = true;
-    getDatabase().then(async () => {
+    openWithBusyRetry(getDatabase, () => active).then(async () => {
+      if (!active) return;
       const bootstrap = await loadLocalBootstrap();
       useAppStore.setState(await loadPreferences());
+      await useExperienceStore.getState().hydrate();
       const datasets = await loadDatasets(bootstrap.businesses);
       useDataStore.getState().replaceAll(datasets, bootstrap.businesses.map((business) => business.id));
       if (bootstrap.activeBusinessId) {
@@ -71,7 +76,11 @@ export default function RootLayout() {
         setStartupState('needs_business');
       }
       if (active) setDatabaseState('ready');
-    }).catch(() => {
+    }).catch((error: unknown) => {
+      if (!active) return;
+      const busy = isWorkspaceBusy(error);
+      if (active) setDatabaseBusy(busy);
+      if (__DEV__ && !busy) console.error('Local workspace startup failed:', error);
       setStartupState('failed');
       if (active) setDatabaseState('failed');
     });
@@ -96,14 +105,16 @@ export default function RootLayout() {
       <View style={{ flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14 }}>
         {databaseState === 'loading' ? <ActivityIndicator color={colors.primary} size="large" /> : null}
         <Text style={{ color: colors.textPrimary, fontSize: 17, fontWeight: '600', textAlign: 'center' }}>
-          {databaseState === 'loading' ? 'Preparing your local workspace…' : 'Local data could not be opened.'}
+          {databaseState === 'loading' ? i18n.t('beginner:loadingWorkspace') : i18n.t(databaseBusy ? 'beginner:workspaceBusy' : 'beginner:workspaceFailed')}
         </Text>
+        {databaseState === 'failed' && databaseBusy ? <Text style={{ color: colors.textSecondary, fontSize: 15, lineHeight: 23, textAlign: 'center', maxWidth: 400 }}>{i18n.t('beginner:workspaceBusyHelp')}</Text> : null}
         {databaseState === 'failed' ? (
           <Pressable accessibilityRole="button" onPress={() => {
             setDatabaseState('loading');
+            setDatabaseBusy(false);
             setDatabaseAttempt((value) => value + 1);
           }}>
-            <Text style={{ color: colors.primary, fontSize: 15, fontWeight: '600' }}>Try again</Text>
+            <Text style={{ color: colors.primary, fontSize: 15, fontWeight: '600', padding: 14 }}>{i18n.t('beginner:tryAgain')}</Text>
           </Pressable>
         ) : null}
       </View>

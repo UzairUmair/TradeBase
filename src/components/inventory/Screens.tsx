@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { Package, ChevronRight } from 'lucide-react-native';
+import { useTranslation } from 'react-i18next';
 import {
   AppButton,
   AppHeader,
@@ -11,10 +12,12 @@ import {
   Card,
   FinancialAmount,
   ScreenContainer,
+  StickyFooter,
   SelectField,
   PressableScale,
 } from '@/components/ui';
 import { ProductThumb } from '@/components/brand/ProductThumb';
+import { QuickCatalogForm } from './QuickCatalogForm';
 import { EntityAttachmentImages } from '@/components/attachments/EntityAttachmentImages';
 import { useData, useDataActions } from '@/hooks/useData';
 import { CorrectionPanel } from '@/components/finance/CorrectionPanel';
@@ -54,14 +57,17 @@ function Frame({
   title,
   children,
   root = false,
+  footer,
 }: {
   title: string;
   children: ReactNode;
   root?: boolean;
+  footer?: ReactNode;
 }) {
   return (
     <ScreenContainer
       header={<AppHeader title={title} variant={root ? 'root' : 'stack'} />}
+      footer={footer}
     >
       <View style={{ gap: 16 }}>
         <InfoBanner
@@ -98,7 +104,7 @@ function Row({
           {image !== undefined && <ProductThumb image={image} />}
           <View style={{ flex: 1, gap: 4 }}>
             <AppText variant="label">{title}</AppText>
-            {subtitle && (
+            {Boolean(subtitle) && (
               <AppText variant="caption" color="textMuted">
                 {subtitle}
               </AppText>
@@ -331,20 +337,19 @@ export function ProductForm() {
   const operationId = useRef(newUuid());
   const savedId = useRef<string | null>(null);
   const [formBusinessId] = useState(db.business.id);
+  const [advanced, setAdvanced] = useState(false);
   const save = async () => {
     if (busy.current) return;
     if (
       !name.trim() ||
-      !sku.trim() ||
-      !category ||
       !unit ||
       !cost.trim() || !price.trim() || !threshold.trim()
     )
       return setError(
-        'Enter a name, SKU, category, unit and valid non-negative amounts.',
+        'Enter a name, unit and valid non-negative amounts.',
       );
     if (
-      !savedId.current && db.products.some(
+      !savedId.current && sku.trim() && db.products.some(
         (x) => x.id !== id && x.sku.toLowerCase() === sku.trim().toLowerCase(),
       )
     )
@@ -354,7 +359,7 @@ export function ProductForm() {
     try {
       if (db.business.id !== formBusinessId) throw new Error('The active business changed. Reopen this form before saving.');
       if (!savedId.current) savedId.current = await createOrUpdateCatalogItem(formBusinessId, {
-        itemType: 'product', name: name.trim(), sku: sku.trim(), barcode: p?.barcode ?? '', categoryId: category, unitId: unit,
+        itemType: 'product', name: name.trim(), sku: sku.trim(), barcode: p?.barcode ?? '', categoryId: category || undefined, unitId: unit,
         description: p?.description ?? '', purchasePriceMinor: parseMinorUnits(cost), retailPriceMinor: parseMinorUnits(price),
         wholesalePriceMinor: parseMinorUnits(String(p?.wholesalePrice ?? price)), minimumPriceMinor: parseMinorUnits(String(p?.minPrice ?? 0)),
         taxRateBps: parseMinorUnits(String(p?.taxRate ?? db.business.defaultTaxRate)), tracksInventory: p?.tracksInventory ?? true, lowStockMilli: parseMinorUnits(threshold, 3),
@@ -372,9 +377,12 @@ export function ProductForm() {
         <Empty />
       </Frame>
     );
+  if (!id) return <Frame title="New product or service"><QuickCatalogForm onSaved={(savedId, _, kind) => { toast.success('Saved on this device'); router.replace((kind === 'service' ? '/services' : `/products/${savedId}`) as Href); }} /></Frame>;
   return (
-    <Frame title={p ? 'Edit product' : 'New product'}>
+    <Frame title={p ? 'Edit product' : 'New product'} footer={<StickyFooter><AppButton label="Save product" loading={saving} onPress={save} /></StickyFooter>}>
       <AppTextInput label="Product name" value={name} onChangeText={setName} />
+      <AppButton variant="ghost" label={advanced ? 'Hide more details' : 'More details'} onPress={() => setAdvanced(!advanced)} />
+      {advanced && <>
       <AppTextInput label="SKU" value={sku} onChangeText={setSku} />
       <SelectField
         label="Category"
@@ -388,6 +396,7 @@ export function ProductForm() {
         onChange={setUnit}
         options={options(db.units)}
       />
+      </>}
       <AppTextInput
         label="Purchase cost"
         value={cost}
@@ -400,18 +409,17 @@ export function ProductForm() {
         onChangeText={setPrice}
         keyboardType="decimal-pad"
       />
-      <AppTextInput
+      {advanced && <AppTextInput
         label="Low-stock threshold"
         value={threshold}
         onChangeText={setThreshold}
         keyboardType="decimal-pad"
-      />
+      />}
       <AppText color="textMuted">
         New products start with zero stock. Use a stock adjustment or receive a
         purchase to add units. Unit and inventory tracking cannot change after document or stock history exists.
       </AppText>
       <ErrorText text={error} />
-      <AppButton label="Save product" loading={saving} onPress={save} />
     </Frame>
   );
 }
@@ -475,9 +483,12 @@ export function InventoryScreen({
   mode?: 'stock' | 'valuation' | 'movements' | 'batches';
 }) {
   const db = useData();
+  const { t } = useTranslation('commerceV2');
+  const { filter } = useLocalSearchParams<{ filter?: string }>();
+  const alertsOnly = mode === 'stock' && (filter === 'low' || filter === 'alerts');
   const [search, setSearch] = useState('');
   const rows = productViews(db).filter((v) =>
-    v.product.name.toLowerCase().includes(search.toLowerCase()),
+    v.product.name.toLowerCase().includes(search.toLowerCase()) && (!alertsOnly || v.status === 'low' || v.status === 'out'),
   );
   return (
     <Frame
@@ -519,6 +530,8 @@ export function InventoryScreen({
         value={search}
         onChangeText={setSearch}
       />
+      {mode === 'stock' && <SelectField label={t('stockStatus')} value={alertsOnly ? 'alerts' : 'all'} onChange={value => router.setParams({ filter: value })} options={[{ value: 'all', label: t('allProducts') }, { value: 'alerts', label: t('stockAlerts') }]} />}
+      {mode === 'stock' && rows.length === 0 && <Empty text={t(alertsOnly ? 'noStockAlerts' : 'noStockResults')} />}
       {mode === 'movements' ? (
         <>
           {stockMovements(db)
@@ -807,7 +820,7 @@ export function PurchasesScreen({
               value={<FinancialAmount value={totals.total} />}
               onPress={!detail ? () => go(`/purchases/${p.id}`) : undefined}
             />
-            {detail && (
+            {Boolean(detail) && (
               <>
                 <Row
                   title="Warehouse"
@@ -878,6 +891,9 @@ export function PurchaseForm() {
   const [billNo, setBillNo] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [hasPosted, setHasPosted] = useState(false);
+  const [formBusinessId] = useState(db.business.id);
   const [lines, setLines] = useState<{ productId: string; qty: number; unitCost: number }[]>([]);
   const [operationId] = useState(() => newUuid());
   const busy = useRef(false);
@@ -898,8 +914,24 @@ export function PurchaseForm() {
       discountPct: 0,
     };
   });
+  const save = async () => {
+    if (busy.current) return;
+    if (db.business.id !== formBusinessId) return setError('The active business changed. Reopen this form before saving.');
+    if (!supplier || !warehouse || !items.length) return setError('Select supplier, warehouse and add at least one item.');
+    busy.current = true; setSaving(true); setError('');
+    try {
+      const purchase = posted.current ?? await postPurchase({ businessId: formBusinessId, operationId, supplierId: supplier, warehouseId: warehouse, transactionDate, dueDate, supplierBillNo: billNo, notes, items: postingItems });
+      posted.current = purchase; setHasPosted(true);
+      await actions.refresh();
+      toast.success(`Purchase ${purchase.number} saved on this device`);
+      router.replace(`/purchases/${purchase.id}` as Href);
+    } catch (cause) { setError(`${posted.current ? 'Saved on this device. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`); }
+    finally { busy.current = false; setSaving(false); }
+  };
   return (
-    <Frame title="New purchase">
+    <Frame title="New purchase" footer={<StickyFooter summary={<><AppText variant="caption">Purchase total</AppText><FinancialAmount value={previewTotal} /></>}><AppButton label={hasPosted ? 'Reload saved purchase' : 'Save purchase'} loading={saving} disabled={!items.length} onPress={save} /></StickyFooter>}>
+      <View pointerEvents={saving || hasPosted ? 'none' : 'auto'} style={{ gap: 16 }}>
+      <AppText variant="h3">Supplier and stock destination</AppText>
       <SelectField
         label="Supplier"
         value={supplier}
@@ -923,12 +955,12 @@ export function PurchaseForm() {
         options={options(db.products)}
         searchable
       />
-      <AppTextInput
+      {advanced && <AppTextInput
         label="Supplier bill number"
         value={billNo}
         onChangeText={setBillNo}
         autoCapitalize="characters"
-      />
+      />}
       <AppTextInput
         label="Quantity"
         value={qty}
@@ -974,7 +1006,9 @@ export function PurchaseForm() {
         title="Purchase total"
         value={<FinancialAmount value={previewTotal} />}
       />
-      <AppTextInput label="Purchase date (YYYY-MM-DD)" value={transactionDate} onChangeText={setTransactionDate} placeholder="2026-12-04" />
+      <AppText color="textMuted">Saving receives the items into stock and records the supplier balance. Record any supplier payment separately.</AppText>
+      <AppButton variant="ghost" label={advanced ? 'Hide more details' : 'More details'} onPress={() => setAdvanced(!advanced)} />
+      {advanced && <><AppTextInput label="Purchase date (YYYY-MM-DD)" value={transactionDate} onChangeText={setTransactionDate} placeholder="YYYY-MM-DD" />
       <AppTextInput label="Due date (YYYY-MM-DD)" value={dueDate} onChangeText={setDueDate} placeholder="2026-12-04" />
       <AppTextInput
         label="Notes"
@@ -982,41 +1016,9 @@ export function PurchaseForm() {
         onChangeText={setNotes}
         multiline
       />
+      </>}
+      </View>
       <ErrorText text={error} />
-      <AppButton
-        label="Receive and save purchase"
-        loading={saving}
-        onPress={async () => {
-          if (busy.current) return;
-          if (!supplier || !warehouse || !items.length)
-            return setError(
-              'Select supplier, warehouse and add at least one item.',
-            );
-          busy.current = true; setSaving(true);
-          setError('');
-          try {
-            const purchase = posted.current ?? await postPurchase({
-              businessId: db.business.id,
-              operationId,
-              supplierId: supplier,
-              warehouseId: warehouse,
-              transactionDate,
-              dueDate,
-              supplierBillNo: billNo,
-              notes,
-              items: postingItems,
-            });
-            posted.current = purchase;
-            await actions.refresh();
-            toast.success(`Purchase ${purchase.number} saved on this device`);
-            router.replace(`/purchases/${purchase.id}` as Href);
-          } catch (cause) {
-            setError(`${posted.current ? 'Saved locally. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`);
-          } finally {
-            busy.current = false; setSaving(false);
-          }
-        }}
-      />
     </Frame>
   );
 }
@@ -1072,7 +1074,7 @@ export function SuppliersScreen({
             }
             onPress={!detail ? () => go(`/suppliers/${s.id}`) : undefined}
           />
-          {detail && (
+          {Boolean(detail) && (
             <>
               <AppText>
                 {s.phone} · {s.email}
