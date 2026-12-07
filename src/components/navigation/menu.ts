@@ -128,6 +128,20 @@ export const MENU_GROUPS: MenuGroup[] = [
 
 export const DASHBOARD_ITEM: MenuItem = item('dashboard', LayoutDashboard, '/(tabs)');
 
+/** Presentation only. Every destination retains its own authorization and validation. */
+export function menuGroupsFor(experience: 'simple' | 'advanced'): MenuGroup[] {
+  const find = (...keys: string[]) => keys.map(key => MENU_GROUPS.flatMap(group => group.items).find(entry => entry.key === key)!).filter(Boolean);
+  const daily = { key: 'daily', labelKey: 'beginner:daily', items: find('customers', 'suppliers', 'purchases', 'expenses', 'payments', 'salesReturns', 'quotations') };
+  const insights = { key: 'understand', labelKey: 'beginner:understand', items: find('reports') };
+  const manage = { key: 'manage', labelKey: 'beginner:manage', items: find('products', 'services', 'categories') };
+  const app = { key: 'app', labelKey: 'beginner:app', items: find('backup', 'settings', 'help') };
+  if (experience === 'simple') return [daily, insights, manage, app];
+  return [...MENU_GROUPS, { key: 'professional', labelKey: 'beginner:advanced', items: [
+    item('journal', BookOpenText, '/reports/general-ledger'), item('trialBalance', ChartColumn, '/reports/trial-balance'),
+    item('balanceSheet', ChartColumn, '/reports/balance-sheet'), item('periods', BookOpenText, '/accounts/closing'),
+  ] }];
+}
+
 export interface CreateAction {
   key: string;
   /** Key in the `nav` namespace under `create.*`. */

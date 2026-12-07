@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { router, type Href } from 'expo-router';
-import { AppButton, AppHeader, AppText, AppTextInput, ScreenContainer, Card } from '@/components/ui';
+import { AppButton, AppHeader, AppText, AppTextInput, ScreenContainer, Card, SelectField, StickyFooter } from '@/components/ui';
 import { createBusiness, listBusinesses, updateBusiness } from '@/services/businessService';
 import { useAppStore } from '@/stores/appStore';
 import { useDataStore } from '@/stores/dataStore';
@@ -8,8 +8,10 @@ import { useBusiness } from '@/hooks/useData';
 import { loadDataset } from '@/repositories/localDatasetRepository';
 import { parseMinorUnits } from '@/domain/money';
 import { EntityAttachmentImages } from '@/components/attachments/EntityAttachmentImages';
+import { useFoundationTranslation } from '@/components/onboarding/foundation';
 
 export function BusinessSetupScreen({ addAnother = false, edit = false }: { addAnother?: boolean; edit?: boolean }) {
+  const { t } = useFoundationTranslation();
   const business = useBusiness();
   const activeBusinessId = useAppStore((state) => state.activeBusinessId);
   const [name, setName] = useState(edit ? business.name : '');
@@ -24,6 +26,9 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
   const [fiscalYearStart, setFiscalYearStart] = useState(edit ? business.financialYearStart : '01-01');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [committed, setCommitted] = useState(false);
+  const [contactOpen, setContactOpen] = useState(edit);
+  const [defaultsOpen, setDefaultsOpen] = useState(edit);
   const busy = useRef(false);
   const created = useRef<Awaited<ReturnType<typeof createBusiness>> | null>(null);
   const [formBusinessId] = useState(activeBusinessId);
@@ -32,51 +37,65 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
 
   const save = async () => {
     if (busy.current) return;
-    if (!name.trim()) return setError('Business name is required.');
+    if (!name.trim()) return setError(t('nameRequired'));
     let rate: number;
-    try { rate = parseMinorUnits(tax); } catch { return setError('Tax rate must have at most two decimal places.'); }
-    if (rate < 0 || rate > 10000) return setError('Tax rate must be between 0 and 100%.');
-    if (!edit && !(['PKR', 'USD', 'AED', 'SAR', 'GBP'] as string[]).includes(currencyCode)) return setError('Choose PKR, USD, AED, SAR, or GBP as the currency.');
-    const [month, day] = fiscalYearStart.split('-').map(Number);
+    try { rate = parseMinorUnits(tax.trim() || '0'); } catch { setDefaultsOpen(true); return setError(t('taxPrecision')); }
+    if (rate < 0 || rate > 10000) { setDefaultsOpen(true); return setError(t('taxRange')); }
+    if (!edit && !(['PKR', 'USD', 'AED', 'SAR', 'GBP'] as string[]).includes(currencyCode)) return setError(t('currencyRequired'));
+    const prefix = invoicePrefix.trim().toUpperCase() || 'INV';
+    if (!/^[A-Z0-9-]{1,12}$/.test(prefix)) { setDefaultsOpen(true); return setError(t('prefixError')); }
+    const fiscalStart = fiscalYearStart.trim() || '01-01';
+    const [month, day] = fiscalStart.split('-').map(Number);
     const fiscalDate = new Date(Date.UTC(2000, month - 1, day));
-    if (!/^\d{2}-\d{2}$/.test(fiscalYearStart) || !Number.isInteger(month) || !Number.isInteger(day) || fiscalDate.getUTCMonth() !== month - 1 || fiscalDate.getUTCDate() !== day) return setError('Financial year start must be a valid MM-DD date.');
+    if (!/^\d{2}-\d{2}$/.test(fiscalStart) || !Number.isInteger(month) || !Number.isInteger(day) || fiscalDate.getUTCMonth() !== month - 1 || fiscalDate.getUTCDate() !== day) { setDefaultsOpen(true); return setError(t('fiscalError')); }
     busy.current = true;
     setSaving(true); setError('');
     try {
       if (edit) {
-        if (activeBusinessId !== formBusinessId) throw new Error('The active business changed. Reopen this form before saving.');
-        await updateBusiness(activeBusinessId, { name, ownerName, phone, email, address, city, invoicePrefix, defaultTaxRateBps: rate, fiscalYearStart });
+        if (activeBusinessId !== formBusinessId) throw new Error(t('businessChanged'));
+        await updateBusiness(activeBusinessId, { name, ownerName, phone, email, address, city, invoicePrefix: prefix, defaultTaxRateBps: rate, fiscalYearStart: fiscalStart });
         const stored = (await listBusinesses()).find((item) => item.id === activeBusinessId);
-        if (!stored) throw new Error('The active business could not be reloaded.');
+        if (!stored) throw new Error(t('reloadError'));
         useDataStore.getState().replaceDataset(activeBusinessId, await loadDataset(stored));
         router.back();
         return;
       }
-      const stored = created.current ?? await createBusiness({ name, ownerName, phone, email, address, city, currencyCode, invoicePrefix, defaultTaxRateBps: rate, fiscalYearStart });
+      const stored = created.current ?? await createBusiness({ name, ownerName, phone, email, address, city, currencyCode, invoicePrefix: prefix, defaultTaxRateBps: rate, fiscalYearStart: fiscalStart });
       created.current = stored;
+      setCommitted(true);
       const dataset = await loadDataset(stored);
       useDataStore.getState().replaceDataset(stored.id, dataset);
       active(stored.id); startup('ready');
       router.replace(addAnother ? '/settings/businesses' : '/(tabs)');
     } catch (cause) {
-      setError(`${created.current ? 'Business saved locally. Retry to reload it. ' : ''}${cause instanceof Error ? cause.message : 'Could not save the local business.'}`);
+      setError(created.current ? t('savedRetry') : cause instanceof Error ? cause.message : t('saveError'));
     } finally { busy.current = false; setSaving(false); }
   };
 
-  return <ScreenContainer header={<AppHeader title={edit ? 'Business profile' : addAnother ? 'Add business' : 'Set up your business'} />}>
-    <Card tone="mint"><AppText>Saved locally on this device. No account or internet connection is required.</AppText></Card>
-    {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label="Business images, logo and attachments" variant="secondary" onPress={() => router.push('/settings/attachments' as Href)}/></>}
-    <AppTextInput label="Business name" required value={name} onChangeText={setName} autoCapitalize="words" />
-    <AppTextInput label="Owner name" value={ownerName} onChangeText={setOwnerName} />
-    <AppTextInput label="Phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
-    <AppTextInput label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
-    <AppTextInput label="Address" value={address} onChangeText={setAddress} multiline />
-    <AppTextInput label="City" value={city} onChangeText={setCity} />
-    {!edit ? <AppTextInput label="Currency code" value={currencyCode} onChangeText={(value) => setCurrencyCode(value.toUpperCase())} maxLength={3} autoCapitalize="characters" /> : null}
-    <AppTextInput label="Invoice prefix" value={invoicePrefix} onChangeText={(value) => setInvoicePrefix(value.toUpperCase())} autoCapitalize="characters" />
-    <AppTextInput label="Default tax (%)" value={tax} onChangeText={setTax} keyboardType="decimal-pad" />
-    <AppTextInput label="Financial year start (MM-DD)" value={fiscalYearStart} onChangeText={setFiscalYearStart} />
-    {error ? <AppText color="danger">{error}</AppText> : null}
-    <AppButton label={edit ? 'Save business profile' : addAnother ? 'Create business' : 'Create local workspace'} loading={saving} onPress={save} />
+  const editable = !saving && !committed;
+  return <ScreenContainer hideBanner header={<AppHeader title={t(edit ? 'profile' : addAnother ? 'addBusiness' : 'setup')} />}
+    footer={<StickyFooter><AppButton block style={{ flex: 1 }} label={t(committed ? 'retry' : edit ? 'save' : 'create')} loading={saving} onPress={save} /></StickyFooter>}>
+    <Card tone="mint"><AppText>{t('local')}</AppText></Card>
+    {!edit && <AppText color="textSecondary">{t('setupDetail')}</AppText>}
+    {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label={t('attachments')} variant="secondary" onPress={() => router.push('/settings/attachments' as Href)}/></>}
+    <AppTextInput label={t('name')} placeholder={t('namePlaceholder')} required value={name} editable={editable} onChangeText={setName} autoCapitalize="words" />
+    {!edit && <SelectField label={t('currency')} required value={currencyCode} options={['PKR', 'USD', 'AED', 'SAR', 'GBP'].map(value => ({ value, label: value }))} onChange={setCurrencyCode} disabled={!editable} helper={t('currencyHelp')} />}
+    <AppButton label={t('contact')} variant="secondary" accessibilityState={{ expanded: contactOpen }} disabled={!editable} onPress={() => setContactOpen(!contactOpen)} />
+    {contactOpen && <>
+      <AppTextInput label={t('owner')} value={ownerName} editable={editable} onChangeText={setOwnerName} autoCapitalize="words" />
+      <AppTextInput label={t('phone')} value={phone} editable={editable} onChangeText={setPhone} keyboardType="phone-pad" />
+      <AppTextInput label={t('email')} value={email} editable={editable} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+      <AppTextInput label={t('address')} value={address} editable={editable} onChangeText={setAddress} multiline />
+      <AppTextInput label={t('city')} value={city} editable={editable} onChangeText={setCity} />
+    </>}
+    <AppButton label={t('defaults')} variant="secondary" accessibilityState={{ expanded: defaultsOpen }} disabled={!editable} onPress={() => setDefaultsOpen(!defaultsOpen)} />
+    {defaultsOpen && <>
+      <AppText color="textSecondary">{t('defaultsHelp')}</AppText>
+      <AppTextInput label={t('prefix')} value={invoicePrefix} editable={editable} onChangeText={(value) => setInvoicePrefix(value.toUpperCase())} autoCapitalize="characters" />
+      <AppTextInput label={t('tax')} value={tax} editable={editable} onChangeText={setTax} keyboardType="decimal-pad" />
+      <AppTextInput label={t('fiscal')} value={fiscalYearStart} editable={editable} onChangeText={setFiscalYearStart} />
+    </>}
+    <AppText variant="caption" color="textSecondary">{t('later')}</AppText>
+    {error ? <AppText color="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</AppText> : null}
   </ScreenContainer>;
 }

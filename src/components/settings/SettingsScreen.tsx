@@ -19,6 +19,9 @@ import { SecurityPanel } from './SecurityPanel';
 import { BusinessSetupScreen } from './BusinessSetupScreen';
 import { PartyManagementPanel } from './PartyManagementPanel';
 import { DocumentPreferencesPanel } from './DocumentPreferencesPanel';
+import { useTranslation } from 'react-i18next';
+import { SettingsMenu } from './SettingsMenu';
+import { AppExperiencePanel } from './AppExperiencePanel';
 
 const pageAliases: Record<string, string> = {
   invoice: 'invoices', 'invoice-config': 'invoices', 'date-format': 'currency',
@@ -26,7 +29,6 @@ const pageAliases: Record<string, string> = {
   manual: 'backup', recovery: 'restore', checklist: 'complete',
 };
 const deferred: Record<string, { title: string; message: string }> = {
-  appearance: { title: 'Appearance', message: 'The app currently uses its built-in theme. Theme selection is not available.' },
   inventory: { title: 'Inventory preferences', message: 'Negative stock is blocked. Inventory settings are not editable here. Manage units and categories from Products.' },
   queue: { title: 'Cloud upload queue', message: 'Cloud synchronization is not configured. There are no queued uploads. Use local backup export to keep a copy.' },
   settings: { title: 'Backup settings', message: 'Backups are manual exports of the whole workspace. Automatic backups are not configured.' },
@@ -40,6 +42,7 @@ const deferred: Record<string, { title: string; message: string }> = {
 
 const titles: Record<string, string> = {
   index: "Settings",
+  appearance: 'App experience',
   business: "Business profile",
   businesses: "Your businesses",
   invoices: "Invoice preferences",
@@ -71,6 +74,7 @@ export function SettingsScreen({ page }: { page: string }) {
 }
 
 function SettingsContent({ page }: { page: string }) {
+  const { t } = useTranslation('financeV2');
   const app = useAppStore();
   const business = useBusiness();
   const businesses = useBusinesses();
@@ -127,31 +131,14 @@ function SettingsContent({ page }: { page: string }) {
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save business profile"); }
   };
   return (
-    <ScreenContainer header={<AppHeader title={titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
+    <ScreenContainer header={<AppHeader title={page === 'index' ? t('settings.title') : page === 'appearance' ? t('settings.experience') : titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
       <Card tone="mint">
         <AppText variant="caption">
-          Local workspace · Business records are saved on this device.
+          {t('settings.storage')}
         </AppText>
       </Card>
-      {page === "index" && (
-        <>
-          {[
-            ['Business profile', '/settings/business'], ['Your businesses', '/settings/businesses'],
-            ['Invoice preferences', '/settings/invoice'], ['Language & region', '/settings/language'],
-            ['Currency & formatting', '/settings/currency'], ['Notifications', '/notifications/preferences'],
-            ['Privacy & data', '/settings/privacy'], ['Manage contacts', '/settings/master-records'],
-            ['Opening balances', '/settings/opening-balances'], ['Settle opening debt', '/settings/opening-settlements'], ['Database health', '/settings/database-health'],
-            ['Manage warehouses', '/settings/warehouses'],
-            ['Products, services, categories & units', '/settings/catalog'],
-            ['Payment, tax & numbering', '/settings/document-preferences'],
-            ['Accounting periods', '/accounting-periods'],
-            ['Help & support', '/settings/help'], ['About', '/settings/about'],
-          ].map(([title, path]) => link(title, path))}
-          {link("Security", "/security")}
-          {link("Backup & sync", "/backup")}
-          {link("Cloud account (optional)", "/cloud/account")}
-        </>
-      )}
+      {page === "index" && <SettingsMenu />}
+      {page === 'appearance' && <AppExperiencePanel />}
       {["business", "setup-business"].includes(page) && (
         <>
           <AppTextInput
@@ -264,19 +251,11 @@ function SettingsContent({ page }: { page: string }) {
       )}
       {page === "help" && (
         <>
-          <AppText variant="h2">How can we help?</AppText>
-          <Card>
-            <AppText variant="label">Where is my data saved?</AppText>
-            <AppText>
-              Business profiles, catalog records and posted transactions are stored in SQLite on this device. Use Backup to export a copy of the whole workspace; keep exported files somewhere safe.
-            </AppText>
-          </Card>
-          <Card>
-            <AppText variant="label">How do I change businesses?</AppText>
-            <AppText>
-              Use the business switcher on Home or More. Each local business has separate profile and master records.
-            </AppText>
-          </Card>
+          <AppText variant="h2">{t('settings.helpTitle')}</AppText>
+          {['data', 'business', 'payment', 'mode'].map(topic => <Card key={topic}>
+            <AppText variant="label">{t(`settings.${topic}Question`)}</AppText>
+            <AppText>{t(`settings.${topic}Answer`)}</AppText>
+          </Card>)}
           <AppText>Support placeholder: {brand.supportEmail}</AppText>
         </>
       )}

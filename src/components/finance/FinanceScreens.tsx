@@ -19,6 +19,9 @@ import { ExportDocumentButton } from '@/components/documents/ExportDocumentButto
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } from '@/services/accountService';
 import { getFinancialReport } from '@/services/reportService';
+import { useTranslation } from 'react-i18next';
+import { OptionalFinanceDetails, ReportMenu } from './FinanceExperience';
+import { parseReportPeriod, trialBalanceRows } from './reportPresentation';
 import type { PeriodKey } from '@/types';
 type Area = 'payments' | 'expenses' | 'accounts' | 'returns' | 'reports';
 const title = (s: string) => s.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -37,7 +40,8 @@ function Shell({ heading, children }: {
     heading: string;
     children: React.ReactNode;
 }) {
-    return <ScreenContainer><View style={{ gap: 16, paddingBottom: 24 }}><AppText variant="h2">{heading}</AppText><AppText color="textSecondary">Local business workspace</AppText>{children}</View></ScreenContainer>;
+    const { t } = useTranslation('financeV2');
+    return <ScreenContainer><View style={{ gap: 16, paddingBottom: 24 }}><AppText variant="h2">{heading}</AppText><AppText color="textSecondary">{t('workspace')}</AppText>{children}</View></ScreenContainer>;
 }
 function Line({ name, detail, amount, onPress }: {
     name: string;
@@ -45,12 +49,13 @@ function Line({ name, detail, amount, onPress }: {
     amount?: string;
     onPress?: () => void;
 }) {
-    return <Card onPress={onPress}><View style={{ gap: 6 }}><AppText variant="title">{name}</AppText>{detail && <AppText color="textSecondary">{detail}</AppText>}{amount && <AppText variant="amountMd">{amount}</AppText>}</View></Card>;
+    return <Card onPress={onPress}><View style={{ gap: 6 }}><AppText variant="title">{name}</AppText>{detail ? <AppText color="textSecondary">{detail}</AppText> : null}{amount ? <AppText variant="amountMd">{amount}</AppText> : null}</View></Card>;
 }
 export function FinanceScreen({ area, mode = 'index' }: {
     area: Area;
     mode?: string;
 }) {
+    const { t } = useTranslation('financeV2');
     const db = useData();
     const f = useFormatters();
     const { id } = useLocalSearchParams<{
@@ -75,9 +80,9 @@ export function FinanceScreen({ area, mode = 'index' }: {
             {area === 'expenses' && <CorrectionPanel key={`${db.business.id}:${id}`} originalType="expense" originalId={id}/>}
             {area === 'accounts' && <AccountCorrections key={`${db.business.id}:${id}`} accountId={id}/>}
             {area === 'payments' && <>
-                <AppText>{payment?.note || 'No additional notes'}</AppText>
-                {payment?.kind === 'opening_settlement' ? <AppText>Settles historical opening debt. This payment has no reusable advance to allocate.</AppText> : payment?.kind === 'refund' ? <AppText>Refund settled against {payment.partyType} credit.</AppText> : <><AppText>Allocated: {f.money(payment?.allocations.reduce((s, a) => s + a.amount, 0) ?? 0)}</AppText><Button label="Allocate payment" onPress={() => go(`/payments/allocate?id=${id}`)}/></>}
-                <Button label="View receipt" variant="secondary" onPress={() => go(`/payments/${id}/receipt`)}/>
+                <AppText>{payment?.note || t('noNotes')}</AppText>
+                {payment?.kind === 'opening_settlement' ? <AppText>Settles historical opening debt. This payment has no reusable advance to allocate.</AppText> : payment?.kind === 'refund' ? <AppText>Refund settled against {payment.partyType} credit.</AppText> : <><AppText>{t('allocated', { amount: f.money(payment?.allocations.reduce((s, a) => s + a.amount, 0) ?? 0) })}</AppText><AppText color="textSecondary">{t('allocationHelp')}</AppText><Button label={t('allocate')} onPress={() => go(`/payments/allocate?id=${id}`)}/></>}
+                <Button label={t('receipt')} variant="secondary" onPress={() => go(`/payments/${id}/receipt`)}/>
             </>}
             {area === 'returns' && mode !== 'credit-note' && <Button label="View credit note" onPress={() => go(`/returns/${id}/credit-note`)}/>}
             {(area === 'payments' || area === 'returns') && <ExportDocumentButton kind={area === 'payments' ? 'payment' : 'return'} id={id}/>}
@@ -93,14 +98,24 @@ export function FinanceScreen({ area, mode = 'index' }: {
     const visible = rows.filter(r => (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
     const reversedExpenseIds = new Set(db.expenses.filter(e => e.state === 'reversed').map(e => e.id));
     const activeTotal = visible.reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
+    const actionLabel = (action: string) => t(action === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : action, { defaultValue: title(action) });
     const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding', 'refund'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
-    return <Shell heading={mode === 'index' ? title(area) : title(mode)}><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={title(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View><AppTextInput label="Search records" value={search} onChangeText={setSearch}/><Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: 'All' }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/><AppText>{visible.length} records · {f.money(activeTotal)}{area === 'expenses' ? ' active' : ''}</AppText>{visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title="No matching records" message="Try another filter or create a record."/>}</Shell>;
+    const emptyKey = area === 'payments' ? 'emptyPayments' : area === 'expenses' ? 'emptyExpenses' : area === 'accounts' ? 'emptyAccounts' : 'emptyReturns';
+    return <Shell heading={mode === 'index' ? t(`areas.${area}`) : actionLabel(mode)}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={actionLabel(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View>
+        <AppTextInput label={t('search')} value={search} onChangeText={setSearch}/>
+        <Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: t('all') }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/>
+        <AppText>{t('recordCount', { count: visible.length, amount: f.money(activeTotal) })}</AppText>
+        {area === 'expenses' && <AppText color="textSecondary">{t('activeExpenses')}</AppText>}
+        {visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title={t(rows.length ? 'noMatches' : 'noRecords')} message={t(rows.length ? 'searchHelp' : emptyKey)}/>}
+    </Shell>;
 }
 function FinanceForm({ area, mode, id }: {
     area: Area;
     mode: string;
     id?: string;
 }) {
+    const { t } = useTranslation('financeV2');
     const db = useData();
     const { refresh } = useDataActions();
     const f = useFormatters();
@@ -109,7 +124,7 @@ function FinanceForm({ area, mode, id }: {
     const [amount, setAmount] = useState(existing ? String(existing.amount) : '');
     const [account, setAccount] = useState(existing?.accountId ?? db.accounts[0]?.id ?? '');
     const [target, setTarget] = useState(db.accounts[1]?.id ?? '');
-    const [category, setCategory] = useState(existing?.categoryId ?? db.expenseCategories[0]?.id ?? '');
+    const [category, setCategory] = useState(existing?.categoryId ?? '');
     const outgoing = mode === 'pay-supplier';
     const [refundPartyType, setRefundPartyType] = useState<'customer' | 'supplier'>('customer');
     const parties = outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? db.suppliers : db.customers;
@@ -128,7 +143,9 @@ function FinanceForm({ area, mode, id }: {
     const [returnQuantities, setReturnQuantities] = useState<Record<string, string>>({});
     const [restock, setRestock] = useState<Record<string, boolean>>({});
     const payment = db.payments.find(p => p.id === id);
-    const allocateDocs = payment?.direction === 'out' ? db.purchases.filter(p => p.supplierId === payment.partyId && p.state === 'final') : invoices.filter(i => i.customerId === payment?.partyId);
+    const allocateDocs = payment?.direction === 'out'
+        ? db.purchases.filter(p => p.supplierId === payment.partyId && p.state === 'final' && select.purchaseBalance(db, p) > 0).map(p => ({ id: p.id, number: p.number, balance: select.purchaseBalance(db, p) }))
+        : invoices.filter(i => i.customerId === payment?.partyId && select.invoiceBalance(db, i) > 0).map(i => ({ id: i.id, number: i.number, balance: select.invoiceBalance(db, i) }));
     const [docId, setDocId] = useState(allocateDocs[0]?.id ?? '');
     const returnable = (originalDocs.find(i => i.id === original)?.items ?? []).map(item => ({ ...item, remainingMilli: parseMinorUnits(String(item.qty), 3) - db.returns.filter(r => r.originalId === original).flatMap(r => r.items).filter(r => r.lineId === item.id).reduce((sum, row) => sum + parseMinorUnits(String(row.qty), 3), 0) })).filter(item => item.remainingMilli > 0);
     async function save() {
@@ -164,11 +181,11 @@ function FinanceForm({ area, mode, id }: {
         finally { busy.current = false; setSaving(false); }
     }
     if (saved)
-        return <Shell heading="Saved on this device"><AppText>The record and its related postings have been saved to the local database.</AppText><Button label="View records" onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
+        return <Shell heading={t('saved')}><AppText>{t('savedHelp')}</AppText>{area === 'payments' && !['allocate', 'refund'].includes(mode) && <AppText>{t('paymentHelp')}</AppText>}<Button label={t('viewRecords')} onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
     if (mode === 'edit') return <Shell heading="Correct posted expense">{existing ? <CorrectionPanel key={`${db.business.id}:${existing.id}`} originalType="expense" originalId={existing.id}/> : <AppText>Expense unavailable.</AppText>}<Button label="View expenses" onPress={() => router.replace('/expenses')}/></Shell>;
-    return <Shell heading={title(mode === 'new' ? `New ${area.slice(0, -1)}` : mode)}>
-        <AppTextInput label="Date (YYYY-MM-DD)" value={transactionDate} onChangeText={setTransactionDate}/>
-        {area !== 'returns' && <AppTextInput label={area === 'expenses' || (area === 'accounts' && mode === 'new') ? 'Name' : 'Note'} value={name} onChangeText={setName}/>}
+    return <Shell heading={t(mode === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : mode, { defaultValue: title(mode) })}>
+        {(area === 'expenses' || (area === 'accounts' && mode === 'new')) && <AppTextInput label={t(area === 'expenses' ? 'expenseName' : 'name')} value={name} onChangeText={setName} editable={!saving}/>}
+        <AppText color="textSecondary">{t('recordDate', { date: transactionDate })}</AppText>
         <View pointerEvents={saving ? 'none' : 'auto'}>
             {area === 'returns' ? <>
                 <Choices value={returnType} onChange={value => {
@@ -185,26 +202,31 @@ function FinanceForm({ area, mode, id }: {
                     {returnType === 'sale' && item.kind === 'product' && <Button label={(restock[item.id] ?? true) ? 'Restock: yes' : 'Restock: no'} variant="secondary" onPress={() => setRestock(old => ({ ...old, [item.id]: !(old[item.id] ?? true) }))}/>}
                 </Card>)}
             </> : <>
-                {!(area === 'accounts' && mode === 'new') && <><AppTextInput label="Amount" keyboardType="decimal-pad" value={amount} onChangeText={setAmount}/>{mode !== 'allocate' && <><AppText>Account</AppText><Choices value={account} onChange={setAccount} values={db.accounts}/></>}</>}
-                {area === 'expenses' && <Choices value={category} onChange={setCategory} values={db.expenseCategories}/>}
+                {!(area === 'accounts' && mode === 'new') && <><AppTextInput label={t('amount')} keyboardType="decimal-pad" value={amount} onChangeText={setAmount}/>{mode !== 'allocate' && <><AppText>{t('account')}</AppText><AppText color="textSecondary">{t('accountHelp')}</AppText><Choices value={account} onChange={setAccount} values={db.accounts}/>{!db.accounts.length && <EmptyState title={t('noAccounts')} message={t('noAccountsHelp')} actionLabel={t('newAccount')} onAction={() => go('/accounts/new')}/>}</>}</>}
                 {area === 'payments' && mode !== 'allocate' && <>
                     {mode === 'refund' && <>
                         <Choices value={refundPartyType} onChange={value => { const type = value as 'customer' | 'supplier'; setRefundPartyType(type); setParty((type === 'customer' ? db.customers : db.suppliers)[0]?.id ?? ''); }} values={[{ id: 'customer', name: 'Refund customer' }, { id: 'supplier', name: 'Receive supplier refund' }]}/>
                         <AppText>Settles existing party credit. Available credit now: {f.money((db.persistedPartyBalances ?? []).filter(row => row.partyType === refundPartyType && row.partyId === party && row.accountKey === (refundPartyType === 'customer' ? 'customer_advances' : 'supplier_advances')).reduce((sum, row) => sum + row.balanceMinor * (refundPartyType === 'customer' ? -1 : 1), 0) / 100)}. Dated credit and funds are checked when saving.</AppText>
                     </>}
-                    <AppText>{outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? 'Supplier' : 'Customer'}{mode !== 'refund' ? ' · saved as unallocated credit' : ''}</AppText>
+                    <AppText>{t(outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? 'supplier' : 'customer')}</AppText>
+                    {mode !== 'refund' && <Card tone="info"><AppText>{t('paymentHelp')}</AppText></Card>}
                     <Choices value={party} onChange={setParty} values={parties}/>
+                    {!parties.length && <EmptyState title={t('noParties')} message={t('noPartiesHelp')} actionLabel={t(outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? 'addSupplier' : 'addCustomer')} onAction={() => go(outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? '/suppliers/new' : '/customers/new')}/>}
                 </>}
-                {mode === 'allocate' && <><AppText>Unallocated on receipt: {f.money(payment && payment.kind !== 'refund' ? payment.amount - payment.allocations.reduce((s, a) => s + a.amount, 0) : 0)}. Available party credit is checked on save.</AppText><Choices value={docId} onChange={setDocId} values={allocateDocs.map(d => ({ id: d.id, name: d.number }))}/></>}
-                {mode === 'transfer' && <><AppText>Destination account</AppText><Choices value={target} onChange={setTarget} values={db.accounts}/></>}
+                {mode === 'allocate' && <><Card tone="info"><AppText>{t('allocationHelp')}</AppText></Card><AppText>{t('available', { amount: f.money(payment && payment.kind !== 'refund' ? payment.amount - payment.allocations.reduce((s, a) => s + a.amount, 0) : 0) })}</AppText><AppText>{t('chooseBill')}</AppText><Choices value={docId} onChange={setDocId} values={allocateDocs.map(d => ({ id: d.id, name: t('billOption', { number: d.number, amount: f.money(d.balance) }) }))}/>{!allocateDocs.length && <EmptyState title={t('noBills')} message={t('noBillsHelp')}/>}</>}
+                {mode === 'transfer' && <><AppText>{t('destination')}</AppText><Choices value={target} onChange={setTarget} values={db.accounts}/></>}
                 {area === 'accounts' && mode !== 'transfer' && <Choices value={kind} onChange={setKind} values={(mode === 'new' ? ['cash', 'bank', 'wallet'] : ['deposit', 'withdrawal']).map(k => ({ id: k, name: title(k) }))}/>}
             </>}
         </View>
-        {error && <AppText color="danger">{error}</AppText>}
-        <Button label="Save locally" loading={saving} onPress={save}/>
+        {error ? <AppText color="danger">{error}</AppText> : null}
+        <OptionalFinanceDetails>
+            <AppTextInput label={t('date')} value={transactionDate} onChangeText={setTransactionDate} editable={!saving}/>
+            {area !== 'returns' && area !== 'expenses' && !(area === 'accounts' && mode === 'new') && mode !== 'allocate' && <AppTextInput label={t('note')} value={name} onChangeText={setName} editable={!saving}/>}
+            {area === 'expenses' && <View pointerEvents={saving ? 'none' : 'auto'}><AppText>{t('category')}</AppText><Choices value={category} onChange={setCategory} values={[{ id: '', name: t('uncategorized') }, ...db.expenseCategories]}/></View>}
+        </OptionalFinanceDetails>
+        <Button label={t(mode === 'allocate' ? 'allocate' : 'save')} loading={saving} disabled={(mode === 'allocate' && !docId) || (mode !== 'allocate' && area !== 'returns' && !(area === 'accounts' && mode === 'new') && !account) || (area === 'payments' && mode !== 'allocate' && !party)} onPress={save}/>
     </Shell>;
 }
-const reportNames = ['profit-loss', 'sales', 'sales-breakdown', 'expenses', 'cash-flow', 'balance-sheet', 'general-ledger', 'inventory', 'receivables', 'payables', 'margins', 'performance', 'targets', 'statements'];
 function Reports({ mode }: {
     mode: string;
 }) {
@@ -213,8 +235,17 @@ function Reports({ mode }: {
 }
 
 function LocalReports({ mode }: { mode: string }) {
+    const { t } = useTranslation('financeV2');
     const db = useData(); const f = useFormatters();
-    const [period, setPeriod] = useState<PeriodKey>('month');
+    const { period: periodParam } = useLocalSearchParams<{ period?: string | string[] }>();
+    const requestedPeriod = parseReportPeriod(periodParam);
+    const [selection, setSelection] = useState({ requestedPeriod, period: requestedPeriod });
+    // Reset only for a changed link, before rendering or fetching its report.
+    if (selection.requestedPeriod !== requestedPeriod) {
+        setSelection({ requestedPeriod, period: requestedPeriod });
+    }
+    const period = selection.requestedPeriod === requestedPeriod ? selection.period : requestedPeriod;
+    const setPeriod = (value: PeriodKey) => setSelection({ requestedPeriod, period: value });
     const range = select.periodRange(period, todayLocal());
     type Report = Awaited<ReturnType<typeof getFinancialReport>>;
     const [loaded, setLoaded] = useState<{ dataset: typeof db; from: string; to: string; report?: Report; error?: string } | null>(null);
@@ -229,7 +260,7 @@ function LocalReports({ mode }: { mode: string }) {
         });
         return () => { cancelled = true; };
     }, [db, range.from, range.to, mode, attempt]);
-    if (mode === 'index') return <Shell heading="Reports"><AppText>Reports use posted local journal entries and inventory movements.</AppText>{reportNames.map(name => <Line key={name} name={title(name)} detail="View report →" onPress={() => go(`/reports/${name}`)}/>)}</Shell>;
+    if (mode === 'index') return <Shell heading={t('reports')}><ReportMenu /></Shell>;
     if (mode === 'statements') return <Shell heading="Account statements">{db.accounts.map(account => <Line key={account.id} name={account.name} amount={f.money(select.accountBalance(db, account.id))} onPress={() => go(`/accounts/${account.id}/statement`)}/>)}</Shell>;
     if (mode === 'targets') return <Shell heading="Sales targets"><AppText>Persistent sales targets are not yet available.</AppText></Shell>;
     const current = loaded?.dataset === db && loaded.from === range.from && loaded.to === range.to ? loaded : null;
@@ -253,15 +284,41 @@ function LocalReports({ mode }: { mode: string }) {
             lines.push(...report.partyBalances.filter(row => row.partyType === (incoming ? 'customer' : 'supplier') && row.balanceMinor !== 0).map(row => ({ name: (incoming ? db.customers : db.suppliers).find(party => party.id === row.partyId)?.name ?? row.partyId, detail: title(row.accountKey.replace(/_/g, ' ')), amount: (incoming ? row.balanceMinor : -row.balanceMinor) / 100 })));
         }
     }
-    return <Shell heading={title(mode)}><Choices value={period} onChange={value => setPeriod(value as PeriodKey)} values={['today', 'week', 'month', 'year'].map(value => ({ id: value, name: title(value) }))}/><AppText>{f.date(range.from)} – {f.date(range.to)}{['balance-sheet', 'inventory', 'receivables', 'payables'].includes(mode) ? ' · closing balances as of end date' : ''}</AppText>{!current ? <AppText>Loading local postings…</AppText> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label="Retry" onPress={() => setAttempt(value => value + 1)}/></> : mode === 'general-ledger' && report ? <><AppText>Debits {f.money(report.debitMinor / 100)} · credits {f.money(report.creditMinor / 100)} · cumulative through end date</AppText>{report.ledger.map(row => <Line key={row.id} name={`${row.number} · ${row.accountName}`} detail={`${row.date} · ${row.description} · debit ${f.money(row.debitMinor / 100)} · credit ${f.money(row.creditMinor / 100)}`}/>)}</> : lines.map((line, index) => <Line key={`${line.name}-${index}`} {...line} amount={f.money(line.amount)}/>)}
-        {report && <ExportTableButtons title={`${title(mode)} ${range.from} to ${range.to}`} notes={`Currency: ${db.business.currency}. Balance sheet, inventory, party balances and general ledger are cumulative through ${range.to}. Other reports cover the selected period.`} columns={mode === 'general-ledger' ? ['Date', 'Entry', 'Account', 'Description', 'Debit', 'Credit'] : ['Description', 'Detail', `Amount (${db.business.currency})`]} rows={mode === 'general-ledger' ? report.ledger.map(row => [row.date, row.number, row.accountName, row.description, (row.debitMinor / 100).toFixed(2), (row.creditMinor / 100).toFixed(2)]) : lines.map(line => [line.name, line.detail ?? '', line.amount.toFixed(2)])}/>}
-        <AppText color="textSecondary">Local posted records</AppText>
+    const closing = ['balance-sheet', 'trial-balance', 'inventory', 'receivables', 'payables'].includes(mode);
+    const trial = trialBalanceRows(report?.trialBalance ?? []);
+    const trialDebit = trial.reduce((sum, row) => sum + row.debitMinor, 0);
+    const trialCredit = trial.reduce((sum, row) => sum + row.creditMinor, 0);
+    const metricName = (name: string) => t(`metrics.${name}`, { defaultValue: name });
+    const heading = t(`questions.${mode}`, { defaultValue: title(mode) });
+    const periodText = closing ? t('closingHelp', { date: f.date(range.to) }) : t('periodHelp', { from: f.date(range.from), to: f.date(range.to) });
+    const empty = <EmptyState title={t('emptyReport')} message={t('emptyReportHelp')}/>;
+    return <Shell heading={heading}>
+        <Choices value={period} onChange={value => setPeriod(value as PeriodKey)} values={['today', 'week', 'month', 'year'].map(value => ({ id: value, name: t(value) }))}/>
+        <AppText>{periodText}</AppText>
+        {['profit-loss', 'margins', 'performance'].includes(mode) && <Card tone="warning"><AppText>{t('profitWarning')}</AppText></Card>}
+        {mode === 'cash-flow' && <Card tone="info"><AppText>{t('cashHelp')}</AppText></Card>}
+        {report && !closing && report.ledger.length === 0 && lines.length > 0 && empty}
+        {!current ? <AppText>{t('loading')}</AppText> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label={t('retry')} onPress={() => setAttempt(value => value + 1)}/></> : mode === 'trial-balance' ? <>
+            <AppText>{t('trialHelp', { date: f.date(range.to) })}</AppText>
+            {trial.length ? trial.map(row => <Line key={row.id} name={row.name} detail={`${t('debit')}: ${f.money(row.debitMinor / 100)} · ${t('credit')}: ${f.money(row.creditMinor / 100)}`}/>) : empty}
+            <Line name={t('total')} detail={`${t('debit')}: ${f.money(trialDebit / 100)} · ${t('credit')}: ${f.money(trialCredit / 100)}`}/>
+            <Line name={t('difference')} amount={f.money((trialDebit - trialCredit) / 100)}/>
+        </> : mode === 'general-ledger' && report ? <>
+            <AppText>{t('debit')} {f.money(report.ledger.reduce((sum, row) => sum + row.debitMinor, 0) / 100)} · {t('credit')} {f.money(report.ledger.reduce((sum, row) => sum + row.creditMinor, 0) / 100)}</AppText>
+            {report.ledger.length ? report.ledger.map(row => <Line key={row.id} name={`${row.number} · ${row.accountName}`} detail={`${f.date(row.date)} · ${row.description} · ${t('debit')} ${f.money(row.debitMinor / 100)} · ${t('credit')} ${f.money(row.creditMinor / 100)}`}/>) : empty}
+        </> : lines.length ? lines.map((line, index) => <Line key={`${line.name}-${index}`} {...line} name={metricName(line.name)} amount={f.money(line.amount)}/>) : empty}
+        {report && <ExportTableButtons title={`${heading} ${range.from} to ${range.to}`} notes={`${db.business.currency} · ${periodText}`}
+            columns={mode === 'trial-balance' ? ['Account', `${t('debit')} (${db.business.currency})`, `${t('credit')} (${db.business.currency})`] : mode === 'general-ledger' ? ['Date', 'Entry', 'Account', 'Description', t('debit'), t('credit')] : ['Description', 'Detail', `Amount (${db.business.currency})`]}
+            rows={mode === 'trial-balance' ? [...trial.map(row => [row.name, (row.debitMinor / 100).toFixed(2), (row.creditMinor / 100).toFixed(2)]), [t('total'), (trialDebit / 100).toFixed(2), (trialCredit / 100).toFixed(2)]] : mode === 'general-ledger' ? report.ledger.map(row => [row.date, row.number, row.accountName, row.description, (row.debitMinor / 100).toFixed(2), (row.creditMinor / 100).toFixed(2)]) : lines.map(line => [metricName(line.name), line.detail ?? '', line.amount.toFixed(2)])}/>
+        }
+        <AppText color="textSecondary">{t('localRecords')}</AppText>
     </Shell>;
 }
 
 function SampleReports({ mode }: {
     mode: string;
 }) {
+    const { t } = useTranslation('financeV2');
     const db = useData();
     const f = useFormatters();
     const [period, setPeriod] = useState<PeriodKey>('month');
@@ -274,7 +331,8 @@ function SampleReports({ mode }: {
         detail?: string;
     }[] = [];
     if (mode === 'index')
-        return <Shell heading="Reports"><AppText>Explore your sample business. All reports use the same session records as your lists.</AppText>{reportNames.map(r => <Line key={r} name={title(r)} detail="View report →" onPress={() => go(`/reports/${r}`)}/>)}</Shell>;
+        return <Shell heading={t('reports')}><ReportMenu sample /></Shell>;
+    if (mode === 'trial-balance') return <Shell heading={t('questions.trial-balance')}><AppText>{t('sampleTrial')}</AppText></Shell>;
     if (['profit-loss', 'margins', 'sales', 'sales-breakdown'].includes(mode))
         lines.push(...pl.sections.find(s => s.id === 'revenue')!.rows.map(r => ({ name: r.label, amount: r.amount })), { name: 'Net revenue', amount: pl.totals.revenue }, { name: 'Cost of goods sold', amount: pl.totals.cogs }, { name: 'Gross profit', amount: pl.totals.grossProfit }, { name: 'Net profit', amount: pl.totals.netProfit });
     else if (mode === 'expenses')
@@ -292,7 +350,14 @@ function SampleReports({ mode }: {
         const result = mode === 'balance-sheet' ? select.balanceSheet(db, range.to) : mode === 'general-ledger' ? select.generalLedger(db, range) : mode === 'inventory' ? select.stockValuation(db) : mode === 'targets' ? select.salesTargets(db) : select.businessPerformance(db);
         return <Shell heading={title(mode)}>{['balance-sheet', 'general-ledger'].includes(mode) && <Choices value={period} onChange={v => setPeriod(v as PeriodKey)} values={['today', 'week', 'month', 'year'].map(p => ({ id: p, name: title(p) }))}/>}<AppText>{mode === 'inventory' || mode === 'performance' || mode === 'targets' ? 'Current sample snapshot' : `${f.date(range.from)} – ${f.date(range.to)}`}</AppText><ReportValues value={result}/></Shell>;
     }
-    return <Shell heading={title(mode)}><Choices value={period} onChange={v => setPeriod(v as PeriodKey)} values={['today', 'week', 'month', 'year'].map(p => ({ id: p, name: title(p) }))}/><AppText>{mode === 'receivables' || mode === 'payables' ? 'All outstanding documents · current balances' : `${f.date(range.from)} – ${f.date(range.to)}`}</AppText>{lines.length ? <><Card><BarChart labels={lines.map(l => l.name)} series={[{ key: 'amount', label: 'Amount', values: lines.map(l => l.amount) }]} formatValue={f.money}/></Card>{lines.map((l, i) => <Line key={`${l.name}-${i}`} {...l} amount={f.money(l.amount)}/>)}</> : <EmptyState title="No activity" message="No records match this reporting period."/>}<AppText color="textSecondary">Live sample report · no export or external delivery</AppText></Shell>;
+    return <Shell heading={t(`questions.${mode}`, { defaultValue: title(mode) })}>
+        <Choices value={period} onChange={v => setPeriod(v as PeriodKey)} values={['today', 'week', 'month', 'year'].map(p => ({ id: p, name: t(p) }))}/>
+        <AppText>{mode === 'receivables' || mode === 'payables' ? 'All outstanding documents · current balances' : `${f.date(range.from)} – ${f.date(range.to)}`}</AppText>
+        {['profit-loss', 'margins', 'sales', 'sales-breakdown'].includes(mode) && <Card tone="warning"><AppText>{t('profitWarning')}</AppText></Card>}
+        {mode === 'cash-flow' && <Card tone="info"><AppText>{t('cashHelp')}</AppText></Card>}
+        {lines.length ? <><Card><BarChart labels={lines.map(l => t(`metrics.${l.name}`, { defaultValue: l.name }))} series={[{ key: 'amount', label: t('amount'), values: lines.map(l => l.amount) }]} formatValue={f.money}/></Card>{lines.map((l, i) => <Line key={`${l.name}-${i}`} {...l} name={t(`metrics.${l.name}`, { defaultValue: l.name })} amount={f.money(l.amount)}/>)}</> : <EmptyState title={t('emptyReport')} message={t('emptyReportHelp')}/>}
+        <AppText color="textSecondary">{t('sampleHelp')}</AppText>
+    </Shell>;
 }
 function ReportValues({ value, label }: {
     value: unknown;

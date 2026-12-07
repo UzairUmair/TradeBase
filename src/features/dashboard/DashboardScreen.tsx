@@ -49,6 +49,8 @@ import { useData, useFormatters, useSimulatedLoad, useSimulatedRefresh } from '@
 import { useResponsive } from '@/hooks/useResponsive';
 import { autoBucket, dashboardSnapshot, lowStockProducts, outOfStockProducts, recentActivity, timeSeries } from '@/mock';
 import { useAppStore } from '@/stores/appStore';
+import { useExperienceStore } from '@/stores/experienceStore';
+import { SimpleDashboard } from './SimpleDashboard';
 import { colors, radius, spacing } from '@/theme';
 import { addDays, formatCompact, formatRelativeDay } from '@/utils/format';
 
@@ -65,6 +67,11 @@ const greetingKey = () => {
 };
 
 export function DashboardScreen() {
+  const experience = useExperienceStore(s => s.experience);
+  return experience === 'simple' ? <SimpleDashboard /> : <AdvancedDashboard />;
+}
+
+function AdvancedDashboard() {
   const { t } = useTranslation('dashboard');
   const db = useData();
   const { money } = useFormatters();

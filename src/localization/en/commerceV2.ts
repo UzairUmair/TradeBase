@@ -1,0 +1,18 @@
+export default {
+  newItem: 'New product or service', itemType: 'Item type', product: 'Product · track stock', service: 'Service · no stock',
+  name: 'Name', sellingPrice: 'Selling price', cost: 'Purchase cost per unit', opening: 'Opening quantity', warehouse: 'Warehouse',
+  catalogProduct: 'Product', catalogService: 'Service',
+  stockStatus: 'Stock status', stockAlerts: 'Low or out of stock', allProducts: 'All products', noStockAlerts: 'No low or out-of-stock products match your search.', noStockResults: 'No products match your search.',
+  hideDetails: 'Hide more details', moreDetails: 'More details', retrySetup: 'Retry saved item setup', saveItem: 'Save item on this device',
+  backToBill: 'Back to bill', total: 'Total', retrySave: 'Finish saved bill', saveBill: 'Save bill', customer: 'Customer', items: 'Items',
+  payment: 'Payment', paid: 'Paid in full · cash', partial: 'Part paid · cash', later: 'Pay later', received: 'Cash received',
+  namedBalance: 'Choose a customer to keep track of the unpaid balance.',
+  errors: { positiveTotal: 'Add items with a positive total.', namedCustomer: 'Choose a customer for an unpaid balance. Walk-in bills must be paid in full.', partialAmount: 'Part payment must be greater than zero and less than the bill total.', cashAccount: 'A cash account is required to record payment.' },
+  walkIn: 'Walk-in customer', selectCustomer: 'Select a customer', changeCustomer: 'Tap to select a customer',
+  findCustomer: 'Find customer', findItems: 'Find products or services', itemSearch: 'Name or SKU',
+  addItem: 'Add {{name}}', searchHelp: 'Search to find more products and services. Tap an item to add it.',
+  cart: 'Cart · {{count}} items', emptyCart: 'Your bill is empty', emptyCartHelp: 'Add an item above. If this is your first bill, create a product or service to get started.',
+  exactCash: 'Cash payment · exact amount received', paymentSummary: 'Cash received {{received}} · Remaining balance {{balance}}',
+  balanceLater: 'Full balance due later', noQuotationPayment: 'No payment recorded for quotations',
+  taxDiscount: 'Tax {{tax}}% · Discount {{discount}}%', dueDate: 'Due date (YYYY-MM-DD)', date: 'Date (YYYY-MM-DD)', discount: 'Discount (%)', tax: 'Tax (%)', notes: 'Notes',
+};

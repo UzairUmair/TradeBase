@@ -28,8 +28,16 @@ if (!i18n.isInitialized) {
     // Brand strings are injected, so copy never hardcodes the product name.
     interpolation: { escapeValue: false, defaultVariables: { appName: brand.name, tagline: brand.tagline, taglineUrdu: brand.taglineUrdu } },
     returnNull: false,
-    react: { useSuspense: false },
+    react: { useSuspense: false, bindI18nStore: 'added removed' },
   });
+} else {
+  // Fast Refresh retains the i18next singleton. Register changed/new namespaces too.
+  for (const [language, resources] of Object.entries({ en, ur })) {
+    for (const [namespace, translations] of Object.entries(resources)) {
+      i18n.addResourceBundle(language, namespace, translations, true, true);
+    }
+  }
+  i18n.emit('languageChanged', i18n.language);
 }
 
 export default i18n;

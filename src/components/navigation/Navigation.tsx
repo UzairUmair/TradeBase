@@ -14,11 +14,12 @@ import { BottomSheet } from '@/components/ui/Overlays';
 import { IconButton, PressableScale } from '@/components/ui/Pressables';
 import { IconTile } from '@/components/ui/Surfaces';
 import { useIsRTL } from '@/stores/appStore';
+import { useExperienceStore } from '@/stores/experienceStore';
 import { useUIStore } from '@/stores/uiStore';
 import { colors, motion, radius, shadows, sizes, spacing } from '@/theme';
 import { haptics } from '@/utils/haptics';
 
-import { CREATE_ACTIONS, DASHBOARD_ITEM, MENU_GROUPS, type MenuItem } from './menu';
+import { CREATE_ACTIONS, DASHBOARD_ITEM, menuGroupsFor, type MenuItem } from './menu';
 
 type TabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tabBar']>>[0];
 
@@ -80,11 +81,9 @@ export function BottomNavigation({ state, emitter, navigateToTab, rail }: TabBar
       <View style={[styles.create, shadows.sm]}>
         <Plus size={24} color={colors.onPrimary} strokeWidth={2.4} />
       </View>
-      {rail ? (
         <AppText variant="caption" weight="medium" color="textMuted" align="center">
           {t('tabs.create')}
         </AppText>
-      ) : null}
     </PressableScale>
   );
 
@@ -113,6 +112,7 @@ export function CreateSheet() {
   const { t } = useTranslation('nav');
   const open = useUIStore((s) => s.createSheetOpen);
   const close = useUIStore((s) => s.closeCreateSheet);
+  const experience = useExperienceStore(s => s.experience);
   const groups = ['sell', 'money', 'records'] as const;
   return (
     <BottomSheet visible={open} onClose={close} title={t('create.title')} subtitle={t('create.subtitle')}>
@@ -123,7 +123,7 @@ export function CreateSheet() {
               {t(`create.groups.${g}`)}
             </AppText>
             <View style={styles.actionGrid}>
-              {CREATE_ACTIONS.filter((a) => a.group === g).map((a) => (
+              {CREATE_ACTIONS.filter((a) => a.group === g && (experience === 'advanced' || !['newQuotation', 'paySupplier'].includes(a.key))).map((a) => (
                 <PressableScale
                   key={a.key}
                   haptic="select"
@@ -159,6 +159,7 @@ const isActive = (pathname: string, item: MenuItem): boolean => {
  */
 export function DrawerNavigation() {
   const { t } = useTranslation('nav');
+  const experience = useExperienceStore(s => s.experience);
   const open = useUIStore((s) => s.drawerOpen);
   const close = useUIStore((s) => s.closeDrawer);
   const pathname = usePathname();
@@ -238,7 +239,7 @@ export function DrawerNavigation() {
           </View>
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: spacing.md, paddingBottom: insets.bottom + spacing['2xl'] }}>
             {renderItem(DASHBOARD_ITEM)}
-            {MENU_GROUPS.map((group) => (
+            {menuGroupsFor(experience).map((group) => (
               <View key={group.key} accessibilityRole="menu" style={{ marginTop: spacing.lg }}>
                 <AppText variant="overline" color="textMuted" style={{ paddingHorizontal: spacing.md, marginBottom: spacing.xs }}>
                   {t(group.labelKey)}
@@ -297,9 +298,10 @@ const styles = StyleSheet.create({
     borderRightColor: colors.border,
   },
   railItem: { width: 76, alignItems: 'center', gap: 4, paddingVertical: spacing.sm },
-  actionGrid: { flexDirection: 'row', gap: spacing.sm },
+  actionGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   action: {
     flex: 1,
+    flexBasis: '28%',
     alignItems: 'center',
     gap: spacing.sm,
     paddingVertical: spacing.lg,

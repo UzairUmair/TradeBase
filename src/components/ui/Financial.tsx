@@ -103,7 +103,7 @@ export function FinancialAmount({
       color={resolved}
       align={align}
       numberOfLines={numberOfLines}
-      adjustsFontSizeToFit={size >= 24}
+      adjustsFontSizeToFit
       minimumFontScale={0.7}
       accessibilityLabel={hidden ? t('hidden') : `${sign}${currency} ${body}`}
       style={[{ writingDirection: 'ltr' }, style]}>
@@ -124,6 +124,7 @@ export function FinancialAmount({
 
 export interface MetricCardProps {
   label: string;
+  labelLines?: 1 | 2;
   value: number;
   /** Render as a plain count instead of money. */
   kind?: 'money' | 'count';
@@ -143,6 +144,7 @@ export interface MetricCardProps {
 /** Secondary metric tile: label, figure, optional trend. */
 export function MetricCard({
   label,
+  labelLines = 1,
   value,
   kind = 'money',
   change,
@@ -158,7 +160,7 @@ export function MetricCard({
   const content = (
     <>
       <View style={styles.metricTop}>
-        <AppText variant="label" color="textSecondary" numberOfLines={1} style={{ flex: 1 }}>
+        <AppText variant="label" color="textSecondary" numberOfLines={labelLines} style={{ flex: 1 }}>
           {label}
         </AppText>
         {icon ? <IconTile icon={icon} size={28} tone={iconTone} /> : null}
