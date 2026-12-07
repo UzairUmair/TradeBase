@@ -7,6 +7,7 @@ export default {
   backToBill: 'Back to bill', total: 'Total', retrySave: 'Finish saved bill', saveBill: 'Save bill', customer: 'Customer', items: 'Items',
   payment: 'Payment', paid: 'Paid in full · cash', partial: 'Part paid · cash', later: 'Pay later', received: 'Cash received',
   namedBalance: 'Choose a customer to keep track of the unpaid balance.',
+  saveQuotation: 'Save quotation', validUntil: 'Valid until (YYYY-MM-DD)',
   errors: { positiveTotal: 'Add items with a positive total.', namedCustomer: 'Choose a customer for an unpaid balance. Walk-in bills must be paid in full.', partialAmount: 'Part payment must be greater than zero and less than the bill total.', cashAccount: 'A cash account is required to record payment.' },
   walkIn: 'Walk-in customer', selectCustomer: 'Select a customer', changeCustomer: 'Tap to select a customer',
   findCustomer: 'Find customer', findItems: 'Find products or services', itemSearch: 'Name or SKU',

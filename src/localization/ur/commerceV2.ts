@@ -7,6 +7,7 @@ export default {
   backToBill: 'بل پر واپس جائیں', total: 'کل', retrySave: 'محفوظ بل مکمل کریں', saveBill: 'بل محفوظ کریں', customer: 'گاہک', items: 'آئٹمز',
   payment: 'ادائیگی', paid: 'مکمل ادائیگی · نقد', partial: 'جزوی ادائیگی · نقد', later: 'بعد میں ادائیگی', received: 'وصول شدہ نقد رقم',
   namedBalance: 'باقی رقم کا حساب رکھنے کے لیے گاہک منتخب کریں۔',
+  saveQuotation: 'قیمت نامہ محفوظ کریں', validUntil: 'آخری درست تاریخ (YYYY-MM-DD)',
   errors: { positiveTotal: 'مثبت کل رقم والا سامان شامل کریں۔', namedCustomer: 'باقی رقم کے لیے گاہک منتخب کریں۔ عام گاہک کا بل مکمل ادا ہونا ضروری ہے۔', partialAmount: 'جزوی ادائیگی صفر سے زیادہ اور بل کی کل رقم سے کم ہونی چاہیے۔', cashAccount: 'ادائیگی درج کرنے کے لیے نقد اکاؤنٹ ضروری ہے۔' },
   walkIn: 'عام گاہک', selectCustomer: 'گاہک منتخب کریں', changeCustomer: 'گاہک منتخب کرنے کے لیے دبائیں',
   findCustomer: 'گاہک تلاش کریں', findItems: 'سامان یا خدمات تلاش کریں', itemSearch: 'نام یا کوڈ',
