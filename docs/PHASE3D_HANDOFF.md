@@ -38,7 +38,7 @@ Local automated code checks pass. Final browser acceptance exits 0 with zero bro
 
 ## J — Branch and hosted boundaries
 
-The UX branch is `feature/beginner-ux-v2`, based on cloud checkpoint `5966fc9`, with a separate draft PR targeting `feature/cloud-infrastructure`. Existing PRs #1/#2 stay unmerged. Cloud is optional and disabled by default; PowerSync remains inactive and restricted roles stay unassignable. No hosted changes or recovery emails were sent during this UX work.
+The UX branch is `feature/beginner-ux-v2`, based on cloud checkpoint `5966fc9`, with [draft PR #3](https://github.com/UzairUmair/TradeBase/pull/3) targeting `feature/cloud-infrastructure`. Product commit `05c6554` and evidence commit `9a9689d` are pushed. Existing PRs #1/#2 stay unmerged. Cloud is optional and disabled by default; PowerSync remains inactive and restricted roles stay unassignable. No hosted changes or recovery emails were sent during this UX work.
 
 ## K — Remaining work
 
