@@ -61,3 +61,7 @@ example
 !.env.example
 *.apk
 *.aab
+
+# Windows-encrypted private audit captures and Python runtime cache
+*.dpapi
+__pycache__/
