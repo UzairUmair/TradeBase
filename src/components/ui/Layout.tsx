@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import type { LucideIcon } from 'lucide-react-native';
 import {
   ArrowLeft,
@@ -47,6 +47,7 @@ import { useResponsive } from '@/hooks/useResponsive';
 import { periodRange } from '@/mock';
 import { useAppStore, useIsRTL } from '@/stores/appStore';
 import { useUIStore } from '@/stores/uiStore';
+import { useSyncStatus } from '@/sync/status';
 import { colors, radius, sizes, spacing, type ColorToken } from '@/theme';
 import type { DateRange, PeriodKey, SyncState } from '@/types';
 import { formatDateRange } from '@/utils/format';
@@ -70,21 +71,25 @@ const SYNC: Record<SyncState, { icon: LucideIcon; fg: ColorToken; bg: string; sh
   conflicts: { icon: TriangleAlert, fg: 'warning', bg: colors.warningBg, short: 'sync.conflictsShort', long: 'sync.conflicts' },
 };
 
-/** Number of records waiting in the simulated sync queue for the current state. */
+/** Durable parent commands belonging to the currently displayed business. */
 export function usePendingCount(): number {
-  const state = useAppStore((s) => s.syncState);
-  const queue = useData().syncQueue.length;
-  return state === 'offline' || state === 'pending' || state === 'failed' || state === 'syncing' ? queue : 0;
+  const businessId = useAppStore(s => s.activeBusinessId);
+  return useSyncStatus(s => s.businessId === businessId ? s.summary.pending : 0);
+}
+
+function useDurableSyncState(): SyncState {
+  const businessId = useAppStore(s => s.activeBusinessId);
+  return useSyncStatus(s => s.businessId === businessId ? s.state : 'local');
 }
 
 export function syncMeta(state: SyncState) {
   return SYNC[state];
 }
 
-/** Compact header indicator of the simulated sync state; opens Backup & sync. */
+/** Compact indicator backed by the SQLite outbox, with explicit activation limits. */
 export function SyncStatusIndicator({ showLabel = false, onPress }: { showLabel?: boolean; onPress?: () => void }) {
   const { t } = useTranslation();
-  const state = useAppStore((s) => s.syncState);
+  const state = useDurableSyncState();
   const pending = usePendingCount();
   const reduced = useReducedMotion();
   const meta = SYNC[state];
@@ -103,7 +108,7 @@ export function SyncStatusIndicator({ showLabel = false, onPress }: { showLabel?
   const label = t(meta.short, { count: pending });
   return (
     <PressableScale
-      onPress={onPress ?? (() => router.push('/backup'))}
+      onPress={onPress ?? (() => router.push('/settings/synchronization' as Href))}
       hitSlop={8}
       accessibilityLabel={`${t('sync.statusLabel')}: ${t(meta.long)}`}
       style={[styles.sync, { backgroundColor: meta.bg }, !showLabel && styles.syncIconOnly]}>
@@ -126,7 +131,7 @@ export function SyncStatusIndicator({ showLabel = false, onPress }: { showLabel?
 /** Calm amber strip shown under the header while offline, pending or failed. */
 export function OfflineBanner() {
   const { t } = useTranslation();
-  const state = useAppStore((s) => s.syncState);
+  const state = useDurableSyncState();
   const pending = usePendingCount();
   if (state !== 'offline' && state !== 'failed' && state !== 'pending') return null;
   const failed = state === 'failed';
@@ -137,7 +142,7 @@ export function OfflineBanner() {
     <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(160)}>
       <PressableScale
         pressedScale={1}
-        onPress={() => router.push('/backup')}
+        onPress={() => router.push('/settings/synchronization' as Href)}
         accessibilityRole="alert"
         accessibilityLabel={text}
         style={[styles.offline, failed && { backgroundColor: colors.dangerBg, borderBottomColor: colors.dangerBorder }]}>

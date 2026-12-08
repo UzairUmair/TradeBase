@@ -13,6 +13,7 @@ const professional = [['opening', '/settings/opening-balances'], ['settlements',
 
 export function SettingsMenu() {
   const { t } = useTranslation('financeV2');
+  const { t: common } = useTranslation();
   const experience = useExperienceStore(s => s.experience);
   const [expanded, setExpanded] = useState(false);
   const links = (items: readonly (readonly [string, string])[]) => items.map(([key, path]) => <AppButton key={path} label={t(`settings.${key}`)} variant="secondary" onPress={() => router.push(path as Href)} />);
@@ -21,6 +22,7 @@ export function SettingsMenu() {
     <AppText variant="title">{t('settings.daily')}</AppText>{links(daily)}
     <AppText variant="title">{t('settings.preferences')}</AppText>{links(preferences)}
     <AppText variant="title">{t('settings.protection')}</AppText>{links(protection)}
+    <AppButton label={common('sync.detailsTitle')} variant="secondary" onPress={() => router.push('/settings/synchronization' as Href)} />
     {experience === 'simple' && <AppButton label={t(expanded ? 'settings.less' : 'settings.more')} variant="secondary" onPress={() => setExpanded(value => !value)} />}
     {(experience === 'advanced' || expanded) && <><AppText variant="title">{t('settings.professional')}</AppText>{links(professional)}</>}
     {__DEV__ && <AppButton label="Database health" variant="secondary" onPress={() => router.push('/settings/database-health' as Href)} />}

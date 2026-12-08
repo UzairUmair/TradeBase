@@ -15,6 +15,7 @@ import { useAppStore } from "@/stores/appStore";
 import { useBusiness, useBusinesses, useDataActions } from "@/hooks/useData";
 import { toast } from "@/stores/uiStore";
 import { BackupPanel } from './BackupPanel';
+import { SynchronizationPanel } from './SynchronizationPanel';
 import { SecurityPanel } from './SecurityPanel';
 import { BusinessSetupScreen } from './BusinessSetupScreen';
 import { PartyManagementPanel } from './PartyManagementPanel';
@@ -271,14 +272,7 @@ function SettingsContent({ page }: { page: string }) {
       )}
       {["backup", "history", "restore", "conflicts"].includes(page) && (
         <>
-          <AppText variant="h2">Local device storage only</AppText>
-          <AppText>
-            Local business records are stored in SQLite on this device. Cloud synchronization is not configured.
-          </AppText>
-          <Card>
-            <AppText variant="label">Cloud synchronization</AppText>
-            <AppText>Not configured. No data has been uploaded or marked as synchronized.</AppText>
-          </Card>
+          <SynchronizationPanel />
           {['backup', 'history', 'restore'].includes(page) && <BackupPanel page={page}/>}
           {page === "conflicts" && <AppText>Conflict resolution requires future cloud synchronization and is unavailable in local-only mode.</AppText>}
         </>

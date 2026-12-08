@@ -32,6 +32,6 @@ export interface AuthService {
 }
 
 export interface SyncService {
-  /** Cloud sync is deliberately unavailable in local-only phase two. */
+  /** Requests an automatic status check; financial delivery remains acceptance-gated. */
   syncNow(): Promise<{ ok: false; synced: 0; error: 'not_configured' }>;
 }

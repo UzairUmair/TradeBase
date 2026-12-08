@@ -78,7 +78,7 @@ export function BackupPanel({ page }: { page: string }) {
       {!!businessId && <AttachmentPanel key={businessId} businessId={businessId}/>}
     </>}
     {page === 'restore' && <>
-      <AppText>Restoring replaces ALL businesses, transactions, preferences and managed attachment references on this device. A complete unencrypted recovery archive, including existing managed files, is saved in app storage before replacement and retained on failure. Export your current workspace first. Backups must use the same schema version. Limits: database 32 MiB, attachments 64 MiB total, 10 MiB per file and 1000 attachment records.</AppText>
+      <AppText>Restoring replaces ALL businesses, transactions, preferences and managed attachment references on this device. A backup that would discard saved synchronization history is refused. A complete unencrypted recovery archive, including existing managed files, is saved in app storage before replacement and retained on failure. Export your current workspace first. Backups must use the same schema version. Limits: database 32 MiB, attachments 64 MiB total, 10 MiB per file and 1000 attachment records.</AppText>
       <FilePicker label="Choose backup file" maxBytes={MAX_PORTABLE_BACKUP_BYTES} accept=".tbbackup,.tbworkspace,.db,.sqlite,.sqlite3" disabled={busy}
         onPickStart={() => { setSelected(null); setEncryptedFile(null); setRecoveryKey(''); setConfirmation(''); setLegacyConfirmation(''); restored.current = false; setWasRestored(false); setError(''); setMessage(''); }}
         onError={cause => setError(cause.message)} onPick={file => run(async () => {

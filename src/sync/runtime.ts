@@ -1,0 +1,79 @@
+import { AppState } from 'react-native';
+import * as Network from 'expo-network';
+import { randomUUID } from 'expo-crypto';
+import { getAccountScope, inReadTransaction } from '@/database/client';
+import { useAccountSessionStore } from '@/stores/accountSessionStore';
+import { useAppStore } from '@/stores/appStore';
+import { subscribeCommittedCommands } from './events';
+import { SyncScheduler } from './scheduler';
+import { createOutboxStore } from './store';
+import { EMPTY_SUMMARY, synchronizationState, useSyncStatus } from './status';
+import { SyncFailure, type OutboxSummary } from './types';
+import { SyncWorker } from './worker';
+
+/** No environment switch can bypass unimplemented device/adapter/security gates. */
+export const HOSTED_SYNC_ACCEPTED = false;
+let stopRuntime: (() => void) | null = null;
+let wakeRuntime: (() => void) | null = null;
+export function requestAutomaticSyncCheck() { wakeRuntime?.(); }
+
+export function startAutomaticSync(): () => void {
+  stopRuntime?.();
+  let stopped = false;
+  let connected: boolean | null = null;
+  let active = AppState.currentState === 'active';
+  let worker: SyncWorker | null = null;
+  let workspaceGeneration: number | null = null;
+  const reset = () => { worker?.stop(); worker = null; workspaceGeneration = null; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
+  const scheduler = new SyncScheduler(async () => {
+    const account = getAccountScope();
+    const session = useAccountSessionStore.getState();
+    if (!account || session.user?.id !== account.userId || !['ready','authorized_offline','business_selection','no_businesses'].includes(session.phase)) { reset(); return null; }
+    if (workspaceGeneration !== account.generation) {
+      reset(); workspaceGeneration = account.generation;
+      // Accepted adapters and server-enforced billing-device registration are absent.
+      // An empty eligibility set prevents any cloud financial request in this release.
+      worker = new SyncWorker(createOutboxStore({ accountId: account.userId, projectUrl: account.projectUrl }), {
+        eligibleBusinesses: async () => [],
+        upload: async () => { throw new SyncFailure('unsupported'); },
+        reconcile: async () => { throw new SyncFailure('unsupported'); },
+        assertCurrent: () => { if (getAccountScope()?.generation !== account.generation) throw new Error('Account changed.'); },
+      }, { now: Date.now, random: Math.random, leaseId: randomUUID });
+    }
+    if (active && connected !== false) await worker!.run();
+    const businessId = useAppStore.getState().activeBusinessId;
+    const summary = await inReadTransaction(db => db.getFirstAsync<OutboxSummary>(`SELECT
+      COUNT(*) FILTER(WHERE status<>'confirmed' AND parent_operation_id IS NULL) AS pending,
+      COUNT(*) FILTER(WHERE status IN ('requires_review','authorization_required','dependency_blocked')) AS review,
+      COUNT(*) FILTER(WHERE status='confirmed' AND parent_operation_id IS NULL) AS confirmed,
+      COUNT(*) FILTER(WHERE status IN ('uploading','awaiting_confirmation')) AS active,
+      COUNT(*) FILTER(WHERE account_id IS NULL OR project_url IS NULL) AS unbound,NULL AS nextRetryAt
+      FROM sync_outbox WHERE business_id=?`, businessId));
+    if (stopped || getAccountScope()?.generation !== account.generation || useAppStore.getState().activeBusinessId !== businessId) return null;
+    useSyncStatus.setState({ businessId, summary: summary!, state: synchronizationState(summary!, connected, HOSTED_SYNC_ACCEPTED, false), connected, accepted: HOSTED_SYNC_ACCEPTED });
+    // Gated scopes never create retry polling or authentication traffic.
+    return null;
+  }, () => { if (!stopped) useSyncStatus.setState({ state: 'local' }); });
+  const network = (state: Network.NetworkState) => {
+    connected = state.isConnected === false || state.isInternetReachable === false ? false : state.isConnected === true ? true : null;
+    useSyncStatus.setState({ connected });
+    if (connected === false) worker?.stop();
+    // Still refresh local durable status when offline. The worker itself performs no HTTP.
+    scheduler.conditions(active, true);
+  };
+  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) worker?.stop(); scheduler.conditions(active, true); });
+  const net = Network.addNetworkStateListener(network);
+  void Network.getNetworkStateAsync().then(state => { if (!stopped) network(state); }).catch(() => undefined);
+  const commit = subscribeCommittedCommands(() => scheduler.trigger());
+  const sessions = useAccountSessionStore.subscribe((state, previous) => {
+    if (state.user?.id !== previous.user?.id || !['ready','authorized_offline','business_selection','no_businesses'].includes(state.phase)) reset();
+    scheduler.trigger();
+  });
+  const business = useAppStore.subscribe((state, previous) => { if (state.activeBusinessId !== previous.activeBusinessId) scheduler.trigger(); });
+  scheduler.trigger();
+  const wake = () => scheduler.trigger();
+  wakeRuntime = wake;
+  const stop = () => { stopped = true; scheduler.stop(); reset(); app.remove(); net.remove(); commit(); sessions(); business(); if (stopRuntime === stop) stopRuntime = null; if (wakeRuntime === wake) wakeRuntime = null; };
+  stopRuntime = stop;
+  return stop;
+}

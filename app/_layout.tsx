@@ -16,6 +16,7 @@ import { savePreferences } from '@/services/preferenceService';
 import { captureAccountAccess, assertAccountAccess } from '@/services/accountAccessEpoch';
 import { colors } from '@/theme';
 import { AppLockBoundary } from '@/components/auth/AppLockBoundary';
+import { startAutomaticSync } from '@/sync/runtime';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -29,6 +30,7 @@ export default function RootLayout() {
   const ready = phase === 'ready';
 
   useEffect(() => { initializeAccount().catch(() => useAccountSessionStore.setState({ phase: 'auth_required', error: 'unknown' })); }, []);
+  useEffect(() => startAutomaticSync(), []);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => { if (state === 'active') void enforceAccountLifetime(); });
     const timer = setInterval(() => { void enforceAccountLifetime(); }, 60_000);
