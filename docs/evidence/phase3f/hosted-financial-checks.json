@@ -1,0 +1,84 @@
+{
+  "captured_at": "2026-12-08T10:45:35.711Z",
+  "scope": "hosted reports on retained synthetic fixture; no posting or role changes",
+  "financial_writes": 0,
+  "emails_sent": 0,
+  "checks": [
+    {
+      "name": "existing_synthetic_owner_login",
+      "passed": true
+    },
+    {
+      "name": "report_inventory",
+      "passed": true
+    },
+    {
+      "name": "stock_92_value_73600",
+      "passed": true
+    },
+    {
+      "name": "report_financial_account_balances",
+      "passed": true
+    },
+    {
+      "name": "cash_88100",
+      "passed": true
+    },
+    {
+      "name": "report_profit_loss",
+      "passed": true
+    },
+    {
+      "name": "profit_components",
+      "passed": true
+    },
+    {
+      "name": "report_balance_sheet",
+      "passed": true
+    },
+    {
+      "name": "balance_sheet_exact",
+      "passed": true
+    },
+    {
+      "name": "report_trial_balance",
+      "passed": true
+    },
+    {
+      "name": "trial_balance_exact",
+      "passed": true
+    },
+    {
+      "name": "golden_server_reconciliation",
+      "passed": true
+    },
+    {
+      "name": "golden_journal_read",
+      "passed": true
+    },
+    {
+      "name": "receivables_zero_payables_60000",
+      "passed": true
+    },
+    {
+      "name": "existing_foreign_fixture_login",
+      "passed": true
+    },
+    {
+      "name": "actual_foreign_account_report_denied",
+      "passed": true
+    },
+    {
+      "name": "anonymous_report_denied",
+      "passed": true
+    },
+    {
+      "name": "audit_session_1_logged_out",
+      "passed": true
+    },
+    {
+      "name": "audit_session_2_logged_out",
+      "passed": true
+    }
+  ]
+}
