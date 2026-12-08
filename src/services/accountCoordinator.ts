@@ -1,0 +1,425 @@
+import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+import { beginGoogleBrowserSignIn, cancelGoogleBrowserReturn, cloudAuth, cloudBusinessCreation, firebaseAuth, firebaseEnabled, openGoogleBrowser } from '@/cloud/runtime';
+import { cloudConfig } from '@/cloud/config';
+import { cloudErrorCategory, type CloudUser } from '@/cloud/client';
+import { AuthFlowError, authDiagnostic, authIssue } from '@/cloud/authDiagnostics';
+import { detachAccountDatabase, openAccountDatabase, setAuthorizedBusinesses } from '@/database/client';
+import { useAccountSessionStore as session } from '@/stores/accountSessionStore';
+import { useAppStore } from '@/stores/appStore';
+import { useDataStore } from '@/stores/dataStore';
+import { useExperienceStore } from '@/stores/experienceStore';
+import { useUIStore } from '@/stores/uiStore';
+import { useSecurityStore } from '@/stores/securityStore';
+import { loadDataset } from '@/repositories/localDatasetRepository';
+import { createBusiness, listBusinesses, switchBusiness } from './businessService';
+import { loadPreferences } from './preferenceService';
+import { assertAccountAccess, captureAccountAccess, invalidateAccountAccess } from './accountAccessEpoch';
+import { validateOfflineAuthorization, type OfflineAuthorization } from './offlineAccountPolicy';
+import { loadSecurityConfig, unlockWithBiometrics, unlockWithPin } from './securityService';
+
+const OFFLINE_KEY = 'tradebase.account-offline.v1';
+const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+let initialization: Promise<void> | null = null;
+let watchingAuth = false;
+let offline: OfflineAuthorization | null = null;
+let secureWrites: Promise<unknown> = Promise.resolve();
+function serializeSecure<T>(work: () => Promise<T>): Promise<T> {
+  const result = secureWrites.then(work);
+  secureWrites = result.catch(() => undefined);
+  return result;
+}
+
+function clearVisibleData() {
+  invalidateAccountAccess();
+  useDataStore.getState().replaceAll({}, []);
+  useAppStore.setState({ activeBusinessId: '', startupState: 'loading', hideAmounts: false });
+  useUIStore.setState({ drawerOpen: false, createSheetOpen: false, toasts: [] });
+  useExperienceStore.setState({ experience: 'simple', dismissedHints: [] });
+  useSecurityStore.setState({ config: null, status: 'loading' });
+}
+function fail(error: unknown) {
+  session.setState({ error: error instanceof AuthFlowError ? authIssue(error) : cloudErrorCategory(error) });
+}
+function verifiedIdentity(user: CloudUser | null): asserts user is CloudUser {
+  if (!user || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(user.id)) throw new Error('Verified account UUID required.');
+}
+async function persistOffline(epoch: number) {
+  if (Platform.OS === 'web' || !cloudConfig.enabled) return;
+  const { user, businesses } = session.getState();
+  verifiedIdentity(user);
+  const now = Date.now();
+  const record: OfflineAuthorization = { version: 1, project: cloudConfig.url, user, verifiedAt: now, lastUsedAt: now, businesses: businesses.filter(business => !business.archivedAt) };
+  await serializeSecure(async () => {
+    assertAccountAccess(epoch);
+    await SecureStore.setItemAsync(OFFLINE_KEY, JSON.stringify(record), secureOptions);
+  });
+  assertAccountAccess(epoch);
+}
+
+export function initializeAccount(): Promise<void> {
+  if (initialization) return initialization;
+  if (!watchingAuth) {
+    watchingAuth = true;
+    cloudAuth.subscribe(() => {
+      const current = session.getState();
+      if (current.online && current.user && !cloudAuth.getStatus().user) {
+        clearVisibleData();
+        session.setState({ phase: 'auth_required', user: null, businesses: [], online: false });
+        void detachAccountDatabase().catch(() => undefined);
+      }
+    });
+  }
+  initialization = (async () => {
+    clearVisibleData();
+    const epoch = captureAccountAccess();
+    if (!cloudConfig.enabled || (firebaseEnabled && !firebaseAuth)) { session.setState({ phase: 'configuration_error', user: null }); return; }
+    session.setState({ phase: 'checking_credentials', error: null });
+    try {
+      await cloudAuth.optIn();
+      await cloudAuth.restore();
+      assertAccountAccess(epoch);
+      const user = cloudAuth.getStatus().user;
+      if (!user) { session.setState({ phase: 'auth_required' }); return; }
+      await acceptOnlineAccount(epoch);
+    } catch (error) {
+      assertAccountAccess(epoch);
+      if (Platform.OS !== 'web' && cloudErrorCategory(error) === 'network') {
+        try {
+          const saved = await serializeSecure(() => SecureStore.getItemAsync(OFFLINE_KEY, secureOptions));
+          assertAccountAccess(epoch);
+          offline = validateOfflineAuthorization(saved ? JSON.parse(saved) : null, cloudConfig.url, Date.now());
+          const lock = await loadSecurityConfig({ projectUrl: cloudConfig.url, userId: offline.user.id });
+          assertAccountAccess(epoch);
+          if (!lock) throw new Error('Offline access requires a configured device unlock.');
+          session.setState({ phase: 'offline_unlock', user: offline.user, online: false });
+          return;
+        } catch { offline = null; }
+      }
+      if (error instanceof AuthFlowError && ['canonical_identity', 'local_workspace', 'memberships'].includes(error.stage)) {
+        session.setState({ phase: 'error', error: error.issue }); return;
+      }
+      session.setState({ phase: 'auth_required', user: null });
+      fail(error);
+    }
+  })();
+  return initialization;
+}
+
+async function acceptOnlineAccount(epoch: number) {
+  const user = await cloudAuth.getUser();
+  assertAccountAccess(epoch);
+  verifiedIdentity(user);
+  if (!cloudConfig.enabled) throw new Error('Account configuration required.');
+  session.setState({ phase: 'authenticated_online', user, online: true, error: null });
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && !window.crossOriginIsolated) {
+    if (window.location.pathname.replace(/\/$/, '') === '/businesses') {
+      session.setState({ phase: 'error', error: 'workspaceFailed' });
+      throw new AuthFlowError('workspaceFailed', 'local_workspace', 'workspace_isolation_required');
+    }
+    // Router navigation keeps the current document's headers. A new document is
+    // required before opening SQLite's SharedArrayBuffer-backed worker.
+    window.location.replace('/businesses');
+    return;
+  }
+  authDiagnostic({ stage: 'local_workspace', state: 'started' });
+  try { await openAccountDatabase(cloudConfig.url, user.id); authDiagnostic({ stage: 'local_workspace', state: 'succeeded' }); }
+  catch { assertAccountAccess(epoch); authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'workspace_open_failed' }); session.setState({ phase: 'error', error: 'workspaceFailed' }); throw new AuthFlowError('workspaceFailed', 'local_workspace', 'workspace_open_failed'); }
+  assertAccountAccess(epoch);
+  try { await refreshBusinesses(); }
+  catch (error) { assertAccountAccess(epoch); session.setState({ phase: 'error', error: 'businessLoadFailed' }); throw error instanceof AuthFlowError ? error : new AuthFlowError('businessLoadFailed', 'memberships', 'membership_load_failed'); }
+}
+
+export async function login(email: string, password: string, legacy?: { email: string; password: string }) {
+  clearVisibleData();
+  const epoch = captureAccountAccess();
+  const detach = detachAccountDatabase();
+  session.setState({ phase: 'checking_credentials', user: null, businesses: [], error: null });
+  try {
+    await detach;
+    assertAccountAccess(epoch);
+    if (!cloudAuth.getStatus().optedIn) await cloudAuth.optIn();
+    await cloudAuth.authenticate(email, password, false, undefined, legacy);
+    assertAccountAccess(epoch);
+    await acceptOnlineAccount(epoch);
+  } catch (error) { assertAccountAccess(epoch); if (session.getState().phase !== 'error') { session.setState({ phase: error instanceof AuthFlowError && error.stage === 'canonical_identity' ? 'error' : 'auth_required' }); fail(error); } throw error; }
+}
+
+export async function register(name: string, email: string, password: string) {
+  clearVisibleData();
+  const epoch = captureAccountAccess();
+  const detach = detachAccountDatabase();
+  session.setState({ phase: 'checking_credentials', user: null, businesses: [], online: false, error: null });
+  try {
+    await detach;
+    assertAccountAccess(epoch);
+    if (!cloudAuth.getStatus().optedIn) await cloudAuth.optIn();
+    await cloudAuth.authenticate(email, password, true, name);
+    assertAccountAccess(epoch);
+    await acceptOnlineAccount(epoch);
+  } catch (error) { assertAccountAccess(epoch); if (session.getState().phase !== 'error') { session.setState({ phase: error instanceof AuthFlowError && error.stage === 'canonical_identity' ? 'error' : 'auth_required' }); fail(error); } throw error; }
+}
+
+export async function refreshBusinesses() {
+  authDiagnostic({ stage: 'memberships', state: 'started' });
+  const epoch = captureAccountAccess();
+  const scope = cloudAuth.captureAccount();
+  const cloudBusinesses = await cloudAuth.listBusinesses();
+  cloudAuth.assertAccount(scope);
+  assertAccountAccess(epoch);
+  setAuthorizedBusinesses(cloudBusinesses.filter(business => !business.archivedAt).map(business => business.id));
+  const local = await listBusinesses();
+  assertAccountAccess(epoch);
+  const businesses = cloudBusinesses.map(business => ({ ...business, localAvailable: !business.archivedAt && local.some(row => row.id === business.id) }));
+  session.setState({ businesses, online: true, phase: businesses.length ? 'business_selection' : 'no_businesses', error: null });
+  authDiagnostic({ stage: 'memberships', state: 'succeeded' });
+  await persistOffline(epoch);
+}
+
+export async function openBusiness(id: string) {
+  const state = session.getState();
+  const allowed = state.businesses.find(business => business.id === id && !business.archivedAt && business.localAvailable);
+  if (!allowed || !state.user || !['business_selection', 'no_businesses', 'ready', 'authorized_offline'].includes(state.phase)) throw new Error('This business is unavailable on this device.');
+  clearVisibleData();
+  const epoch = captureAccountAccess();
+  session.setState({ phase: 'opening_business', error: null });
+  try {
+    const local = (await listBusinesses()).find(business => business.id === id);
+    if (!local) throw new Error('Financial history must be restored before opening this business.');
+    const dataset = await loadDataset(local);
+    const preferences = await loadPreferences();
+    await useExperienceStore.getState().hydrate();
+    await switchBusiness(id);
+    assertAccountAccess(epoch);
+    useDataStore.getState().replaceAll({ [id]: dataset }, [id]);
+    useAppStore.setState({ ...preferences, activeBusinessId: id, startupState: 'ready' });
+    session.setState({ phase: 'ready' });
+  } catch (error) { assertAccountAccess(epoch); session.setState({ phase: 'business_selection' }); fail(error); throw error; }
+}
+
+export async function createAccountBusiness(input: { name: string; currencyCode: string }) {
+  const epoch = captureAccountAccess();
+  if (!session.getState().online) throw new Error('Verify your account online before creating a business.');
+  const scope = cloudAuth.captureAccount();
+  const saved = await cloudBusinessCreation.load();
+  cloudAuth.assertAccount(scope);
+  const local = await listBusinesses();
+  assertAccountAccess(epoch);
+  // A confirmed operation remains recoverable until its canonical local initialization exists.
+  const startNew = Boolean(saved?.status === 'confirmed' && local.some(business => business.id === saved.businessId));
+  const operation = await cloudBusinessCreation.create(input.name, input.currencyCode, startNew);
+  cloudAuth.assertAccount(scope);
+  assertAccountAccess(epoch);
+  if (!operation.businessId) throw new Error('Business registration must finish before local initialization.');
+  const memberships = await cloudAuth.listBusinesses();
+  cloudAuth.assertAccount(scope);
+  assertAccountAccess(epoch);
+  if (!memberships.some(business => business.id === operation.businessId && business.role === 'owner' && !business.archivedAt)) throw new Error('Business ownership could not be verified.');
+  setAuthorizedBusinesses(memberships.filter(business => !business.archivedAt).map(business => business.id));
+  await createBusiness({ id: operation.businessId, operationId: operation.operationId, name: operation.name, currencyCode: operation.currency });
+  assertAccountAccess(epoch);
+  await refreshBusinesses();
+  await openBusiness(operation.businessId);
+}
+
+export async function loadPendingBusinessCreation() {
+  if (!session.getState().online) return null;
+  const epoch = captureAccountAccess();
+  const saved = await cloudBusinessCreation.load();
+  assertAccountAccess(epoch);
+  if (!saved) return null;
+  const local = await listBusinesses();
+  assertAccountAccess(epoch);
+  return saved.status === 'pending' || !local.some(business => business.id === saved.businessId) ? saved : null;
+}
+
+export async function setAccountBusinessArchived(id: string, archived: boolean, reason: string) {
+  const state = session.getState();
+  const business = state.businesses.find(row => row.id === id);
+  if (!state.online || !business || !['owner', 'admin'].includes(business.role)) throw new Error('Online business administration is required.');
+  if (archived && business.localAvailable) throw new Error('Archiving a business with local financial records requires the reviewed local retention workflow.');
+  const epoch = captureAccountAccess();
+  await cloudAuth.setBusinessArchived(id, archived, business.version, reason);
+  assertAccountAccess(epoch);
+  clearVisibleData();
+  session.setState({ phase: 'business_selection' });
+  await refreshBusinesses();
+}
+
+export async function signOut() {
+  cancelGoogleBrowserReturn?.();
+  clearVisibleData();
+  offline = null;
+  session.setState({ phase: 'auth_required', user: null, businesses: [], online: false, pendingEmail: '', error: null, googleAuthorizationUrl: null });
+  // Start invalidation synchronously before awaiting disk, network, or credential cleanup.
+  const revocation = cloudAuth.signOut().catch(() => undefined);
+  const detach = detachAccountDatabase();
+  const receipt = Platform.OS === 'web' ? Promise.resolve() : serializeSecure(() => SecureStore.deleteItemAsync(OFFLINE_KEY, secureOptions));
+  await Promise.all([detach, receipt]);
+  await revocation;
+}
+
+export async function revalidateAccount() {
+  const epoch = captureAccountAccess();
+  try { if (!cloudAuth.getStatus().user) await cloudAuth.restore(); assertAccountAccess(epoch); await acceptOnlineAccount(epoch); }
+  catch (error) { assertAccountAccess(epoch); fail(error); throw error; }
+}
+
+/** Called on foreground and periodically; offline permission never extends itself. */
+export async function enforceAccountLifetime() {
+  const state = session.getState();
+  if (!state.user || !['ready', 'authorized_offline', 'business_selection', 'no_businesses'].includes(state.phase)) return;
+  if (!state.online) {
+    try {
+      if (!cloudConfig.enabled || !offline) throw new Error('Online verification required.');
+      validateOfflineAuthorization(offline, cloudConfig.url, Date.now());
+    } catch { await signOut(); }
+    return;
+  }
+  const epoch = captureAccountAccess();
+  try {
+    await cloudAuth.getUser();
+    assertAccountAccess(epoch);
+    const memberships = await cloudAuth.listBusinesses();
+    assertAccountAccess(epoch);
+    const active = new Set(memberships.filter(business => !business.archivedAt).map(business => business.id));
+    if (state.businesses.some(business => business.localAvailable && !active.has(business.id))) {
+      await signOut();
+      return;
+    }
+    setAuthorizedBusinesses([...active]);
+    session.setState({ businesses: memberships.map(business => ({ ...business, localAvailable: !business.archivedAt && state.businesses.some(previous => previous.id === business.id && previous.localAvailable) })) });
+    await persistOffline(epoch);
+  } catch (error) {
+    try { assertAccountAccess(epoch); } catch { return; }
+    if (cloudErrorCategory(error) === 'network' && Platform.OS !== 'web' && cloudConfig.enabled) {
+      try {
+        const saved = await serializeSecure(() => SecureStore.getItemAsync(OFFLINE_KEY, secureOptions));
+        assertAccountAccess(epoch);
+        const permission = validateOfflineAuthorization(saved ? JSON.parse(saved) : null, cloudConfig.url, Date.now());
+        if (permission.user.id !== state.user.id || !(await loadSecurityConfig({ projectUrl: cloudConfig.url, userId: permission.user.id }))) throw new Error('Offline unlock unavailable.');
+        assertAccountAccess(epoch);
+        clearVisibleData();
+        const offlineEpoch = captureAccountAccess();
+        offline = permission;
+        await detachAccountDatabase();
+        assertAccountAccess(offlineEpoch);
+        session.setState({ phase: 'offline_unlock', user: permission.user, businesses: [], online: false });
+        return;
+      } catch {
+        // A concurrent login owns any newer state; never sign it out here.
+        try { assertAccountAccess(epoch); } catch { return; }
+      }
+    }
+    await signOut();
+  }
+}
+
+export async function unlockOfflineAccount(pin?: string) {
+  if (Platform.OS === 'web' || !cloudConfig.enabled || !offline || session.getState().phase !== 'offline_unlock') throw new Error('Online verification is required.');
+  const epoch = captureAccountAccess();
+  const verified = validateOfflineAuthorization(offline, cloudConfig.url, Date.now());
+  const identity = { projectUrl: cloudConfig.url, userId: verified.user.id };
+  if (pin !== undefined) await unlockWithPin(pin, identity); else await unlockWithBiometrics(identity);
+  assertAccountAccess(epoch);
+  validateOfflineAuthorization(verified, cloudConfig.url, Date.now());
+  await openAccountDatabase(cloudConfig.url, verified.user.id);
+  setAuthorizedBusinesses(verified.businesses.map(business => business.id));
+  const local = await listBusinesses();
+  assertAccountAccess(epoch);
+  session.setState({ phase: 'authorized_offline', user: verified.user, online: false, businesses: verified.businesses.map(business => ({ ...business, localAvailable: local.some(row => row.id === business.id) })) });
+  await serializeSecure(async () => {
+    assertAccountAccess(epoch);
+    await SecureStore.setItemAsync(OFFLINE_KEY, JSON.stringify({ ...verified, lastUsedAt: Date.now() }), secureOptions);
+  });
+  assertAccountAccess(epoch);
+  offline = { ...verified, lastUsedAt: Date.now() };
+}
+
+export async function startGoogle(legacy?: { email: string; password: string }) {
+  clearVisibleData();
+  const epoch = captureAccountAccess();
+  const detach = detachAccountDatabase();
+  session.setState({ phase: 'oauth', user: null, businesses: [], online: false, error: null });
+  try {
+    // Start the SDK popup inside the click gesture, before asynchronous database
+    // cleanup can consume browser activation (particularly Safari).
+    cloudAuth.prepareGoogleSignIn();
+    await detach;
+    assertAccountAccess(epoch);
+    if (!cloudAuth.getStatus().optedIn) await cloudAuth.optIn();
+    if (!firebaseEnabled && Platform.OS === 'web') {
+      const browser = await beginGoogleBrowserSignIn();
+      assertAccountAccess(epoch);
+      session.setState({ googleAuthorizationUrl: browser.url });
+      if (browser.automaticReturn) {
+        try {
+          const callback = await browser.automaticReturn.completion;
+          assertAccountAccess(epoch);
+          await cloudAuth.completeGoogle(callback, legacy);
+          assertAccountAccess(epoch);
+          session.setState({ googleAuthorizationUrl: null });
+          await acceptOnlineAccount(epoch);
+          browser.automaticReturn.finish(true);
+        } catch (error) { browser.automaticReturn.finish(false); throw error; }
+      }
+      return;
+    }
+    await cloudAuth.signInWithGoogle();
+    assertAccountAccess(epoch);
+    if (cloudAuth.getStatus().user) await acceptOnlineAccount(epoch);
+  } catch (error) {
+    // Logout/cancellation owns the newer state and should leave no error behind.
+    try { assertAccountAccess(epoch); } catch { return; }
+    if (firebaseEnabled && (cloudAuth.getStatus().user || (error instanceof AuthFlowError && error.stage === 'canonical_identity'))) {
+      session.setState({ phase: 'error', error: error instanceof AuthFlowError ? error.issue : 'accountSetupFailed' });
+      throw error;
+    }
+    cancelGoogleBrowserReturn?.();
+    await cloudAuth.cancelGoogleSignIn();
+    assertAccountAccess(epoch);
+    session.setState({ phase: 'auth_required', googleAuthorizationUrl: null }); fail(error); throw error;
+  }
+}
+export async function finishGoogleRedirect(callback: string) {
+  // The Firebase transaction proof is kept only in this tab's sessionStorage,
+  // so a full-page return can safely finish even though JS memory was recreated.
+  await initializeAccount();
+  clearVisibleData();
+  const epoch = captureAccountAccess();
+  session.setState({ phase: 'oauth', user: null, businesses: [], online: false, error: null });
+  try {
+    if (!firebaseEnabled || !await cloudAuth.resumeGoogleSignIn()) throw new Error('Google sign-in expired. Start again.');
+    await cloudAuth.completeGoogle(callback);
+    assertAccountAccess(epoch);
+    session.setState({ googleAuthorizationUrl: null });
+    await acceptOnlineAccount(epoch);
+  } catch (error) {
+    try { assertAccountAccess(epoch); } catch { return; }
+    cancelGoogleBrowserReturn?.();
+    await cloudAuth.signOut().catch(() => undefined);
+    assertAccountAccess(epoch);
+    session.setState({ phase: 'auth_required', googleAuthorizationUrl: null });
+    fail(error);
+    throw error;
+  }
+}
+export async function completeGoogle(callback: string, legacy?: { email: string; password: string }) {
+  const epoch = captureAccountAccess();
+  await cloudAuth.completeGoogle(callback, legacy);
+  assertAccountAccess(epoch);
+  session.setState({ googleAuthorizationUrl: null });
+  await acceptOnlineAccount(epoch);
+}
+export async function cancelGoogle() { await signOut(); }
+export async function reopenGoogleBrowser() {
+  const { phase, googleAuthorizationUrl } = session.getState();
+  if (phase !== 'oauth' || !googleAuthorizationUrl) throw new Error('Start Google sign-in again.');
+  if (!await openGoogleBrowser(googleAuthorizationUrl)) throw new Error('Allow the sign-in browser window and try again.');
+}
+export async function updateAccountProfile(name: string) {
+  const epoch = captureAccountAccess();
+  const user = await cloudAuth.updateProfile(name);
+  assertAccountAccess(epoch);
+  session.setState({ user });
+}

@@ -26,5 +26,6 @@ import showcase from './showcase';
 import beginner from './beginner';
 import commerceV2 from './commerceV2';
 import financeV2 from './financeV2';
+import account from './account';
 
-export default { common, nav, onboarding, dashboard, sales, pos, quotations, customers, products, inventory, purchases, suppliers, payments, expenses, returns, accounts, reports, notifications, backup, importExport, settings, security, activity, search, showcase, beginner, commerceV2, financeV2 };
+export default { common, nav, onboarding, dashboard, sales, pos, quotations, customers, products, inventory, purchases, suppliers, payments, expenses, returns, accounts, reports, notifications, backup, importExport, settings, security, activity, search, showcase, beginner, commerceV2, financeV2, account };

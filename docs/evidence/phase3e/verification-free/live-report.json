@@ -1,0 +1,275 @@
+{
+  "realFirebase": true,
+  "realBackend": true,
+  "mockedResponses": false,
+  "checks": [
+    {
+      "name": "Login, registration and recovery render at 320px and 390px; Urdu login renders",
+      "passed": true
+    },
+    {
+      "name": "Signed-out financial deep link requires authentication",
+      "passed": true
+    },
+    {
+      "name": "Actual Firebase account is authenticated and remains unverified",
+      "passed": true
+    },
+    {
+      "name": "No verification or recovery email request was made",
+      "passed": true
+    },
+    {
+      "name": "Unverified hosted account automatically opens My businesses",
+      "passed": true
+    },
+    {
+      "name": "First cloud business creates its local SQLite workspace and opens the dashboard",
+      "passed": true
+    },
+    {
+      "name": "Actual expense form posts a PKR 15 transaction through production SQLite services",
+      "passed": true
+    },
+    {
+      "name": "Reload restores the same Firebase account and business membership",
+      "passed": true
+    },
+    {
+      "name": "Second business opens with its own empty local financial workspace",
+      "passed": true
+    },
+    {
+      "name": "Switching back restores the first business expense without mixing businesses",
+      "passed": true
+    },
+    {
+      "name": "Logout removes persisted Firebase credentials and protects financial deep links",
+      "passed": true
+    },
+    {
+      "name": "Independent Firebase account gets a different UUID, cannot read the first account businesses through hosted RLS, and cannot open its local SQLite workspace",
+      "passed": true
+    }
+  ],
+  "emailRequests": [],
+  "statuses": [
+    {
+      "path": "/v1/accounts:signInWithPassword",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/functions/v1/firebase-session",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/functions/v1/firebase-session",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/rpc/create_business",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/functions/v1/firebase-session",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/functions/v1/firebase-session",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/rpc/create_business",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:signInWithPassword",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/functions/v1/firebase-session",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/functions/v1/firebase-session",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "path": "/rest/v1/businesses",
+      "status": 200
+    }
+  ],
+  "browserErrorCount": 0,
+  "firebaseIdentity": {
+    "present": true,
+    "emailVerified": false
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "deployed": true,
+  "liveFirebaseUserAuthenticated": false,
+  "emailsSent": 0,
+  "checks": [
+    {
+      "name": "Unauthenticated exchange is denied",
+      "passed": true,
+      "status": 401
+    },
+    {
+      "name": "Forged Firebase bearer is rejected by live verification",
+      "passed": true,
+      "status": 401
+    },
+    {
+      "name": "Unlisted browser origin is denied",
+      "passed": true,
+      "status": 403
+    },
+    {
+      "name": "Allowed browser preflight has exact CORS origin",
+      "passed": true,
+      "status": 204
+    },
+    {
+      "name": "Development browser preflight permits the same localhost origin",
+      "passed": true,
+      "status": 204
+    },
+    {
+      "name": "Public client cannot reserve canonical identities",
+      "passed": true,
+      "status": 401
+    }
+  ]
+}

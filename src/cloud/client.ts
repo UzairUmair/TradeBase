@@ -1,7 +1,16 @@
 import type { CloudConfig } from './config';
 import type { CredentialStorage } from './storage';
+import { oauthCode, type OAuthPKCE } from './oauth';
+import type { ExternalAuthProvider } from './externalAuth';
+import { AuthFlowError, authDiagnostic } from './authDiagnostics';
 
-export type CloudUser = { id: string; email?: string };
+export type CloudUser = { id: string; email?: string; fullName?: string; providers?: string[]; emailConfirmedAt?: string };
+export type CloudBusiness = { id: string; name: string; currencyCode: string; ownerUserId: string; role: 'owner' | 'admin' | 'member'; archivedAt: string | null; version: number };
+export type CloudErrorCategory = 'network' | 'credentials' | 'rate-limited' | 'cancelled' | 'unknown';
+export function cloudErrorCategory(error: unknown): CloudErrorCategory {
+  if (error instanceof AuthError) return error.status === 0 ? 'network' : error.status === 429 ? 'rate-limited' : [400, 401, 403, 422].includes(error.status) ? 'credentials' : 'unknown';
+  return error instanceof Error && /cancelled/i.test(error.message) ? 'cancelled' : 'unknown';
+}
 export type CloudStatus = { optedIn: boolean; user: CloudUser | null };
 export type CloudAccountScope = { url: string; userId: string; revision: number };
 type Session = { access: string; refresh: string; expires: number };
@@ -24,8 +33,17 @@ function record(value: unknown): Json {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Cloud returned an invalid response.');
   return value as Json;
 }
-class AuthError extends Error {
-  constructor(public status: number) { super(status === 429 ? 'Cloud request rate limited. Try again later.' : 'Cloud request failed. Check your credentials, email confirmation and connection.'); }
+export class AuthError extends Error {
+  constructor(public status: number) { super(status === 0 ? 'Could not reach cloud authentication. Check your connection.' : status === 429 ? 'Cloud request rate limited. Try again later.' : 'Cloud request failed. Check your credentials, email confirmation and connection.'); }
+}
+function verifiedUser(user: Json): CloudUser {
+  if (typeof user.id !== 'string' || !user.id) throw new Error('Cloud user could not be verified.');
+  const metadata = user.user_metadata && typeof user.user_metadata === 'object' ? user.user_metadata as Json : {};
+  const app = user.app_metadata && typeof user.app_metadata === 'object' ? user.app_metadata as Json : {};
+  return { id: user.id, ...(typeof user.email === 'string' ? { email: user.email } : {}),
+    ...(typeof metadata.full_name === 'string' ? { fullName: metadata.full_name } : {}),
+    ...(Array.isArray(app.providers) ? { providers: app.providers.filter((p): p is string => typeof p === 'string') } : {}),
+    ...(typeof user.email_confirmed_at === 'string' ? { emailConfirmedAt: user.email_confirmed_at } : {}) };
 }
 
 // Keep the public authorized transport limited to the attachment module's exact
@@ -44,7 +62,18 @@ export class CloudAuthClient {
   private refreshFlight: Promise<void> | null = null;
   private storageQueue: Promise<void> = Promise.resolve();
   private listeners = new Set<() => void>();
-  constructor(private config: CloudConfig, private storage: CredentialStorage, private transport: CloudTransport = fetch, private pkce?: RecoveryPKCE) {}
+  private activeRequests = new Set<AbortController>();
+  private abortRequests() { this.activeRequests.forEach(controller => controller.abort()); this.activeRequests.clear(); }
+  private oauthProof: { verifier: string; generation: number; expires: number } | null = null;
+  private oauthRevision = 0;
+  private oauthPending = false;
+  private discardGoogleSignIn() { this.oauthProof = null; this.oauthPending = false; ++this.oauthRevision; }
+  // Keep the browser implementation unbound. Passing `fetch` directly as a
+  // callback makes some browser implementations reject the call because the
+  // function receives the wrong receiver when invoked as `this.transport(...)`.
+  constructor(private config: CloudConfig, private storage: CredentialStorage, private transport: CloudTransport = (input, init) => fetch(input, init), private pkce?: RecoveryPKCE, private oauth?: OAuthPKCE, private external?: ExternalAuthProvider) {
+    external?.subscribeSignedOut?.(() => { if (!this.session && !this.state.user) return; ++this.generation; this.abortRequests(); this.session = null; this.refreshFlight = null; this.publish(null); });
+  }
   getStatus = (): CloudStatus => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(user: CloudUser | null) { this.state = { ...this.state, user }; this.listeners.forEach((listener) => listener()); }
@@ -60,37 +89,51 @@ export class CloudAuthClient {
   }
   private async request(path: string, method: string, body?: Json, access?: string, rest = false): Promise<unknown> {
     const config = this.requireConfig();
-    let response: Response;
+    const controller = new AbortController();
+    this.activeRequests.add(controller);
     try {
-      response = await this.transport(`${config.url}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
+      let response: Response;
+      try { response = await this.transport(`${config.url}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
         method, headers: { apikey: config.key, 'Content-Type': 'application/json', ...(access ? { Authorization: `Bearer ${access}` } : {}) },
+        signal: controller.signal,
         credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
         ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-    } catch { throw new Error('Could not reach cloud authentication. Check your connection.'); }
-    // Never expose server bodies, tokens, request URLs or transport errors in UI/logs.
-    if (!response.ok) throw new AuthError(response.status);
-    if (response.status === 204) return {};
-    try { return await response.json(); } catch { throw new Error('Cloud returned an invalid response.'); }
+      }); } catch { if (controller.signal.aborted) throw new Error('Cloud operation cancelled.'); throw new AuthError(0); }
+      // Never expose server bodies, tokens, request URLs or transport errors in UI/logs.
+      if (!response.ok) throw new AuthError(response.status);
+      if (response.status === 204) return {};
+      try { return await response.json(); } catch { if (controller.signal.aborted) throw new Error('Cloud operation cancelled.'); throw new Error('Cloud returned an invalid response.'); }
+    } finally { this.activeRequests.delete(controller); }
   }
-  private async accept(data: Json, generation: number, guard?: () => void, expectedEmail?: string) {
+  private async accept(data: Json, generation: number, guard?: () => void, expectedEmail?: string, retainRotatedRefresh = false) {
     const check = () => { this.check(generation); guard?.(); };
     check();
     data = record(data);
     if (typeof data.access_token !== 'string' || !data.access_token || typeof data.refresh_token !== 'string' || !data.refresh_token || typeof data.expires_in !== 'number' || !Number.isFinite(data.expires_in) || data.expires_in <= 0) throw new Error('Cloud did not return a valid session.');
     const session: Session = { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000 };
-    const user = record(await this.request('/user', 'GET', undefined, session.access));
+    let user: Json;
+    try { authDiagnostic({ stage: 'supabase_session', state: 'started' }); user = record(await this.request('/user', 'GET', undefined, session.access)); authDiagnostic({ stage: 'supabase_session', state: 'succeeded' }); }
+    catch (error) {
+      if (retainRotatedRefresh && error instanceof AuthError && error.status === 0) {
+        check();
+        const config = this.requireConfig();
+        await this.persist(async () => { check(); await this.storage.write(JSON.stringify({ url: config.url, refresh: session.refresh })); });
+        check();
+      }
+      throw error;
+    }
     check();
     if (typeof user.id !== 'string' || !user.id) throw new Error('Cloud user could not be verified.');
+    if (this.external && record(data.user).id !== user.id) throw new Error('Cloud session account does not match the verified identity.');
     if (expectedEmail && (typeof user.email !== 'string' || user.email.toLowerCase() !== expectedEmail.toLowerCase())) throw new Error('Cloud confirmation account could not be verified.');
     const config = this.requireConfig();
     await this.persist(async () => {
       check();
-      await this.storage.write(JSON.stringify({ url: config.url, refresh: session.refresh }));
+      if (!this.external) await this.storage.write(JSON.stringify({ url: config.url, refresh: session.refresh }));
     });
     check();
     this.session = session;
-    this.publish({ id: user.id, ...(typeof user.email === 'string' ? { email: user.email } : {}) });
+    this.publish(this.external ? this.external.profile(verifiedUser(user)) : verifiedUser(user));
   }
   async optIn() {
     if (!this.config.enabled) throw new Error(this.config.reason);
@@ -99,8 +142,21 @@ export class CloudAuthClient {
   }
   async restore() {
     const config = this.requireConfig();
+    this.discardGoogleSignIn();
     this.discardPasswordRecovery();
     const generation = ++this.generation;
+    if (this.external) {
+      this.session = null; this.publish(null);
+      try {
+        const data = await this.external.restore();
+        this.check(generation);
+        if (data) await this.accept(data, generation);
+      } catch (error) {
+        if (generation === this.generation && error instanceof AuthError && [400, 401, 403, 404].includes(error.status)) await this.external.signOut();
+        throw error;
+      }
+      return;
+    }
     await this.persist(() => Promise.resolve());
     const saved = await this.storage.read();
     this.check(generation);
@@ -108,31 +164,228 @@ export class CloudAuthClient {
     let credential: Json;
     try { credential = record(JSON.parse(saved)); } catch { await this.persist(() => this.storage.clear()); throw new Error('Saved cloud credential is invalid. Sign in again.'); }
     if (credential.url !== config.url || typeof credential.refresh !== 'string') throw new Error('Sign in to the configured cloud project.');
-    try { await this.accept(await this.request('/token?grant_type=refresh_token', 'POST', { refresh_token: credential.refresh }) as Json, generation); }
-    catch (error) { if (generation === this.generation) { this.session = null; this.publish(null); await this.persist(() => this.storage.clear()); } throw error; }
+    try { await this.accept(await this.request('/token?grant_type=refresh_token', 'POST', { refresh_token: credential.refresh }) as Json, generation, undefined, undefined, true); }
+    catch (error) { if (generation === this.generation) { this.session = null; this.publish(null); if (!(error instanceof AuthError && (error.status === 0 || error.status >= 500 || error.status === 429))) await this.persist(() => this.storage.clear()); } throw error; }
   }
-  async authenticate(email: string, password: string, signup = false): Promise<'signed-in' | 'confirmation-required'> {
+  async authenticate(email: string, password: string, signup = false, fullName?: string, legacy?: { email: string; password: string }): Promise<'signed-in' | 'confirmation-required'> {
     this.requireConfig();
     if (!email.trim() || !password) throw new Error('Enter an email and password.');
+    this.discardGoogleSignIn();
     this.discardPasswordRecovery();
     const generation = ++this.generation;
     this.session = null;
     this.publish(null);
     await this.persist(() => this.storage.clear());
     this.check(generation);
-    const data = record(await this.request(signup ? '/signup' : '/token?grant_type=password', 'POST', { email: email.trim(), password }));
+    if (legacy && !this.external) throw new Error('Firebase linking is not enabled.');
+    const result = this.external ? await this.external.authenticate(email.trim(), password, signup, fullName, legacy)
+      : await this.request(signup ? '/signup' : '/token?grant_type=password', 'POST', { email: email.trim(), password, ...(signup && fullName?.trim() ? { data: { full_name: fullName.trim().slice(0, 200) } } : {}) });
+    this.check(generation);
+    if (this.external && result === null) throw new AuthFlowError('accountSetupFailed', 'canonical_identity', 'session_required');
+    const data = record(result);
     this.check(generation);
     if (signup && !data.access_token && (typeof data.id === 'string' || (data.user && typeof data.user === 'object'))) return 'confirmation-required';
-    await this.accept(data, generation);
+    try { await this.accept(data, generation); }
+    catch (error) {
+      if (!this.external) throw error;
+      this.check(generation);
+      throw error instanceof AuthFlowError ? error : new AuthFlowError('accountSetupFailed', 'canonical_identity', 'canonical_session_rejected', error instanceof AuthError ? error.status : undefined);
+    }
     return 'signed-in';
+  }
+  cancelGoogleSignIn = (): Promise<void> => {
+    this.oauthProof = null;
+    ++this.oauthRevision;
+    if (!this.oauthPending) return Promise.resolve();
+    this.oauthPending = false;
+    ++this.generation;
+    this.session = null;
+    this.publish(null);
+    // Queue deletion behind a possibly in-progress acceptance write.
+    return Promise.all([this.external?.signOut(), this.persist(() => this.storage.clear())]).then(() => undefined);
+  };
+  async beginGoogleSignIn(): Promise<string> {
+    const config = this.requireConfig();
+    if (this.external) {
+      await this.cancelGoogleSignIn();
+      this.discardPasswordRecovery();
+      const generation = ++this.generation;
+      this.oauthPending = true; this.session = null; this.publish(null);
+      const url = await this.external.beginGoogleSignIn();
+      this.check(generation);
+      return url;
+    }
+    if (!this.oauth) throw new Error('Google sign-in is not configured in this build.');
+    await this.cancelGoogleSignIn();
+    this.discardPasswordRecovery();
+    const revision = this.oauthRevision;
+    this.oauthPending = true;
+    const generation = ++this.generation;
+    this.refreshFlight = null;
+    this.session = null;
+    this.publish(null);
+    await this.persist(() => this.storage.clear());
+    let proof: { verifier: string; challenge: string };
+    try { proof = await this.oauth.createProof(); } catch { throw new Error('Secure Google sign-in could not start on this device.'); }
+    this.check(generation);
+    if (revision !== this.oauthRevision) throw new Error('Google sign-in cancelled.');
+    if (!/^[A-Za-z0-9._~-]{43,128}$/.test(proof.verifier) || !/^[A-Za-z0-9_-]{43}$/.test(proof.challenge)) throw new Error('Secure Google sign-in proof is invalid.');
+    this.oauthProof = { verifier: proof.verifier, generation, expires: Date.now() + 5 * 60 * 1000 };
+    return `${config.url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this.oauth.callback)}&code_challenge=${proof.challenge}&code_challenge_method=s256`;
+  }
+  async resumeGoogleSignIn(): Promise<boolean> {
+    this.requireConfig();
+    if (!this.external?.resumeGoogleSignIn || !await this.external.resumeGoogleSignIn()) return false;
+    this.discardPasswordRecovery();
+    ++this.generation;
+    this.oauthProof = null;
+    this.oauthPending = true;
+    this.refreshFlight = null;
+    this.session = null;
+    this.publish(null);
+    return true;
+  }
+  async completeGoogleSignIn(callback: string, legacy?: { email: string; password: string }): Promise<void> {
+    this.requireConfig();
+    if (this.external) {
+      if (!this.oauthPending) throw new Error('Start Google sign-in again.');
+      const generation = this.generation;
+      try { await this.accept(await this.external.completeGoogleSignIn(callback, legacy), generation); }
+      finally { if (generation === this.generation) this.oauthPending = false; }
+      return;
+    }
+    const proof = this.oauthProof;
+    if (!this.oauth || !proof || proof.expires <= Date.now() || proof.generation !== this.generation) {
+      this.oauthProof = null;
+      throw new Error('Start Google sign-in again in the original app or tab.');
+    }
+    const code = oauthCode(this.oauth.callback, callback);
+    this.oauthProof = null; // Consume before exchange; uncertain HTTP results are never replayed.
+    const revision = this.oauthRevision;
+    const check = () => { this.check(proof.generation); if (revision !== this.oauthRevision) throw new Error('Google sign-in cancelled.'); };
+    try {
+      const data = record(await this.request('/token?grant_type=pkce', 'POST', { auth_code: code, code_verifier: proof.verifier }));
+      check();
+      await this.accept(data, proof.generation, check);
+    } finally { if (revision === this.oauthRevision) this.oauthPending = false; }
+  }
+  prepareGoogleSignIn(): void {
+    if (!this.external?.prepareGoogleSignIn) return;
+    this.requireConfig();
+    this.oauthPending = true;
+    this.external.prepareGoogleSignIn();
+  }
+  async signInWithGoogle(): Promise<void> {
+    if (this.external) {
+      this.requireConfig();
+      if (this.oauth && !this.external.subscribeSignedOut) {
+        const url = await this.beginGoogleSignIn();
+        const generation = this.generation;
+        const result = await this.oauth.open(url, this.oauth.callback);
+        this.check(generation);
+        if (result.type !== 'success' || !result.url) { await this.cancelGoogleSignIn(); throw new Error('Google sign-in cancelled.'); }
+        await this.completeGoogleSignIn(result.url);
+        return;
+      }
+      const generation = ++this.generation;
+      this.session = null; this.publish(null);
+      this.oauthPending = true;
+      try { await this.accept(await this.external.signInWithGoogle(), generation); }
+      finally { if (generation === this.generation) this.oauthPending = false; }
+      return;
+    }
+    const url = await this.beginGoogleSignIn();
+    const proof = this.oauthProof;
+    let result: { type: string; url?: string };
+    try { result = await this.oauth!.open(url, this.oauth!.callback); }
+    catch { if (this.oauthProof === proof) await this.cancelGoogleSignIn(); throw new Error('Google sign-in browser could not open. Try again.'); }
+    if (this.oauthProof !== proof) throw new Error('Google sign-in cancelled.');
+    if (result.type !== 'success' || !result.url) { await this.cancelGoogleSignIn(); throw new Error('Google sign-in cancelled.'); }
+    await this.completeGoogleSignIn(result.url);
+  }
+  startGoogle = (): Promise<void> => this.signInWithGoogle();
+  completeGoogle = (callback: string, legacy?: { email: string; password: string }): Promise<void> => this.completeGoogleSignIn(callback, legacy);
+  completeGoogleOAuth = (callback: string): Promise<void> => this.completeGoogleSignIn(callback);
+  cancelGoogleOAuth = (): Promise<void> => this.cancelGoogleSignIn();
+  async updateProfile(fullName: string): Promise<CloudUser> {
+    if (!fullName.trim() || fullName.trim().length > 200) throw new Error('Enter a name of at most 200 characters.');
+    const scope = this.captureAccount();
+    await this.getUser();
+    this.assertAccount(scope);
+    if (this.external) { await this.external.updateProfile(fullName.trim()); this.assertAccount(scope); return this.getUser(); }
+    await this.request('/user', 'PUT', { data: { full_name: fullName.trim() } }, this.session!.access);
+    this.assertAccount(scope);
+    return this.getUser();
+  }
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    if (!currentPassword || newPassword.length < 8) throw new Error('Enter your current password and a new password of at least eight characters.');
+    const scope = this.captureAccount();
+    if (this.external) { await this.external.changePassword(currentPassword, newPassword); this.assertAccount(scope); return; }
+    const user = await this.getUser();
+    this.assertAccount(scope);
+    if (!user.email) throw new Error('A verified account email is required.');
+    const config = this.requireConfig();
+    let reauth: Json | null = null;
+    try {
+      reauth = record(await this.request('/token?grant_type=password', 'POST', { email: user.email, password: currentPassword }));
+      this.assertAccount(scope);
+      if (typeof reauth.access_token !== 'string' || !reauth.access_token || typeof reauth.expires_in !== 'number' || reauth.expires_in <= 0) throw new Error('Cloud did not return a valid session.');
+      const checked = verifiedUser(record(await this.request('/user', 'GET', undefined, reauth.access_token)));
+      this.assertAccount(scope);
+      if (checked.id !== scope.userId) throw new Error('Cloud account could not be verified.');
+      const updated = record(await this.request('/user', 'PUT', { password: newPassword }, reauth.access_token));
+      this.assertAccount(scope);
+      if (updated.id !== scope.userId) throw new Error('Password update could not be confirmed.');
+    } finally {
+      if (typeof reauth?.access_token === 'string' && reauth.access_token) await this.revokeRecoverySession(config, reauth.access_token);
+    }
+  }
+  async listBusinesses(): Promise<CloudBusiness[]> {
+    const scope = this.captureAccount();
+    await this.getUser();
+    this.assertAccount(scope);
+    // Query only the actor's active memberships; PostgREST embeds the exact FK
+    // business row and both tables still enforce their SELECT RLS policies.
+    const rows = await this.request(`/business_members?user_id=eq.${encodeURIComponent(scope.userId)}&active=eq.true&select=role,businesses(id,name,currency_code,owner_user_id,archived_at,version)&order=business_id.asc`, 'GET', undefined, this.session!.access, true);
+    this.assertAccount(scope);
+    if (!Array.isArray(rows)) throw new Error('Cloud returned an invalid business list.');
+    return rows.map((row) => {
+      const membership = record(row);
+      const business = record(membership.businesses);
+      if (!['owner', 'admin', 'member'].includes(String(membership.role)) || typeof business.id !== 'string' || typeof business.name !== 'string' || typeof business.currency_code !== 'string' || typeof business.owner_user_id !== 'string' || !(business.archived_at === null || typeof business.archived_at === 'string') || !Number.isSafeInteger(business.version) || (business.version as number) < 1) throw new Error('Cloud returned an invalid business list.');
+      return { id: business.id, name: business.name, currencyCode: business.currency_code, ownerUserId: business.owner_user_id, role: membership.role as CloudBusiness['role'], archivedAt: business.archived_at as string | null, version: business.version as number };
+    });
+  }
+  async setBusinessArchived(businessId: string, archived: boolean, expectedVersion: number, reason: string): Promise<number> {
+    if (!new RegExp(`^${attachmentUuid}$`).test(businessId) || typeof archived !== 'boolean' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || !reason.trim() || reason.trim().length > 1000) throw new Error('Enter a business, version and reason.');
+    const scope = this.captureAccount();
+    await this.getUser();
+    this.assertAccount(scope);
+    const version = await this.request('/rpc/set_business_archived', 'POST', { p_business_id: businessId, p_archived: archived, p_expected_version: expectedVersion, p_reason: reason.trim() }, this.session!.access, true);
+    this.assertAccount(scope);
+    if (!Number.isSafeInteger(version) || (version as number) < expectedVersion) throw new Error('Cloud returned an invalid business version. Refresh the business list.');
+    return version as number;
   }
   async requestPasswordRecovery(email: string): Promise<void> {
     this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) throw new Error('Enter a valid cloud email.');
     this.discardPasswordRecovery();
     const generation = this.generation;
-    await this.request('/recover', 'POST', { email: email.trim() });
+    if (this.external) await this.external.requestPasswordRecovery(email.trim());
+    else await this.request('/recover', 'POST', { email: email.trim() });
     this.check(generation);
+  }
+  async checkEmailConfirmation(): Promise<void> {
+    this.requireConfig();
+    if (!this.external) { await this.restore(); return; }
+    const generation = this.generation;
+    await this.accept(await this.external.checkEmailConfirmation(), generation);
+  }
+  async completeEmailVerification(proof: string): Promise<void> {
+    this.requireConfig();
+    if (!this.external) throw new Error('Firebase verification is not enabled.');
+    const generation = this.generation;
+    await this.accept(await this.external.completeEmailVerification(proof), generation);
   }
   async requestPKCEPasswordRecovery(email: string): Promise<void> {
     this.requireConfig();
@@ -183,12 +436,14 @@ export class CloudAuthClient {
     this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) throw new Error('Enter a valid cloud email.');
     const generation = this.generation;
-    await this.request('/resend', 'POST', { email: email.trim(), type: 'signup' });
+    if (this.external) await this.external.requestSignupConfirmation(email.trim());
+    else await this.request('/resend', 'POST', { email: email.trim(), type: 'signup' });
     this.check(generation);
   }
   async confirmSignup(email: string, code: string): Promise<void> {
     this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !/^\d{6}$/.test(code)) throw new Error('Enter your cloud email and six-digit signup confirmation code.');
+    this.discardGoogleSignIn();
     this.discardPasswordRecovery();
     const generation = ++this.generation;
     const confirmation = ++this.recoveryGeneration;
@@ -213,6 +468,12 @@ export class CloudAuthClient {
   }
   cancelPasswordRecovery = () => { ++this.recoveryGeneration; };
   async completePasswordRecovery(email: string, code: string, password: string): Promise<void> {
+    if (this.external) {
+      this.requireConfig();
+      if (this.state.user || this.session) throw new Error('Sign out before resetting a password.');
+      await this.external.completePasswordRecovery(email, code, password);
+      return;
+    }
     const { url, key } = this.requireConfig();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !/^\d{6}$/.test(code) || password.length < 8) throw new Error('Enter your email, six-digit recovery code and a new password of at least eight characters.');
     this.discardPasswordRecovery();
@@ -310,15 +571,19 @@ export class CloudAuthClient {
     const config = this.requireConfig();
     headers.set('apikey', config.key);
     headers.set('Authorization', `Bearer ${this.session!.access}`);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    this.activeRequests.add(controller);
     let response: Response;
     try {
       response = await this.transport(`${config.url}${path}`, {
-        method, headers, body, signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+        method, headers, body, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       });
     } catch {
       this.assertAccount(account);
       throw new Error(signal?.aborted ? 'Cloud attachment request cancelled.' : 'Cloud attachment transfer failed. Check your connection.');
-    }
+    } finally { this.activeRequests.delete(controller); signal?.removeEventListener('abort', abort); }
     this.assertAccount(account);
     if (signal?.aborted) throw new Error('Cloud attachment request cancelled.');
     // Preserve the original binary body and all HTTP statuses for reconciliation.
@@ -332,9 +597,14 @@ export class CloudAuthClient {
     if (!session) return Promise.reject(new Error('Sign in to cloud first.'));
     const generation = this.generation;
     const flight = (async () => {
-      try { await this.accept(await this.request('/token?grant_type=refresh_token', 'POST', { refresh_token: session.refresh }) as Json, generation); }
+      try { await this.accept(this.external ? await this.external.refresh() : await this.request('/token?grant_type=refresh_token', 'POST', { refresh_token: session.refresh }) as Json, generation, undefined, undefined, !this.external); }
       catch (error) {
-        if (generation === this.generation) { this.session = null; this.publish(null); await this.persist(() => this.storage.clear()); }
+        const transient = (error instanceof AuthError && (error.status === 0 || error.status >= 500 || error.status === 429)) ||
+          (error instanceof AuthFlowError && (['networkFailure', 'rateLimited'].includes(error.issue) || (error.status !== undefined && error.status >= 500)));
+        if (generation === this.generation && !transient) {
+          this.session = null; this.publish(null);
+          await Promise.all([this.external?.signOut(), this.persist(() => this.storage.clear())]);
+        }
         throw error;
       }
     })();
@@ -352,24 +622,36 @@ export class CloudAuthClient {
       const user = record(await this.request('/user', 'GET', undefined, this.session!.access));
       this.check(generation);
       if (typeof user.id !== 'string' || !user.id) throw new Error('Cloud user could not be verified.');
-      const verified = { id: user.id, ...(typeof user.email === 'string' ? { email: user.email } : {}) };
+      const verified = this.external ? this.external.profile(verifiedUser(user)) : verifiedUser(user);
       this.publish(verified);
       return verified;
     } catch (error) {
-      if (generation === this.generation) { this.publish(null); if (error instanceof AuthError && [401, 403].includes(error.status)) { this.session = null; await this.persist(() => this.storage.clear()); } }
+      if (generation === this.generation && error instanceof AuthError && [401, 403].includes(error.status)) {
+        this.session = null;
+        this.publish(null);
+        await Promise.all([this.external?.signOut(), this.persist(() => this.storage.clear())]);
+      }
       throw error;
     }
   }
   async signOut() {
+    this.discardGoogleSignIn();
     this.discardPasswordRecovery();
     const access = this.session?.access;
     const canRequest = this.config.enabled && this.state.optedIn;
+    const config = this.config.enabled ? { url: this.config.url, key: this.config.key } : null;
     ++this.generation;
+    this.abortRequests();
     this.refreshFlight = null;
     this.session = null;
     this.publish(null);
-    await this.persist(() => this.storage.clear());
-    if (canRequest && access) await this.request('/logout?scope=local', 'POST', undefined, access);
+    const cleanup = await Promise.allSettled([
+      this.external?.signOut(),
+      this.persist(() => this.storage.clear()),
+      canRequest && access && config ? this.revokeRecoverySession(config, access).then(result => { if (result !== 'revoked') throw new AuthError(0); }) : Promise.resolve(),
+    ]);
+    const failure = cleanup.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
   }
   async createSyntheticBusiness(name: string, currencyCode: string, operationId: string, expectedUserId?: string): Promise<string> {
     this.requireConfig();

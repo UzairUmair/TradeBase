@@ -1,1 +1,2 @@
-export { CloudAccountScreen as default } from '@/cloud/CloudAccountScreen';
+import { Redirect } from 'expo-router';
+export default function Screen() { return <Redirect href="/account/profile" />; }

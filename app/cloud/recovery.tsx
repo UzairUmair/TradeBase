@@ -1,1 +1,1 @@
-export { CloudRecoveryScreen as default } from '@/cloud/CloudRecoveryScreen';
+export { AccountRecoveryScreen as default } from '@/features/account/AccountRecoveryScreen';

@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-07",
+  "firebaseRuntimeEnabled": false,
+  "bridgeDeployed": false,
+  "liveFirebaseAcceptanceCompleted": false,
+  "syntheticHttpHandlerTests": { "passed": 19, "failed": 0 },
+  "sqlAcceptance": {
+    "backend": "local PostgreSQL",
+    "filesPassed": 14,
+    "isolatedFixture": "tradebase_test_firebase_2d989a72ea83"
+  },
+  "edgeFunctionTypecheckPassed": true,
+  "remaining": [
+    "Firebase runtime wiring",
+    "Google browser and native credential acquisition",
+    "Firebase email action completion and UI",
+    "Explicit existing-account linking UI",
+    "Hosted migrations and function deployment",
+    "Revocation of previously issued Supabase sessions",
+    "Live signup, verification and recovery delivery",
+    "Native device acceptance"
+  ]
+}

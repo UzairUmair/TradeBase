@@ -1,0 +1,13 @@
+# Offline account access policy
+
+An account-specific database is a storage boundary, not an authentication credential. Cold startup begins locked. Only the account coordinator may attach a project/account database after verifying the account online or accepting its valid account-bound offline receipt. The database layer accepts the explicit verified scope and never infers one from a filename, cached business, public environment setting, or legacy workspace.
+
+The coordinator's offline receipt policy is a maximum seven-day grant held in secure storage and bound to the project and account UUID. Receipt issuance, expiry, refresh, clock checks, and revocation handling belong to the coordinator. The database layer does not extend this grant or silently grant offline access when validation fails. No valid receipt means keep SQLite, attachment reads, and recovery archives locked until verification succeeds.
+
+Before SQLite attachment, pass the validated receipt identity as `{projectUrl,userId}` to `loadSecurityConfig(identity)`, `unlockWithPin(pin,identity)`, or `unlockWithBiometrics(identity)`. These select the account-specific SecureStore lock key. They do not consult the old global device lock or unlock another account. Recheck the coordinator epoch and receipt after awaiting unlock, then attach the matching account database. Default lock calls use the currently attached account and fail closed when detached.
+
+Offline access uses only previously verified memberships and businesses already initialized on this device. Install the receipt's authorized business IDs with `setAuthorizedBusinesses(ids)` before loading account business data. Membership revocation discovered online takes effect in the coordinator immediately; unexpected local businesses cause the database queue to fail closed. An inaccessible cloud business must not acquire an empty local ledger simply because it appears in cloud metadata.
+
+Sign-out, account replacement, verification failure, or offline authorization expiry requires clearing account/business stores and calling `detachAccountDatabase()`. It invalidates the generation synchronously, rejects queued work and stale results, and closes the previous connection after current writes drain. Existing files remain for the same account to reopen after verification. Account switching is not workspace deletion.
+
+The SQLite test fallback is limited to `NODE_ENV === 'test'` for existing isolated regression adapters. It is not an offline mode and no `EXPO_PUBLIC_*` switch enables it. Production-policy integration tests cover locked access and account switching independently of this fallback.

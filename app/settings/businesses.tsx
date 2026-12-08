@@ -1,2 +1,2 @@
-import { SettingsScreen } from '@/components/settings/SettingsScreen';
-export default function Screen() { return <SettingsScreen page='businesses' />; }
+import { Redirect } from 'expo-router';
+export default function Screen() { return <Redirect href="/businesses" />; }

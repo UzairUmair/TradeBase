@@ -1,0 +1,143 @@
+{
+  "realProvider": true,
+  "mockedIdentity": false,
+  "emailsSent": 0,
+  "checks": [
+    {
+      "name": "Configured production build presents enabled login",
+      "passed": true
+    },
+    {
+      "name": "Existing verified synthetic account A authenticates through actual Supabase password endpoint",
+      "passed": true
+    },
+    {
+      "name": "Cloud-only businesses show unavailable local history rather than writable empty records",
+      "passed": true
+    },
+    {
+      "name": "Logout returns to authentication",
+      "passed": true
+    },
+    {
+      "name": "Signed-out direct financial deep link redirects to sign-in",
+      "passed": true
+    },
+    {
+      "name": "Independent existing verified synthetic account B authenticates through actual Supabase",
+      "passed": true
+    },
+    {
+      "name": "Web reload drops memory-only session and requires login",
+      "passed": true
+    }
+  ],
+  "requestStatuses": [
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/token",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/token",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/logout",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/token",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/token",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/rest/v1/business_members",
+      "status": 200
+    },
+    {
+      "host": "rkwkthhdjbxkmypsvbic.supabase.co",
+      "path": "/rest/v1/business_members",
+      "status": 200
+    }
+  ],
+  "browserErrorCount": 0
+}
