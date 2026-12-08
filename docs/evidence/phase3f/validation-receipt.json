@@ -1,0 +1,36 @@
+{
+  "recorded_on": "2026-12-08",
+  "branch": "feature/supabase-readiness",
+  "base_commit": "447863cff32f311ce396a14973a0c6b85228f096",
+  "scope": "Phase 3F audit and recovery preparation; no destructive cleanup or sync acceptance",
+  "local": {
+    "application_tests": { "status": "PASS", "tests": 463, "suites": 37 },
+    "typescript": "PASS",
+    "expo_lint": "PASS",
+    "production_web_export": "PASS",
+    "native_sql": { "status": "PASS", "suites": 14, "migrations": "001-014", "database": "tradebase_test_firebase_ce07459a3a35", "auth_storage": "native test stand-ins" },
+    "committed_data_upgrade_runner": "PASS",
+    "bridge_and_header_checks": { "status": "PASS", "checks": 24, "transports": "controlled" },
+    "gateway_handler_checks": { "status": "PASS", "checks": 36, "transports": "controlled" },
+    "application_recovery": { "status": "PASS", "tables": 32, "rows": 484, "every_field_compared": true, "foreign_keys_verified": true, "function_definitions_matched": 65, "format_allowance": "reviewed leading indentation for nine 001 routines and CR/LF normalization", "hosted_auth_restored": false, "storage_service_restored": false },
+    "captured_records_upgrade_009_012": { "status": "PASS", "database": "tradebase_test_recovery_c0512d0e2171", "original_rows_fields_preserved": 484, "foreign_keys_rechecked": true },
+    "python_compile_and_node_syntax": "PASS",
+    "prospective_source_secret_scan": { "status": "PASS", "tool": "Gitleaks 8.30.1", "files": 844, "findings": 0, "scope": "all prospective tracked sources including publication receipt; default rules; existing exact unsigned role-test fixture allowances retained" }
+  },
+  "hosted": {
+    "project_ref": "rkwkthhdjbxkmypsvbic",
+    "catalog_and_integrity_audit": "PASS for enumerated observations; not full configuration or Auth disaster recovery",
+    "bridge_negative_preflight_checks": { "status": "PASS", "checks": 6, "new_live_firebase_user_login": false },
+    "financial_reports_and_isolation": { "status": "PASS", "checks": 19, "receipt": "hosted-financial-checks.json", "fixture": "retained synthetic golden and second account", "financial_writes": 0 },
+    "storage_byte_backup": { "status": "PASS", "bytes": 68, "sha256": "6b1048f8a6d40bac0b2954c18fefa40c4ea7a96120fc2e54b7317c0e43c2bbec", "encrypted_decryption_verified": true, "storage_writes": 0 },
+    "legacy_storage_revocation": "OPEN: historical strictRawFailure remains true; no membership-mutating rerun",
+    "auth_recovery_and_supported_revocation": "OPEN",
+    "gateway_and_009_012": "NOT DEPLOYED"
+  },
+  "deletions": 0,
+  "emails_sent": 0,
+  "paid_resources_added": 0,
+  "sync_implemented": false,
+  "gate_a_accepted": false,
+  "pilot_accepted": false
+}

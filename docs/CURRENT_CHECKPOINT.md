@@ -1,8 +1,86 @@
 # Current development checkpoint
 
-Updated December 8, 2026. Continue on `feature/account-multi-business`, based on UX
-head `bd0180f1c33568a9b99ba01d36159c37e8c7b465`. Preserve the existing stacked draft
-PRs #1/#2/#3; no merge, default-branch push, reset or destructive cleanup is authorized.
+Updated December 8, 2026. Continue Phase 3F on `feature/supabase-readiness`, created
+from clean authentication checkpoint `447863c`. Preserve stacked draft PRs #1–#4.
+No merge, default-branch push, reset, real-ledger upload or destructive cleanup is
+authorized. The exact destructive manifest is empty; no deletion approval is needed
+or requested for this audit-only result.
+
+## Phase 3F current state
+
+Published [draft PR #5](https://github.com/UzairUmair/TradeBase/pull/5) targets
+`feature/account-multi-business`. Tooling commit `4cfb05d` and report/evidence commit
+`faa8ef8` are pushed to `origin/feature/supabase-readiness`; this publication receipt
+follows separately. PRs #1–#4 remain open drafts/unmerged. The final prospective
+source scan includes 844 files and zero Gitleaks findings. No default branch was
+changed. See [publication receipt](evidence/phase3f/publication-receipt.json).
+
+Read [resource inventory](SUPABASE_RESOURCE_INVENTORY.md),
+[cleanup/recovery report and A–O matrix](SUPABASE_CLEANUP_REPORT.md), and
+[pre-sync readiness](PRE_SYNC_READINESS.md). Hosted Chrome inspection found 32
+application tables, 65 routines, 207 constraints, 76 indexes, 42 application
+triggers, 47 policies, 187 selected table grants and 890 dependency edges. Managed
+objects are separately enumerated. All 25 public tables have RLS; the audit found
+zero anonymous application-table privileges, direct client financial-write grants,
+invalid indexes, unvalidated constraints or aggregate financial/ownership violations.
+
+Retain all seven Auth accounts, four Firebase mappings/reservations, 15 businesses,
+17 memberships, historical migrations, the private bucket and sole 68-byte object.
+Four businesses have exact regression-fixture provenance; eleven lack equivalent
+fixture provenance and remain protected. No safe cleanup candidate was established.
+No hosted definitions, application records, memberships or Storage bytes changed.
+Ordinary supported-API audit logins/downloads/reports and session logout occurred;
+zero emails were sent. No new project, paid feature or billing change occurred.
+
+Exact catalog and all 484 application records across 32 tables were encrypted with
+current-user Windows DPAPI outside Git. All 65 routine digests verify against the
+server; source comparison allows only reviewed indentation in nine 001 routines
+and line endings. Recovery into new local PostgreSQL verified every row/field and
+all application FKs. A second local rehearsal applied 009–012 to restored hosted
+records and preserved every original field/FK: `tradebase_test_recovery_c0512d0e2171`.
+The sole Storage object was downloaded through its API, encrypted and independently
+decrypted/hash-checked. These are not full hosted Auth/Storage disaster recovery:
+Auth consists only of ID/email stubs, Storage restore is unexecuted, configuration/
+secret recreation and portable DPAPI recovery remain unverified. Keep the local
+restored plaintext working databases behind the retained cluster's ACL/password.
+
+Private folder: approved `Temp/opencode/phase3f-private`, protected ACL. Scripts
+under `scripts/phase3f/` contain no captures. The owned loopback capture sink was
+stopped and all five owned Chrome audit tabs closed. Restart only when needed. Capture exact result-cell
+`textContent`, never `innerText` (which collapses definition whitespace).
+
+Hosted migrations remain 001–008 + Firebase definitions with only the two
+dashboard-generated history records described below. 009–012 and the gateway
+remain undeployed. Do not blindly replay history. Historical 014 directly deletes
+managed `auth.sessions`; it is now an explicit supported-API compliance blocker.
+Preserve 014/tests; replace it in a new reviewed migration plus supported Auth
+administrative orchestration before hosted revocation acceptance. No such managed
+mutation was invoked during this audit.
+
+Legacy Storage reused-URL revocation still has retained `strictRawFailure=true`;
+the fixture/regression was preserved and not rerun through membership mutations.
+The prospective protected-object gateway does not revoke previously downloaded
+bytes. Restricted roles and PowerSync remain inactive. No sync implementation,
+Gate A, native acceptance or pilot acceptance is claimed.
+
+Fresh Phase 3F baseline checks: 463 tests/37 suites, TypeScript, Expo lint, web
+export, all 14 native SQL suites (`tradebase_test_firebase_ce07459a3a35`), upgrade
+runner, bridge/header checks and 36 gateway handler checks passed. Six fresh hosted
+bridge denial/preflight checks passed. Fresh hosted golden report checks passed
+exact financial constants, server reconciliation and account/anonymous denial;
+see `docs/evidence/phase3f/hosted-financial-checks.json`. No financial command was
+posted for that run. Native/Google/recovery acceptance remains open. Firebase
+Console still denies current Google-account project access; recovery needs a
+specifically authorized recipient/inbox before any email request.
+
+Supabase usage shows Free, no exceeded quotas: dashboard 28.68 MB versus SQL
+14,644,915 bytes (different scope/timing), application relations 1,835,008 bytes.
+No exact duplicate indexes; 28 strict FK-index diagnostics need measured plans.
+Zero disk released and zero cost savings claimed. Next work is supported Auth
+recovery/revocation, reviewed history/gateway rollout, parity/transport contract
+closure and genuine Google/native/device evidence within their existing gates.
+
+## Phase 3E retained implementation and acceptance
 
 Firebase is now the sole active interactive provider. Missing config fails closed.
 Ordinary signup/login/restoration accepts unverified email, sends no automatic
