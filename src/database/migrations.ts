@@ -5,6 +5,7 @@
  */
 import { attachmentMigration } from './attachmentMigration';
 import { catalogVariantsMigration } from './catalogVariantsSchema';
+import { syncMigration } from './syncMigration';
 
 export interface Migration {
   version: number;
@@ -915,4 +916,5 @@ export const migrations: readonly Migration[] = [
   },
   attachmentMigration,
   catalogVariantsMigration,
+  syncMigration,
 ];

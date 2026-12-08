@@ -38,7 +38,7 @@ export async function postPurchase(input: PurchaseInput): Promise<PostedPurchase
   if (input.dueDate && input.dueDate < input.transactionDate) throw new Error('Due date cannot precede the purchase date.');
   return inWriteTransaction(async (tx) => {
     const now = new Date().toISOString();
-    const completed = await beginOperation(tx, { businessId: input.businessId, operationId: input.operationId, operationType: 'purchase.post', now });
+    const completed = await beginOperation(tx, { businessId: input.businessId, operationId: input.operationId, operationType: 'purchase.post', now, payload: input });
     if (completed?.state === 'completed') return parseSaved<PostedPurchase>(completed.resultJson);
     await assertPostingDateOpen(tx, input);
     const business = await tx.getFirstAsync<{ currencyCode: string }>('SELECT currency_code AS currencyCode FROM businesses WHERE id=? AND archived_at IS NULL', input.businessId);

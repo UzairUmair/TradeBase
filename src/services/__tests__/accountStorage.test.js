@@ -8,7 +8,7 @@ jest.mock('@/database/client', () => {
     assertAccountScope: scope => { if (current?.generation !== scope.generation) throw new Error('Account changed'); },
   };
 });
-jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID(), CryptoDigestAlgorithm: { SHA256: 'sha256' }, digestStringAsync: async (_, text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex') }));
 jest.mock('expo-document-picker', () => ({}));
 jest.mock('expo-sharing', () => ({}));
 jest.mock('expo-file-system', () => {

@@ -23,7 +23,7 @@ export async function createOrUpdateParty(businessId: string, kind: 'customer' |
   const value = normalizedParty(input);
   return inWriteTransaction(async (tx) => {
     const now = new Date().toISOString();
-    const saved = await beginOperation(tx, { businessId, operationId, operationType: `${kind}.${id ? 'update' : 'create'}`, now });
+    const saved = await beginOperation(tx, { businessId, operationId, operationType: `${kind}.${id ? 'update' : 'create'}`, now, payload: { kind, id, input: value } });
     if (saved?.entityId) return saved.entityId;
     const entityId = id ? (await updateParty(tx, businessId, kind, id, value), id) : await insertParty(tx, businessId, kind, value);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: `${kind}.${id ? 'updated' : 'created'}`, entityType: kind, entityId, summary: { name: value.name.trim() }, now });
@@ -36,7 +36,7 @@ export async function removeParty(businessId: string, kind: 'customer' | 'suppli
   await inWriteTransaction(async (tx) => {
     const operationId = newUuid();
     const now = new Date().toISOString();
-    await beginOperation(tx, { businessId, operationId, operationType: `${kind}.archive`, now });
+    await beginOperation(tx, { businessId, operationId, operationType: `${kind}.archive`, now, payload: { kind, id } });
     await archiveParty(tx, businessId, kind, id);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: `${kind}.archived`, entityType: kind, entityId: id, now });
     await completeOperation(tx, { businessId, operationId, entityType: kind, entityId: id, now });
@@ -47,7 +47,7 @@ export async function createOrUpdateCatalogItem(businessId: string, input: Catal
   const value = normalizedCatalog(input);
   return inWriteTransaction(async (tx) => {
     const now = new Date().toISOString();
-    const saved = await beginOperation(tx, { businessId, operationId, operationType: `catalog.${id ? 'update' : 'create'}`, now });
+    const saved = await beginOperation(tx, { businessId, operationId, operationType: `catalog.${id ? 'update' : 'create'}`, now, payload: { id, input: value } });
     if (saved?.entityId) return saved.entityId;
     const entityId = id ? (await updateCatalogItem(tx, businessId, id, value), id) : await insertCatalogItem(tx, businessId, value);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: `catalog.${id ? 'updated' : 'created'}`, entityType: value.itemType, entityId, summary: { name: value.name.trim(), sku: value.sku?.trim() ?? '' }, now });
@@ -65,7 +65,7 @@ export async function listManagedParties(businessId: string, kind: 'customer' | 
 export async function restoreArchivedParty(businessId: string, kind: 'customer' | 'supplier', id: string): Promise<void> {
   await inWriteTransaction(async tx => {
     const operationId = newUuid(); const now = new Date().toISOString();
-    await beginOperation(tx, { businessId, operationId, operationType: `${kind}.restore`, now });
+    await beginOperation(tx, { businessId, operationId, operationType: `${kind}.restore`, now, payload: { kind, id } });
     await restoreParty(tx, businessId, kind, id);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: `${kind}.restored`, entityType: kind, entityId: id, now });
     await completeOperation(tx, { businessId, operationId, entityType: kind, entityId: id, now });
@@ -80,10 +80,10 @@ export async function createUnit(businessId: string, nameInput: string, shortInp
   return createOrUpdateUnit(businessId, { name: nameInput, shortName: shortInput });
 }
 
-async function masterMutation(businessId: string, entityType: string, action: string, operationId: string, work: (tx: DatabaseTransaction) => Promise<string>): Promise<string> {
+async function masterMutation(businessId: string, entityType: string, action: string, operationId: string, payload: unknown, work: (tx: DatabaseTransaction) => Promise<string>): Promise<string> {
   return inWriteTransaction(async tx => {
     const now = new Date().toISOString();
-    const saved = await beginOperation(tx, { businessId, operationId, operationType: `${entityType}.${action}`, now });
+    const saved = await beginOperation(tx, { businessId, operationId, operationType: `${entityType}.${action}`, now, payload });
     if (saved?.entityId) return saved.entityId;
     if (!await tx.getFirstAsync('SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId)) throw new Error('The business is unavailable.');
     const entityId = await work(tx);
@@ -94,22 +94,22 @@ async function masterMutation(businessId: string, entityType: string, action: st
 }
 
 export function archiveCatalogItem(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'catalog', 'archive', operationId, async tx => { await setCatalogArchived(tx, businessId, id, true); return id; });
+  return masterMutation(businessId, 'catalog', 'archive', operationId, { id }, async tx => { await setCatalogArchived(tx, businessId, id, true); return id; });
 }
 export function restoreCatalogItem(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'catalog', 'restore', operationId, async tx => { await setCatalogArchived(tx, businessId, id, false); return id; });
+  return masterMutation(businessId, 'catalog', 'restore', operationId, { id }, async tx => { await setCatalogArchived(tx, businessId, id, false); return id; });
 }
 export function createOrUpdateCategory(businessId: string, input: { name: string; kind: CategoryKind }, id?: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'category', id ? 'update' : 'create', operationId, tx => saveCategory(tx, businessId, input, id));
+  return masterMutation(businessId, 'category', id ? 'update' : 'create', operationId, { id, input }, tx => saveCategory(tx, businessId, input, id));
 }
 export function archiveCategory(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'category', 'archive', operationId, async tx => { await setCategoryArchived(tx, businessId, id, true); return id; });
+  return masterMutation(businessId, 'category', 'archive', operationId, { id }, async tx => { await setCategoryArchived(tx, businessId, id, true); return id; });
 }
 export function restoreCategory(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'category', 'restore', operationId, async tx => { await setCategoryArchived(tx, businessId, id, false); return id; });
+  return masterMutation(businessId, 'category', 'restore', operationId, { id }, async tx => { await setCategoryArchived(tx, businessId, id, false); return id; });
 }
 export function createOrUpdateUnit(businessId: string, input: { name: string; shortName: string }, id?: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'unit', id ? 'update' : 'create', operationId, tx => saveUnit(tx, businessId, input, id));
+  return masterMutation(businessId, 'unit', id ? 'update' : 'create', operationId, { id, input }, tx => saveUnit(tx, businessId, input, id));
 }
 
 export interface ManagedCatalogItem { id: string; name: string; sku: string; itemType: 'product' | 'service'; archivedAt: string | null }
@@ -126,7 +126,7 @@ export async function getCatalogEditorItem(businessId: string, id: string): Prom
 }
 
 export function assignPartyCategory(businessId: string, kind: 'customer' | 'supplier', id: string, categoryId: string | null, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, kind, 'category', operationId, async tx => {
+  return masterMutation(businessId, kind, 'category', operationId, { id, categoryId, kind }, async tx => {
     if (categoryId && !await tx.getFirstAsync('SELECT id FROM categories WHERE business_id=? AND id=? AND kind=? AND archived_at IS NULL', businessId, categoryId, kind)) throw new Error('The selected category is unavailable for this contact type in this business.');
     const table = kind === 'customer' ? 'customers' : 'suppliers';
     const result = await tx.runAsync(`UPDATE ${table} SET category_id=?,updated_at=?,version=version+1 WHERE business_id=? AND id=? AND archived_at IS NULL`, categoryId, new Date().toISOString(), businessId, id);
@@ -136,7 +136,7 @@ export function assignPartyCategory(businessId: string, kind: 'customer' | 'supp
 }
 
 export function createProductVariant(businessId: string, parentId: string, input: ProductVariantInput, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'product_variant', 'create', operationId, tx => insertProductVariant(tx, businessId, parentId, input));
+  return masterMutation(businessId, 'product_variant', 'create', operationId, { parentId, input }, tx => insertProductVariant(tx, businessId, parentId, input));
 }
 
 export interface ManagedProductVariant {
@@ -167,7 +167,7 @@ export async function getDocumentPreferences(businessId: string): Promise<Docume
 }
 
 export function saveDocumentPreferences(businessId: string, input: { defaultPaymentMethod: StoredPaymentMethod; defaultTaxRateBps: number; prefixes: Record<string, string> }, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'business_preferences', 'update', operationId, async tx => {
+  return masterMutation(businessId, 'business_preferences', 'update', operationId, input, async tx => {
     if (!storedPaymentMethods.includes(input.defaultPaymentMethod)) throw new Error('Choose a supported payment method.');
     if (!Number.isSafeInteger(input.defaultTaxRateBps) || input.defaultTaxRateBps < 0 || input.defaultTaxRateBps > 10000) throw new Error('Tax must be between 0% and 100%.');
     const prefixes = Object.entries(input.prefixes).map(([type, prefix]) => [type, prefix.trim().toUpperCase()] as const);

@@ -75,7 +75,7 @@ export async function postInvoiceInTransaction(tx: DatabaseTransaction, input: I
     const journal = await postJournal(tx, { ...input, description: `Invoice ${number}`, sourceType: 'invoice', sourceId: id, lines: journalLines, now });
     const result: PostedInvoice = { id, number, totalMinor: totals.totalMinor, costMinor, journalId: journal.id };
     if (input.cashAccountId) {
-      const payment = await postPaymentInTransaction(tx, { ...input, operationId: newUuid(), direction: 'in', partyId: input.customerId, financialAccountId: input.cashAccountId, amountMinor: totals.totalMinor, method: 'cash', note: `Cash sale ${number}`, allocations: [{ documentId: id, amountMinor: totals.totalMinor }] });
+      const payment = await postPaymentInTransaction(tx, { ...input, operationId: newUuid(), parentOperationId: input.operationId, direction: 'in', partyId: input.customerId, financialAccountId: input.cashAccountId, amountMinor: totals.totalMinor, method: 'cash', note: `Cash sale ${number}`, allocations: [{ documentId: id, amountMinor: totals.totalMinor }] });
       result.paymentId = payment.id;
     }
     await finishPosting(tx, input, 'invoice.posted', 'invoice', result, now);

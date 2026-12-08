@@ -37,7 +37,7 @@ jest.mock('expo-sqlite', () => {
     __cleanupForTest: () => { native.close(); fs.rmSync(directory, { recursive: true }); },
   };
 });
-jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID(), CryptoDigestAlgorithm: { SHA256: 'sha256' }, digestStringAsync: async (_, text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex') }));
 
 const { createBusiness, getActiveBusinessId, listBusinesses, switchBusiness, updateBusiness } = require('@/services/businessService');
 const { recordOwnerContribution } = require('@/services/capitalService');

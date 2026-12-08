@@ -93,7 +93,7 @@ async function correctInTransaction(tx: DatabaseTransaction, input: CorrectionIn
       // The schema permits one journal per operation. Allocation reversals use
       // child operations committed in this same transaction and parent result.
       const operationId = index === 0 ? input.operationId : newUuid();
-      if (index > 0) await beginOperation(tx, { ...input, operationId, operationType: `correction.journal:${input.operationId}:${journals[index]!.id}`, now });
+      if (index > 0) await beginOperation(tx, { ...input, operationId, parentOperationId: input.operationId, operationType: `correction.journal:${input.operationId}:${journals[index]!.id}`, now, payload: { ...input, journalId: journals[index]!.id } });
       const reversal = await postJournal(tx, { ...input, operationId, now, description: input.reason.trim(), sourceType: 'transaction_correction', sourceId: input.originalId, reversalOfId: journals[index]!.id, lines: reverseJournalLines(allLines[index]!) });
       if (index > 0) await completeOperation(tx, { ...input, operationId, entityType: 'journal', entityId: reversal.id, result: { ...reversal, parentOperationId: input.operationId }, now });
       journalIds.push(reversal.id);
@@ -142,7 +142,7 @@ async function retainCustomerAdvance(tx: DatabaseTransaction, input: CorrectionI
   if (later) throw new Error('Later customer activity prevents safe cancellation with retained advance.');
   // Reverse the old receipt (and any allocation journal), retain every allocation
   // row as history, then replace the exact cash amount/account with an advance.
-  await correctInTransaction(tx, { businessId: input.businessId, operationId: newUuid(), transactionDate: input.transactionDate, originalType: 'payment', originalId: receipt.id, reason: `Retain customer advance: ${input.reason.trim()}` }, { accountId: receipt.accountId, amountMinor: receipt.amount });
-  const replacement = await postPaymentInTransaction(tx, { businessId: input.businessId, operationId: newUuid(), transactionDate: input.transactionDate, direction: 'in', partyId: invoice.customerId, financialAccountId: receipt.accountId, amountMinor: receipt.amount, method: receipt.method, note: `Advance retained from cancelled invoice ${input.originalId}; replaces receipt ${receipt.id}. ${input.reason.trim()}` });
+  await correctInTransaction(tx, { businessId: input.businessId, operationId: newUuid(), parentOperationId: input.operationId, transactionDate: input.transactionDate, originalType: 'payment', originalId: receipt.id, reason: `Retain customer advance: ${input.reason.trim()}` }, { accountId: receipt.accountId, amountMinor: receipt.amount });
+  const replacement = await postPaymentInTransaction(tx, { businessId: input.businessId, operationId: newUuid(), parentOperationId: input.operationId, transactionDate: input.transactionDate, direction: 'in', partyId: invoice.customerId, financialAccountId: receipt.accountId, amountMinor: receipt.amount, method: receipt.method, note: `Advance retained from cancelled invoice ${input.originalId}; replaces receipt ${receipt.id}. ${input.reason.trim()}` });
   return { retainedAdvanceMinor: receipt.amount, replacementPaymentId: replacement.id };
 }

@@ -3,7 +3,7 @@ import { newUuid } from '@/database/ids';
 import { DomainError } from '@/domain/errors';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
 
-export interface PostingContext { businessId: string; operationId: string; transactionDate: string }
+export interface PostingContext { businessId: string; operationId: string; transactionDate: string; /** Internal compound-command child, never dispatched independently. */ parentOperationId?: string }
 
 export function assertDate(value: string): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) throw new Error('Enter a valid transaction date.');
@@ -21,7 +21,7 @@ export async function assertPostingDateOpen(tx: DatabaseTransaction, input: Pick
 }
 
 export async function startPosting<T>(tx: DatabaseTransaction, input: PostingContext, action: string, now: string): Promise<{ saved?: T; currencyCode: string }> {
-  const completed = await beginOperation(tx, { ...input, operationType: action, now });
+  const completed = await beginOperation(tx, { ...input, operationType: action, now, payload: input });
   if (completed?.state === 'completed') {
     if (!completed.resultJson) throw new Error('Completed operation is missing its result.');
     return { saved: JSON.parse(completed.resultJson) as T, currencyCode: '' };

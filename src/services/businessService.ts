@@ -1,7 +1,7 @@
 import { newUuid } from '@/database/ids';
 import { inReadTransaction, inWriteTransaction } from '@/database/client';
 import { DomainError } from '@/domain/errors';
-import { appendAudit, completeOperation } from '@/repositories/operationRepository';
+import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
 
 export interface CreateBusinessInput {
   /** Internal canonical initialization: use only for an explicitly created, confirmed business. */
@@ -126,10 +126,7 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
       stored.currencyCode, stored.timezone, stored.invoicePrefix, stored.defaultTaxRateBps, stored.fiscalYearStart,
       stored.invoiceNotes, stored.terms, stored.logoUri, now, now,
     );
-    await tx.runAsync(
-      `INSERT INTO operations (id,business_id,operation_type,state,created_at) VALUES (?,?,?,'started',?)`,
-      operationId, id, 'business.create', now,
-    );
+    await beginOperation(tx, { businessId: id, operationId, operationType: 'business.create', now, payload });
 
     const accountIds = new Map<string, string>();
     for (const [code, accountName, type, normalSide, systemKey] of ACCOUNT_SEEDS) {
@@ -230,7 +227,7 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch): 
     if (!current) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
     const operationId = newUuid();
     const now = new Date().toISOString();
-    await tx.runAsync('INSERT INTO operations (id,business_id,operation_type,state,created_at) VALUES (?,?,? ,\'started\',?)', operationId, businessId, 'business.update', now);
+    await beginOperation(tx, { businessId, operationId, operationType: 'business.update', now, payload: patch });
     const normalized: BusinessPatch = { ...patch };
     if (normalized.name !== undefined) normalized.name = normalized.name.trim();
     if (normalized.ownerName !== undefined) normalized.ownerName = normalized.ownerName.trim();
