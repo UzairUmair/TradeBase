@@ -8,6 +8,13 @@ or requested for this audit-only result.
 
 ## Phase 3F current state
 
+Published [draft PR #5](https://github.com/UzairUmair/TradeBase/pull/5) targets
+`feature/account-multi-business`. Tooling commit `4cfb05d` and report/evidence commit
+`faa8ef8` are pushed to `origin/feature/supabase-readiness`; this publication receipt
+follows separately. PRs #1–#4 remain open drafts/unmerged. The final prospective
+source scan includes 844 files and zero Gitleaks findings. No default branch was
+changed. See [publication receipt](evidence/phase3f/publication-receipt.json).
+
 Read [resource inventory](SUPABASE_RESOURCE_INVENTORY.md),
 [cleanup/recovery report and A–O matrix](SUPABASE_CLEANUP_REPORT.md), and
 [pre-sync readiness](PRE_SYNC_READINESS.md). Hosted Chrome inspection found 32

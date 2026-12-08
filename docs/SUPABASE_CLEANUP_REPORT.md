@@ -155,7 +155,7 @@ revoked. See [revocation policy](STORAGE_REVOCATION_POLICY.md).
 
 | Category | Result and practical boundary |
 | --- | --- |
-| A — Repository | Dedicated `feature/supabase-readiness` from clean `447863c`; existing stacked drafts preserved; no default-branch push/merge |
+| A — Repository | Dedicated `feature/supabase-readiness` from clean `447863c`; published [draft PR #5](https://github.com/UzairUmair/TradeBase/pull/5) targets authentication branch; existing stacked drafts preserved; no default-branch push/merge |
 | B — Inventory | Application definitions/dependencies and managed object register captured; config/Auth recovery limits explicit |
 | C — Cleanup | Empty manifest; zero deletions; no candidate eligible for approval |
 | D — Preserved resources | Seven accounts, 15 businesses, all financial history, four regression fixtures, one bucket/object, all migrations/guards |

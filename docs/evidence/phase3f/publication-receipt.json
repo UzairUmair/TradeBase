@@ -1,0 +1,24 @@
+{
+  "published_on": "2026-12-08",
+  "repository": "UzairUmair/TradeBase",
+  "branch": "feature/supabase-readiness",
+  "base_branch": "feature/account-multi-business",
+  "base_commit": "447863cff32f311ce396a14973a0c6b85228f096",
+  "draft_pr": "https://github.com/UzairUmair/TradeBase/pull/5",
+  "verified_open_and_draft": true,
+  "implementation_commits": [
+    "4cfb05ddeb74213d523b311b91452bb5ad30ca4b",
+    "faa8ef8fde10a0b99f86a9ec8399a837b7b22d51"
+  ],
+  "prior_draft_prs_preserved": [1, 2, 3, 4],
+  "force_push": false,
+  "default_branch_changed": false,
+  "merged": false,
+  "hosted_cleanup_executed": false,
+  "deletion_manifest_entries": 0,
+  "gate_a_accepted": false,
+  "pilot_accepted": false,
+  "owned_capture_sink_stopped": true,
+  "owned_audit_tabs_closed": 5,
+  "note": "This publication/checkpoint receipt follows the two implementation commits in its own documentation commit."
+}
