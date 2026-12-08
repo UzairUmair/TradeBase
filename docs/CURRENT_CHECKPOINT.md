@@ -1,6 +1,30 @@
 # Current development checkpoint
 
-Updated December 8, 2026. Continue Phase 3F on `feature/supabase-readiness`, created
+## Phase 4 local foundation — December 8, 2026
+
+Current branch: `feature/sync-foundation`, based on Phase 3F `6dbf4ad`. Prior
+draft PRs #1–#5 remain preserved. The SQLite outbox, atomic posting/master capture,
+bounded worker, controlled transport boundary, event scheduler and durable
+English/Urdu status are implemented. All hosted financial sync eligibility is
+empty. This is not completed automatic cross-device sync.
+
+Read [Phase 4 A–O status](PHASE4_COMPLETION_REPORT.md),
+[architecture](AUTOMATIC_SYNC_ARCHITECTURE.md),
+[coverage](PHASE4_COMMAND_COVERAGE.md) and
+[local test/performance evidence](PHASE4_SYNC_TEST_REPORT.md).
+Next engineering: production command/child-ID mapping and reconciliation, server
+billing-device enrollment/transfer, monotonic incremental downloads and authorized
+fresh-device hydration. Preserve unfinished local/archive/attachment/backup-version
+coverage and hosted Auth/history/gateway/native blockers as separate open items.
+
+Final implementation validation: **499 tests / 41 suites**, TypeScript, Expo lint,
+production web export, six Python SQLite schema checks and whitespace checks pass.
+The browser smoke check verified only signed-out deep-link protection. No hosted,
+Android or iOS synchronization acceptance is claimed.
+
+The remaining sections preserve the Phase 3F publication and recovery evidence.
+
+Historical Phase 3F checkpoint, December 8, 2026: `feature/supabase-readiness`, created
 from clean authentication checkpoint `447863c`. Preserve stacked draft PRs #1–#4.
 No merge, default-branch push, reset, real-ledger upload or destructive cleanup is
 authorized. The exact destructive manifest is empty; no deletion approval is needed

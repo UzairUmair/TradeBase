@@ -1,5 +1,12 @@
 # Production release blockers
 
+> December 8 Phase 4 update: the user has authorized local foundation engineering.
+> A SQLite outbox, bounded worker and durable status are now implemented; see
+> [A–O status](PHASE4_COMPLETION_REPORT.md). The older Phase 4A PowerSync owner gate
+> below does not block that local work. Hosted activation remains gated, with zero
+> eligible businesses. Command mappings, server device authorization, incremental
+> downloads and fresh-device hydration remain unfinished engineering.
+
 Status: 2026-12-04, Phase 3B implementation and development acceptance in progress. Production cloud, sync, migration, recovery and native release acceptance remain **NOT ACCEPTED**. See the [A–N report](PHASE3B_ACCEPTANCE.md) for the integrated implementation status. Existing local/SQL checks do not establish actual service or native results.
 
 | Gate | Evidence required to close | Current disposition |

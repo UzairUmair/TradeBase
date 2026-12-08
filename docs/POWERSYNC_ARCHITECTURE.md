@@ -1,5 +1,10 @@
 # PowerSync architecture contract
 
+> Phase 4 decision, December 8: use the existing SQLite command outbox and
+> controlled transport for the implemented foundation. No PowerSync package or
+> service is connected. The projection design below is retained as a historical
+> proposal for future download review; see [current decision](AUTOMATIC_SYNC_ARCHITECTURE.md).
+
 Status: researched 2026-12-04; future technical decision, **NOT IMPLEMENTED / NOT ACCEPTED**. [Phase 4A](PRODUCTION_RELEASE_BLOCKERS.md) requires cloud service acceptance plus explicit owner authorization of a specific PowerSync environment before implementation or connection.
 
 ## Storage and authority
