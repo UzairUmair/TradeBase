@@ -8,6 +8,7 @@ import { attachmentRows, assertAttachmentEntity } from './attachmentService';
 import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
 import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_TOTAL_BYTES, verifyAttachment } from './attachmentValidation';
 import { decodeWorkspaceArchive, encodeWorkspaceArchive, isWorkspaceArchive, type ArchiveFile } from './workspaceArchive';
+import { assertSyncHistoryPreserved } from '@/sync/restorePolicy';
 
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
 export interface BackupPreview { businesses: { id: string; name: string }[]; schemaVersion: number; bytes: number; externalAttachments: 'included' | 'excluded'; attachmentCount: number; recoveryLocation?: string }
@@ -103,6 +104,7 @@ export async function previewBackup(bytes: Uint8Array): Promise<BackupPreview> {
     const source = await openSnapshot(archive?.database ?? bytes);
     try {
       const preview = await validateSnapshot(source, current, bytes.length);
+      await assertSyncHistoryPreserved(current, source);
       const rows = await attachmentRows(source);
       if (archive) await collectFiles(source,archive.files);
       else if (rows.length) throw new Error('Raw database restore cannot recover attachment bytes. Choose an inclusive workspace backup.');
@@ -122,6 +124,7 @@ export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw
       const rows = await attachmentRows(source);
       if (!archive && rows.length) throw new Error('Raw database restore cannot recover attachment bytes.');
       if (!archive && !options.allowLegacyRaw) throw new Error('Explicitly allow legacy raw database restore before continuing.');
+      await assertSyncHistoryPreserved(current, source);
       const files = archive ? await collectFiles(source,archive.files) : [];
       const recoveryBytes = await current.serializeAsync();
       if (recoveryBytes.length > MAX_BACKUP_BYTES) throw new Error('Current workspace exceeds the recovery snapshot limit; restore stopped.');

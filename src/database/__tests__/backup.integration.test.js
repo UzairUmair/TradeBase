@@ -54,6 +54,7 @@ jest.mock('expo-crypto', () => ({
   ...jest.requireActual('../../../node_modules/expo-crypto/src/aes'),
   randomUUID: () => jest.requireActual('node:crypto').randomUUID(),
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  digestStringAsync: async (_, text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex'),
   digest: async (_algorithm, bytes) => { const hash = jest.requireActual('node:crypto').createHash('sha256').update(new Uint8Array(bytes)).digest(); return hash.buffer.slice(hash.byteOffset,hash.byteOffset+hash.byteLength); },
 }));
 jest.mock('@/services/attachmentStorage', () => {
@@ -80,7 +81,7 @@ const { getFinancialReport } = require('@/services/reportService');
 const { inReadTransaction, CURRENT_SCHEMA_VERSION } = require('@/database/client');
 afterAll(() => { require('expo-sqlite').__cleanupForTest(); require('@/services/attachmentStorage').__cleanup(); });
 
-test('workspace snapshot restores committed accounting and removes only changes after the snapshot', async () => {
+test('workspace snapshot restores accounting and preferences but refuses to discard newly saved intent', async () => {
   const business = await createBusiness({ name: 'Backup accounting' });
   const account = await inReadTransaction(db => db.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=?', business.id));
   const input = { businessId: business.id, financialAccountId: account.id, operationId: 'backup-capital', amountMinor: 12345, transactionDate: '2026-12-04' };
@@ -92,18 +93,22 @@ test('workspace snapshot restores committed accounting and removes only changes 
   expect((await previewBackup(bytes)).businesses).toEqual([{ id: business.id, name: business.name }]);
   expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
   expect((await previewBackup(bytes)).externalAttachments).toBe('excluded');
-  await createBusiness({ name: 'After snapshot' });
-  expect(await listBusinesses()).toHaveLength(2);
+  await recordBackupEvent('export_requested', 'after.db');
   await restoreBackup(bytes);
   expect(await listBusinesses()).toHaveLength(1);
   expect(await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).toEqual(before);
   expect(await recordOwnerContribution(input)).toEqual(capital);
   expect((await backupHistory())[0].name).toBe('earlier.db');
+  await createBusiness({ name: 'After snapshot' });
+  await expect(previewBackup(bytes)).rejects.toThrow('discard synchronization history');
+  await expect(restoreBackup(bytes)).rejects.toThrow('discard synchronization history');
+  expect(await listBusinesses()).toHaveLength(2);
 });
 
 test('recovery persistence failure prevents replacement and keeps the workspace', async () => {
-  const bytes = await createBackup();
   await createBusiness({ name: 'Preserve on persistence failure' });
+  const bytes = await createBackup();
+  await recordBackupEvent('export_requested', 'preserve-event');
   const before = await listBusinesses();
   require('@/services/fileTransport').retainRecoverySnapshot.mockRejectedValueOnce(new Error('Storage full'));
   await expect(restoreBackup(bytes)).rejects.toThrow('Storage full');
@@ -111,8 +116,9 @@ test('recovery persistence failure prevents replacement and keeps the workspace'
 });
 
 test('replacement failure recovers original state and retains recovery bytes', async () => {
-  const bytes = await createBackup();
   await createBusiness({ name: 'Preserve on replacement failure' });
+  const bytes = await createBackup();
+  await recordBackupEvent('export_requested', 'preserve-event');
   const before = await listBusinesses();
   const sqlite = require('expo-sqlite');
   const actual = sqlite.backupDatabaseAsync.getMockImplementation();
@@ -208,12 +214,13 @@ test('Phase 2C exact accounting snapshot survives replacement and database close
   };
   const expected = await verify();
   const snapshot = await createBackup();
-  await postExpense({ ...base, operationId: 'backup-2c-after-snapshot', title: 'Must disappear', expenseAccountKey: 'rent', financialAccountId: refs.cashId, amountMinor: 100 });
-  expect((await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).profitMinor).toBe(169_900);
   await restoreBackup(snapshot);
   expect(await verify()).toEqual(expected);
   await require('expo-sqlite').__reopenForTest();
   expect(await verify()).toEqual(expected);
+  await postExpense({ ...base, operationId: 'backup-2c-after-snapshot', title: 'Must be retained', expenseAccountKey: 'rent', financialAccountId: refs.cashId, amountMinor: 100 });
+  await expect(restoreBackup(snapshot)).rejects.toThrow('discard synchronization history');
+  expect((await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).profitMinor).toBe(169_900);
 });
 
 test('attachment-inclusive archive restores stable references and actual bytes across close/reopen; invalid inputs preserve live data', async () => {
@@ -232,6 +239,7 @@ test('attachment-inclusive archive restores stable references and actual bytes a
   await expect(archiveAttachment(other.id,id)).rejects.toThrow('belong');
   await expect(openAttachment(other.id,id)).rejects.toThrow('unavailable');
   await expect(createBackup()).rejects.toThrow('attachment-inclusive');
+  await createBusiness({ name: 'Live state must survive failures' });
   const { encryptBackup,decryptBackup,generateRecoveryKey } = require('@/services/encryptedBackupService');
   const key = await generateRecoveryKey();
   const encrypted = await encryptBackup(await createWorkspaceBackup(),key);
@@ -240,7 +248,6 @@ test('attachment-inclusive archive restores stable references and actual bytes a
   expect(await previewBackup(archive)).toMatchObject({ externalAttachments: 'included',attachmentCount: 1 });
   await archiveAttachment(business.id,id);
   expect(await listAttachments(business.id,'business',business.id)).toHaveLength(0);
-  await createBusiness({ name: 'Live state must survive failures' });
   const live = await listBusinesses();
   const decoded = await decodeWorkspaceArchive(archive);
   const missing = await encodeWorkspaceArchive(decoded.database,[]);
@@ -284,4 +291,24 @@ test('legacy raw restore requires explicit permission and rejects databases with
   const { inReadTransaction } = require('@/database/client');
   const bytes = await inReadTransaction(db => db.serializeAsync());
   await expect(restoreBackupImpl(bytes,{ allowLegacyRaw: true })).rejects.toThrow('attachment bytes');
+});
+
+test('stale archives cannot erase retry/rejection evidence or regress durable confirmation', async () => {
+  const { inWriteTransaction } = require('@/database/client');
+  const pending = await createWorkspaceBackup();
+  const row = await inReadTransaction(db => db.getFirstAsync("SELECT operation_id FROM sync_outbox WHERE status='pending' LIMIT 1"));
+  // Synthetic delivery outcomes isolate the restore policy from hosted delivery.
+  await inWriteTransaction(db => db.runAsync("UPDATE sync_outbox SET status='retry_scheduled',attempt_count=1,next_retry_at=1234,last_error_code='network' WHERE operation_id=?", row.operation_id));
+  await expect(previewBackup(pending)).rejects.toThrow('discard synchronization history');
+  await expect(restoreBackup(pending)).rejects.toThrow('discard synchronization history');
+  const retried = await createWorkspaceBackup();
+  await inWriteTransaction(db => db.runAsync("UPDATE sync_outbox SET status='requires_review',attempt_count=2,last_error_code='validation' WHERE operation_id=?", row.operation_id));
+  await expect(restoreBackup(retried)).rejects.toThrow('discard synchronization history');
+  const rejected = await createWorkspaceBackup();
+  await inWriteTransaction(db => db.runAsync("UPDATE sync_outbox SET status='confirmed',server_acknowledged_at='2026-12-08T00:00:00.000Z',server_commit_reference='synthetic-reconciled',server_receipt_json='{}' WHERE operation_id=?", row.operation_id));
+  await expect(previewBackup(rejected)).rejects.toThrow('discard synchronization history');
+  await expect(restoreBackup(rejected)).rejects.toThrow('discard synchronization history');
+  await restoreBackup(await createWorkspaceBackup());
+  expect(await inReadTransaction(db => db.getFirstAsync('SELECT status,server_commit_reference FROM sync_outbox WHERE operation_id=?', row.operation_id)))
+    .toEqual({ status: 'confirmed', server_commit_reference: 'synthetic-reconciled' });
 });

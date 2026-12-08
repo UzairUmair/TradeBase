@@ -3,6 +3,7 @@ import type { CredentialStorage } from './storage';
 import { oauthCode, type OAuthPKCE } from './oauth';
 import type { ExternalAuthProvider } from './externalAuth';
 import { AuthFlowError, authDiagnostic } from './authDiagnostics';
+import { canonicalJson, utf8Bytes } from '@/sync/canonical';
 
 export type CloudUser = { id: string; email?: string; fullName?: string; providers?: string[]; emailConfirmedAt?: string };
 export type CloudBusiness = { id: string; name: string; currencyCode: string; ownerUserId: string; role: 'owner' | 'admin' | 'member'; archivedAt: string | null; version: number };
@@ -540,6 +541,42 @@ export class CloudAuthClient {
   assertAccount(scope: CloudAccountScope): void {
     const current = this.captureAccount();
     if (current.url !== scope.url || current.userId !== scope.userId || current.revision !== scope.revision) throw new Error('Cloud account changed. Return to the original account to resolve this operation.');
+  }
+  /** Narrow financial transport. Auth refresh never changes the captured account.
+    * Caller must supply an accepted command adapter and server device boundary.
+    * This method itself does not authorize enabling synchronization.
+    * Caller aborts the attempt signal in finally, including after consuming bodies.
+   */
+  async requestSyncCommand(scope: CloudAccountScope, input: { businessId: string; operationId: string; command?: string; payload?: Record<string, unknown> }, signal: AbortSignal): Promise<Response> {
+    const account = { ...scope };
+    this.assertAccount(account);
+    if (!new RegExp(`^${attachmentUuid}$`).test(input.businessId) || !new RegExp(`^${attachmentUuid}$`).test(input.operationId) || signal.aborted) throw new Error('Invalid synchronization request.');
+    const allowed = ['setup','owner_contribution','owner_withdrawal','account_create','account_transfer','account_transfer_reverse','purchase','invoice','cash_sale','receipt','supplier_payment','advance_application','refund','expense','sales_return','purchase_return','opening','opening_stock','opening_settlement','stock_adjust','stock_reconcile','stock_transfer','period_close','period_reopen','correct'];
+    const write = input.command !== undefined;
+    if (write && (!allowed.includes(input.command!) || !input.payload)) throw new Error('Unsupported synchronization command.');
+    if (!write && input.payload !== undefined) throw new Error('Receipt reads cannot contain a payload.');
+    const body = write ? canonicalJson({ business_id: input.businessId, operation_id: input.operationId, command: input.command, payload: input.payload }) : undefined;
+    if (body && utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
+    const path = write ? '/rest/v1/rpc/post_command' : `/rest/v1/operations?business_id=eq.${input.businessId}&id=eq.${input.operationId}&select=id,command,payload,result,actor_user_id`;
+    if (this.session!.expires <= Date.now() + 30000) await this.refresh();
+    this.assertAccount(account);
+    if (signal.aborted) throw new Error('Synchronization cancelled.');
+    const config = this.requireConfig();
+    const controller = new AbortController();
+    const release = () => { this.activeRequests.delete(controller); signal.removeEventListener('abort', abort); };
+    const abort = () => { controller.abort(); release(); };
+    signal.addEventListener('abort', abort, { once: true });
+    this.activeRequests.add(controller);
+    try {
+      const response = await this.transport(`${config.url}${path}`, { method: write ? 'POST' : 'GET',
+        headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
+        body, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' });
+      this.assertAccount(account);
+      if (signal.aborted) throw new Error('Synchronization cancelled.');
+      return response;
+    } catch { release(); this.assertAccount(account); throw new AuthError(0); }
+    // Fetch resolves at headers. Keep abort linked while the bounded worker reads
+    // the body; its attempt signal is always aborted when the attempt settles.
   }
   async requestAuthorized(scope: CloudAccountScope, path: string, init: RequestInit): Promise<Response> {
     const account = { ...scope };
