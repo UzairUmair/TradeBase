@@ -19,7 +19,13 @@ export function parseCloudConfig(env: { enabled?: string; url?: string; key?: st
   } catch { return disabled('Cloud configuration is invalid.'); }
 }
 
-export const cloudConfig = parseCloudConfig({
+// Account access is a product requirement. Keep the older opt-in parser for
+// isolated callers/tests; the runtime defaults configured public auth to enabled.
+export function parseAccountCloudConfig(env: { enabled?: string; url?: string; key?: string; allowHosted?: string }, development = false): CloudConfig {
+  return parseCloudConfig({ ...env, enabled: env.enabled ?? 'true', allowHosted: env.allowHosted ?? 'true' }, development);
+}
+
+export const cloudConfig = parseAccountCloudConfig({
   enabled: process.env.EXPO_PUBLIC_CLOUD_ENABLED,
   url: process.env.EXPO_PUBLIC_SUPABASE_URL,
   key: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,

@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-08",
+  "publication": { "implementationCommit": "b0b4934", "branch": "feature/account-multi-business", "pushed": true, "pullRequest": "https://github.com/UzairUmair/TradeBase/pull/4", "draft": true, "base": "feature/beginner-ux-v2", "merged": false },
+  "application": { "jestSuitesPassed": 37, "jestTestsPassed": 463, "typecheckPassed": true, "lintPassed": true, "productionWebExportPassed": true },
+  "postReview": { "clientTestsPassed": 77, "typecheckPassed": true, "lintPassed": true, "diffWhitespaceCheckPassed": true },
+  "bridgeHandlerTestsPassed": 22,
+  "webHeaderTestsPassed": 2,
+  "gatewayHandlerTestsPassed": 36,
+  "postgresql": { "suitesPassed": 14, "migrations": "001-014", "fixture": "tradebase_test_firebase_482872fd307d", "port": 5432, "hosted": false },
+  "hostedBridgePreflightChecksPassed": 6,
+  "syntheticGoogleBrowserChecksPassed": 6,
+  "genuineHostedBrowserChecksPassed": 12,
+  "liveBrowserJavascriptErrors": 0,
+  "correctedBuildEmailRequests": 0,
+  "historicalStaleBuildVerificationEmailRequests": 1,
+  "secretScan": { "tool": "gitleaks", "version": "8.30.1", "scope": "all prospective tracked files", "bytesScanned": 3500511, "leaksFound": 0, "allowances": "Two exact deliberately unsigned role-test JWT fixture lines; no production credentials allowlisted" },
+  "hostedMigrationHistory": [
+    { "version": "20261207150513", "name": "firebase_identity_bridge" },
+    { "version": "20261207152128", "name": "firebase_session_revocation" }
+  ],
+  "bridgeBundleSha256": "6f990b438d1d51ed5babb4c5f3adad72da1e8b16fd44c24b3c7bdfec7c60d61e",
+  "openAcceptance": ["real Google consent to dashboard", "authorized Firebase recovery delivery and reset", "native devices and offline unlock", "hosted migrations 009-012 and attachment gateway reconciliation", "CLI migration version reconciliation"]
+}

@@ -1,32 +1,41 @@
+import { assertAccountScope, requireAccountScope } from '@/database/client';
+
 /** IndexedDB transaction completion precedes any workspace replacement. */
 export async function retainRecoverySnapshot(bytes: Uint8Array): Promise<string> {
+  const scope = requireAccountScope();
+  const databaseName = `tradebase-recovery-${scope.storageKey}`;
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('tradebase-recovery', 1);
+    const request = indexedDB.open(databaseName, 1);
     request.onupgradeneeded = () => request.result.createObjectStore('snapshots', { autoIncrement: true });
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(new Error('Recovery storage unavailable; restore stopped.'));
     request.onblocked = () => reject(new Error('Recovery storage blocked; close other app tabs.'));
   });
   try {
-    return await new Promise<string>((resolve, reject) => {
+    assertAccountScope(scope);
+    const location = await new Promise<string>((resolve, reject) => {
       const tx = db.transaction('snapshots', 'readwrite');
       const request = tx.objectStore('snapshots').add({ at: new Date().toISOString(), bytes: bytes.slice() });
-      tx.oncomplete = () => resolve(`indexeddb:tradebase-recovery/snapshots/${request.result}`);
+      tx.oncomplete = () => resolve(`indexeddb:${databaseName}/snapshots/${request.result}`);
       tx.onerror = tx.onabort = () => reject(new Error('Recovery snapshot could not be saved; restore stopped.'));
     });
+    assertAccountScope(scope);
+    return location;
   } finally { db.close(); }
 }
 
 export async function loadLatestRecoverySnapshot(): Promise<{ name: string; bytes: Uint8Array } | null> {
+  const scope = requireAccountScope();
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('tradebase-recovery', 1);
+    const request = indexedDB.open(`tradebase-recovery-${scope.storageKey}`, 1);
     request.onupgradeneeded = () => request.result.createObjectStore('snapshots', { autoIncrement: true });
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(new Error('Recovery storage unavailable.'));
     request.onblocked = () => reject(new Error('Recovery storage blocked; close other app tabs.'));
   });
   try {
-    return await new Promise((resolve, reject) => {
+    assertAccountScope(scope);
+    const result = await new Promise<{ name: string; bytes: Uint8Array } | null>((resolve, reject) => {
       const tx = db.transaction('snapshots', 'readonly');
       const request = tx.objectStore('snapshots').openCursor(null, 'prev');
       let result: { name: string; bytes: Uint8Array } | null = null;
@@ -37,6 +46,8 @@ export async function loadLatestRecoverySnapshot(): Promise<{ name: string; byte
       tx.oncomplete = () => resolve(result);
       tx.onerror = tx.onabort = () => reject(new Error('Recovery snapshot could not be loaded.'));
     });
+    assertAccountScope(scope);
+    return result;
   } finally { db.close(); }
 }
 

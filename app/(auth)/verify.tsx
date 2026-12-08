@@ -1,2 +1,4 @@
-import { AuthScreen } from '@/components/auth/AuthScreen';
-export default function Screen() { return <AuthScreen mode="verify" />; }
+import { Redirect } from 'expo-router';
+
+// Historical verification links must never become a registration access gate.
+export default function Verify() { return <Redirect href="/" />; }

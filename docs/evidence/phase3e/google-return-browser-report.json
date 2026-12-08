@@ -1,0 +1,33 @@
+{
+  "realApp": true,
+  "mockedProvider": true,
+  "liveGoogleAuthenticated": false,
+  "emailsSent": 0,
+  "checks": [
+    {
+      "name": "Firebase login permits provider popups and has no legacy linking controls",
+      "passed": true
+    },
+    {
+      "name": "Real Firebase return iframe loads so Google can deliver the popup result",
+      "passed": true
+    },
+    {
+      "name": "Official SDK popup cancellation leaves the app usable without exchanging an identity",
+      "passed": true
+    },
+    {
+      "name": "SDK email login resolves canonical UUID memberships and opens an isolated SQLite workspace",
+      "passed": true
+    },
+    {
+      "name": "Reload restores the SDK identity without requesting the password again",
+      "passed": true
+    },
+    {
+      "name": "Logout clears the persistent identity and returns to the popup-capable sign-in document",
+      "passed": true
+    }
+  ],
+  "browserErrorCount": 0
+}

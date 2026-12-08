@@ -1,0 +1,142 @@
+{
+  "realFirebase": true,
+  "realBackend": true,
+  "mockedResponses": false,
+  "checks": [
+    {
+      "name": "Login, registration and recovery render at 320px and 390px; Urdu login renders",
+      "passed": true
+    },
+    {
+      "name": "Signed-out financial deep link requires authentication",
+      "passed": true
+    },
+    {
+      "name": "Live acceptance blocked",
+      "passed": false,
+      "step": "genuine Firebase registration",
+      "errorType": "TimeoutError"
+    }
+  ],
+  "emailRequests": [
+    {
+      "type": "VERIFY_EMAIL"
+    },
+    {
+      "type": "unknown"
+    }
+  ],
+  "statuses": [
+    {
+      "path": "/v1/accounts:signUp",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:signUp",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:update",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:update",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:sendOobCode",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:sendOobCode",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    },
+    {
+      "path": "/v1/accounts:lookup",
+      "status": 200
+    }
+  ],
+  "browserErrorCount": 0,
+  "safeState": {
+    "path": "/verify",
+    "diagnostics": [
+      {
+        "stage": "firebase_init",
+        "state": "started"
+      },
+      {
+        "stage": "firebase_init",
+        "state": "succeeded"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "started"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "succeeded"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "started"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "succeeded"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "started"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "succeeded"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "started"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "succeeded"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "started"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "succeeded"
+      },
+      {
+        "stage": "firebase_result",
+        "state": "started"
+      }
+    ],
+    "retryVisible": false
+  }
+}

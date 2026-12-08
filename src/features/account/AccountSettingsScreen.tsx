@@ -1,0 +1,35 @@
+import { useState } from 'react';
+import { router } from 'expo-router';
+import { useTranslation } from 'react-i18next';
+import { AppButton, AppText, AppTextInput, Card } from '@/components/ui';
+import { useAccountSessionStore } from '@/stores/accountSessionStore';
+import { revalidateAccount, signOut, updateAccountProfile } from '@/services/accountCoordinator';
+import { AccountFrame } from './AccountFrame';
+import { useAccountAction } from './useAccountAction';
+
+export function AccountSettingsScreen({ security = false }: { security?: boolean }) {
+  const { t } = useTranslation('account');
+  const user = useAccountSessionStore((s) => s.user);
+  const [name, setName] = useState(user?.fullName ?? '');
+  const [saved, setSaved] = useState(false);
+  const { busy, error, setError, run } = useAccountAction();
+  return <AccountFrame title={t(security ? 'securityTitle' : 'profileTitle')} subtitle={t(security ? 'securitySubtitle' : 'profileSubtitle')}>
+    {security ? <>
+      <Card tone="mint" style={{ gap: 8 }}><AppText variant="h2">{t('accountProtection')}</AppText><AppText>{t('securityHint')}</AppText></Card>
+      <AppText variant="caption" color="textSecondary">{t('passwordSignOutHint')}</AppText>
+      <AppButton label={t('changePassword')} disabled={busy} onPress={() => void run(async () => { await signOut(); router.replace('/(auth)/forgot-password'); })} />
+      <AppButton label={t('revalidate')} variant="secondary" loading={busy} disabled={busy} onPress={() => void run(revalidateAccount)} />
+      <AppButton label={t('signOut')} variant="dangerOutline" disabled={busy} onPress={() => void run(signOut)} />
+    </> : <>
+      <AppTextInput label={t('name')} value={name} onChangeText={(value) => { setName(value); setSaved(false); }} autoComplete="name" autoCapitalize="words" maxLength={100} editable={!busy} />
+      <AppTextInput label={t('email')} value={user?.email ?? ''} editable={false} helper={t('emailReadOnly')} />
+      <AppButton label={t('saveProfile')} loading={busy} disabled={busy} onPress={() => {
+        if (name.trim().length < 2) { setError(t('invalidName')); return; }
+        void run(async () => { await updateAccountProfile(name.trim()); setSaved(true); });
+      }} />
+      {saved ? <AppText color="primary" accessibilityLiveRegion="polite">{t('profileSaved')}</AppText> : null}
+    </>}
+    {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
+    <AppButton label={t('backToBusinesses')} variant="ghost" disabled={busy} onPress={() => router.replace('/businesses')} />
+  </AccountFrame>;
+}

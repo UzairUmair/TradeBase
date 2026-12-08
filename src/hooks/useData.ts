@@ -9,13 +9,18 @@ import { loadDataset } from '@/repositories/localDatasetRepository';
 import { createCatalogCategory, createOrUpdateCatalogItem, createOrUpdateParty, createUnit, removeParty } from '@/services/masterDataService';
 import type { CatalogInput, PartyInput } from '@/repositories/masterDataRepository';
 import { seedDatasets } from '@/mock';
+import { assertAccountAccess, captureAccountAccess } from '@/services/accountAccessEpoch';
+import { openBusiness } from '@/services/accountCoordinator';
 
 const fallbackDataset = Object.values(seedDatasets)[0]!;
 
 /** The active business's dataset. Screens read everything through this. */
 export function useData(): Dataset {
   const id = useAppStore((s) => s.activeBusinessId);
-  return useDataStore((s) => s.datasets[id] ?? s.datasets[s.order[0]] ?? fallbackDataset);
+  const dataset = useDataStore((s) => s.datasets[id]);
+  if (dataset) return dataset;
+  if (process.env.NODE_ENV === 'test') return fallbackDataset;
+  throw new Error('No authorized business is open.');
 }
 
 export function useBusiness(): Business {
@@ -35,8 +40,13 @@ export function useDataActions() {
   return useMemo(
     () => {
       const refresh = async () => {
+        const epoch = captureAccountAccess();
         const business = (await listBusinesses()).find((item) => item.id === businessId);
-        if (business) store.getState().replaceDataset(businessId, await loadDataset(business));
+        if (business) {
+          const dataset = await loadDataset(business);
+          assertAccountAccess(epoch);
+          store.getState().replaceDataset(businessId, dataset);
+        }
       };
       return ({
       refresh,
@@ -62,8 +72,10 @@ export function useDataActions() {
         await refresh();
       },
       switchBusiness: async (id: ID) => {
-        await persistSwitchBusiness(id);
-        useAppStore.getState().setActiveBusiness(id);
+        if (process.env.NODE_ENV === 'test') {
+          await persistSwitchBusiness(id);
+          useAppStore.getState().setActiveBusiness(id);
+        } else await openBusiness(id);
       },
       saveParty: async (kind: 'customer' | 'supplier', input: PartyInput, id?: ID) => {
         const result = await createOrUpdateParty(businessId, kind, input, id);

@@ -12,7 +12,6 @@ import {
   CloudOff,
   HardDriveDownload,
   Menu,
-  Plus,
   RefreshCw,
   Search,
   TriangleAlert,
@@ -43,11 +42,11 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Logo, LogoMark } from '@/components/brand/Logo';
-import { useBusiness, useBusinesses, useData, useDataActions } from '@/hooks/useData';
+import { useBusiness, useData } from '@/hooks/useData';
 import { useResponsive } from '@/hooks/useResponsive';
 import { periodRange } from '@/mock';
 import { useAppStore, useIsRTL } from '@/stores/appStore';
-import { toast, useUIStore } from '@/stores/uiStore';
+import { useUIStore } from '@/stores/uiStore';
 import { colors, radius, sizes, spacing, type ColorToken } from '@/theme';
 import type { DateRange, PeriodKey, SyncState } from '@/types';
 import { formatDateRange } from '@/utils/format';
@@ -156,18 +155,15 @@ export function OfflineBanner() {
   );
 }
 
-/** Active local business chip; opens the switcher sheet. */
+/** Active business chip opens the authoritative account business list. */
 export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'card' | 'inverse' }) {
   const { t } = useTranslation();
   const business = useBusiness();
-  const businesses = useBusinesses();
-  const { switchBusiness } = useDataActions();
-  const [open, setOpen] = useState(false);
   const inverse = variant === 'inverse';
   return (
     <>
       <PressableScale
-        onPress={() => setOpen(true)}
+        onPress={() => router.push('/businesses')}
         pressedScale={0.98}
         accessibilityLabel={`${t('actions.switchBusiness')}: ${business.name}`}
         style={[styles.switcher, variant === 'card' && styles.switcherCard, inverse && styles.switcherInverse]}>
@@ -184,52 +180,6 @@ export function BusinessSwitcher({ variant = 'chip' }: { variant?: 'chip' | 'car
         </View>
         <ChevronsUpDown size={16} color={inverse ? colors.onPrimaryMuted : colors.textMuted} strokeWidth={2} style={variant === 'card' ? { marginStart: 'auto' } : undefined} />
       </PressableScale>
-      <BottomSheet
-        visible={open}
-        onClose={() => setOpen(false)}
-        title={t('nav:switcher.title')}
-        subtitle={t('nav:switcher.subtitle')}
-        flush
-        footer={
-          <AppButton
-            label={t('nav:switcher.add')}
-            icon={Plus}
-            variant="secondary"
-            block
-            onPress={() => {
-              setOpen(false);
-              router.push('/settings/add-business');
-            }}
-          />
-        }>
-        {businesses.map((b) => {
-          const active = b.id === business.id;
-          return (
-            <PressableScale
-              key={b.id}
-              pressedScale={0.99}
-              accessibilityState={{ selected: active }}
-              onPress={() => {
-                setOpen(false);
-                if (active) return;
-                haptics.select();
-                switchBusiness(b.id).then(() => toast.success(t('nav:switcher.switched', { name: b.name }))).catch(() => toast.error('Could not switch business.'));
-              }}
-              style={[styles.businessRow, active && { backgroundColor: colors.mintSoft }]}>
-              <Avatar name={b.name} shape="square" size={44} brand={active} />
-              <View style={{ flex: 1 }}>
-                <AppText variant="title" numberOfLines={1}>
-                  {b.name}
-                </AppText>
-                {b.city || b.ownerName ? <AppText variant="caption" color="textMuted" numberOfLines={1}>
-                  {[b.city, b.ownerName].filter(Boolean).join(' · ')}
-                </AppText> : null}
-              </View>
-              {active ? <Check size={18} color={colors.primary} strokeWidth={2.6} /> : null}
-            </PressableScale>
-          );
-        })}
-      </BottomSheet>
     </>
   );
 }

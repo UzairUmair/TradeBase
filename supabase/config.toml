@@ -45,3 +45,8 @@ enabled = false
 # Platform API-key compatibility is not sufficient user authentication.
 [functions.download-private-attachment]
 verify_jwt = true
+
+# Firebase tokens are verified by Identity Toolkit inside this handler. The
+# platform's Supabase JWT verifier cannot authenticate Firebase bearer tokens.
+[functions.firebase-session]
+verify_jwt = false

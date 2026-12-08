@@ -1,2 +1,2 @@
-import { BusinessSetupScreen } from '@/components/settings/BusinessSetupScreen';
-export default function Screen() { return <BusinessSetupScreen />; }
+import { Redirect } from 'expo-router';
+export default function Screen() { return <Redirect href="/business-create" />; }

@@ -1,23 +1,35 @@
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 import { newUuid } from '@/database/ids';
+import { assertAccountScope, requireAccountScope } from '@/database/client';
+
+function recoveryDirectory(scope: ReturnType<typeof requireAccountScope>): Directory {
+  const directory = new Directory(Paths.document, 'tradebase-accounts', scope.storageKey, 'recovery');
+  directory.create({ intermediates: true, idempotent: true });
+  return directory;
+}
 
 /** Separate app-private file, never overwritten by workspace replacement. */
 export async function retainRecoverySnapshot(bytes: Uint8Array): Promise<string> {
-  const file = new File(Paths.document, `tradebase-recovery-${newUuid()}.tbworkspace`);
+  const scope = requireAccountScope();
+  const file = new File(recoveryDirectory(scope), `tradebase-recovery-${newUuid()}.tbworkspace`);
   file.create();
   await file.write(bytes);
   const saved = await file.bytes();
+  assertAccountScope(scope);
   if (saved.length !== bytes.length || !saved.every((byte, index) => byte === bytes[index])) throw new Error('Recovery snapshot could not be verified; restore stopped.');
   return file.uri;
 }
 
 export async function loadLatestRecoverySnapshot(): Promise<{ name: string; bytes: Uint8Array } | null> {
-  const files = Paths.document.list().filter((entry): entry is File => entry instanceof File && /^tradebase-recovery-.*\.(db|tbworkspace)$/.test(entry.name));
+  const scope = requireAccountScope();
+  const files = recoveryDirectory(scope).list().filter((entry): entry is File => entry instanceof File && /^tradebase-recovery-.*\.(db|tbworkspace)$/.test(entry.name));
   files.sort((a, b) => (b.creationTime ?? 0) - (a.creationTime ?? 0));
   const file = files[0];
-  return file ? { name: file.name, bytes: await file.bytes() } : null;
+  const result = file ? { name: file.name, bytes: await file.bytes() } : null;
+  assertAccountScope(scope);
+  return result;
 }
 
 export async function deliverFile(name: string, content: string | Uint8Array, mimeType: string): Promise<void> {

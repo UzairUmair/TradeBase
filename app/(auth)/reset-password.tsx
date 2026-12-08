@@ -1,2 +1,1 @@
-import { AuthScreen } from '@/components/auth/AuthScreen';
-export default function Screen() { return <AuthScreen mode="reset-password" />; }
+export { AccountRecoveryScreen as default } from '@/features/account/AccountRecoveryScreen';

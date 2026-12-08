@@ -1,5 +1,6 @@
 import { inReadTransaction, inWriteTransaction, type Database } from '@/database/client';
 import { newUuid } from '@/database/ids';
+import { assertAccountAccess, captureAccountAccess } from './accountAccessEpoch';
 import { deliverFile } from './fileTransport';
 import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
 import { ATTACHMENT_ENTITIES, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_TOTAL_BYTES, attachmentHash, attachmentName, attachmentType, verifyAttachment, type AttachmentEntity, type AttachmentRecord } from './attachmentValidation';
@@ -45,8 +46,11 @@ export async function archiveAttachment(businessId: string, id: string): Promise
   });
 }
 export async function openAttachment(businessId: string, id: string): Promise<void> {
+  const epoch = captureAccountAccess();
   const row = await inReadTransaction(db => db.getFirstAsync<AttachmentRecord>('SELECT * FROM attachments WHERE business_id=? AND id=? AND archived_at IS NULL',businessId,id));
+  assertAccountAccess(epoch);
   if (!row) throw new Error('Attachment is unavailable.');
   const bytes = await readAttachmentBytes(row.storage_key); await verifyAttachment(row,bytes);
+  assertAccountAccess(epoch);
   await deliverFile(row.name,bytes,row.mime_type);
 }

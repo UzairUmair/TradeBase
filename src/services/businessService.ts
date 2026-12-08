@@ -4,6 +4,9 @@ import { DomainError } from '@/domain/errors';
 import { appendAudit, completeOperation } from '@/repositories/operationRepository';
 
 export interface CreateBusinessInput {
+  /** Internal canonical initialization: use only for an explicitly created, confirmed business. */
+  id?: string;
+  operationId?: string;
   name: string;
   ownerName?: string;
   phone?: string;
@@ -89,7 +92,9 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
   if (!/^[A-Z]{3}$/.test(currencyCode)) throw new DomainError('INVALID_MONEY', 'Currency must be an ISO three-letter code.');
   if (!Number.isSafeInteger(taxRateBps) || taxRateBps < 0 || taxRateBps > 10_000) throw new DomainError('INVALID_PERCENTAGE', 'Tax rate must be between 0% and 100%.');
 
-  const id = newUuid();
+  if ((input.id === undefined) !== (input.operationId === undefined)) throw new Error('Canonical initialization requires both the business and operation IDs.');
+  if (input.id !== undefined && (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.id) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.operationId!))) throw new Error('Canonical initialization requires valid UUIDs.');
+  const id = input.id ?? newUuid();
   const now = new Date().toISOString();
   const ownerName = input.ownerName?.trim() ?? '';
   const stored: StoredBusiness = {
@@ -100,9 +105,20 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
     invoiceNotes: input.invoiceNotes?.trim() ?? '', terms: input.terms?.trim() ?? '',
     logoUri: input.logoUri ?? null, createdAt: now,
   };
-  const operationId = newUuid();
+  const operationId = input.operationId ?? newUuid();
+  const { createdAt: _createdAt, ...payload } = stored;
+  const initialization = JSON.stringify({ version: 1, operationId, payload });
 
-  await inWriteTransaction(async (tx) => {
+  return inWriteTransaction(async (tx) => {
+    if (input.id) {
+      const existing = await tx.getFirstAsync<{ id: string }>('SELECT id FROM businesses WHERE id=?', id);
+      if (existing) {
+        const marker = await tx.getFirstAsync<{ value_json: string }>('SELECT value_json FROM business_settings WHERE business_id=? AND key=?', id, 'canonical_initialization.v1');
+        const operation = await tx.getFirstAsync<{ result_json: string }>("SELECT result_json FROM operations WHERE id=? AND business_id=? AND operation_type='business.create' AND state='completed' AND entity_id=?", operationId, id, id);
+        if (!marker || marker.value_json !== initialization || !operation) throw new DomainError('DUPLICATE_OPERATION', 'This business ID does not match a completed initialization with the same payload.');
+        return JSON.parse(operation.result_json) as StoredBusiness;
+      }
+    }
     await tx.runAsync(
       `INSERT INTO businesses (id,name,owner_name,phone,email,address,city,country,currency_code,timezone,invoice_prefix,default_tax_rate_bps,fiscal_year_start,invoice_notes,terms,logo_uri,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -167,6 +183,7 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
         id, key, JSON.stringify(value), now,
       );
     }
+    if (input.id) await tx.runAsync('INSERT INTO business_settings(business_id,key,value_json,updated_at) VALUES (?,?,?,?)', id, 'canonical_initialization.v1', initialization, now);
     const localProfile = await tx.getFirstAsync<{ id: string }>('SELECT id FROM local_profiles LIMIT 1');
     if (localProfile) {
       await tx.runAsync('UPDATE local_profiles SET active_business_id=?,updated_at=? WHERE id=?', id, now, localProfile.id);
@@ -178,8 +195,8 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
       summary: { name: stored.name, currencyCode }, now,
     });
     await completeOperation(tx, { businessId: id, operationId, entityType: 'business', entityId: id, result: stored, now });
+    return stored;
   });
-  return stored;
 }
 
 export async function listBusinesses(): Promise<StoredBusiness[]> {

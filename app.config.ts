@@ -23,7 +23,10 @@ const config: ExpoConfig = {
   },
   web: { output: 'single', favicon: brand.assets.favicon },
   plugins: [
-    ['expo-router', { headers: { 'Cross-Origin-Embedder-Policy': 'credentialless', 'Cross-Origin-Opener-Policy': 'same-origin' } }],
+    ['expo-router', {
+      headers: { 'Cross-Origin-Embedder-Policy': 'credentialless', 'Cross-Origin-Opener-Policy': 'same-origin' },
+      pageHeaders: ['/', '/sign-in', '/register', '/verify', '/forgot-password', '/reset-password', '/auth-callback', '/cloud/oauth'].map(source => ({ source, headers: { 'Cross-Origin-Opener-Policy': 'same-origin-allow-popups', 'Cross-Origin-Embedder-Policy': 'unsafe-none' } })),
+    }],
     'expo-font',
     [
       'expo-splash-screen',
@@ -34,6 +37,7 @@ const config: ExpoConfig = {
     'expo-sqlite',
     'expo-sharing',
     'expo-secure-store',
+    'expo-web-browser',
     ['expo-local-authentication', { faceIDPermission: 'Use Face ID to unlock your TradeBase workspace.' }],
   ],
   experiments: { typedRoutes: true },

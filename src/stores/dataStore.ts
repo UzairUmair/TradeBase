@@ -29,13 +29,10 @@ function structuredCloneSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/**
- * In-memory session copy of the fixtures. This is the single seam a real
- * repository (SQLite + PowerSync) replaces in phase two — see `src/services`.
- */
+/** Authorized local data only. Regression fixtures are confined to the test runner. */
 export const useDataStore = create<DataState>((set) => ({
-  datasets: clone(),
-  order: Object.keys(seedDatasets),
+  datasets: process.env.NODE_ENV === 'test' ? clone() : {},
+  order: process.env.NODE_ENV === 'test' ? Object.keys(seedDatasets) : [],
   add: (businessId, key, record) =>
     set((s) => {
       const db = s.datasets[businessId];

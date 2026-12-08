@@ -1,5 +1,7 @@
 import * as SQLite from 'expo-sqlite';
-import { CURRENT_SCHEMA_VERSION, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
+import { CURRENT_SCHEMA_VERSION, getAccountScope, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
+import { assertBackupAccountOwner } from './backupAccountPolicy';
+import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { checkDatabaseIntegrity } from '@/database/integrity';
 import { retainRecoverySnapshot } from './fileTransport';
 import { attachmentRows, assertAttachmentEntity } from './attachmentService';
@@ -37,6 +39,14 @@ async function openSnapshot(bytes: Uint8Array): Promise<Database> {
 }
 
 async function validateSnapshot(source: Database, current: Database, bytes: number): Promise<BackupPreview> {
+  const account = typeof getAccountScope === 'function' ? getAccountScope() : null;
+  if (account) {
+    const owners = await source.getAllAsync<{ value_json: string }>("SELECT value_json FROM app_settings WHERE key='account_owner.v1'");
+    const ids = await source.getAllAsync<{ id: string }>('SELECT id FROM businesses');
+    let owner: unknown = null;
+    try { if (owners.length === 1) owner = JSON.parse(owners[0].value_json); } catch { /* Malformed ownership is rejected. */ }
+    assertBackupAccountOwner(owner, { version: 1, projectNamespace: account.projectNamespace, projectUrl: account.projectUrl, userId: account.userId }, ids.map(row => row.id), useAccountSessionStore.getState().businesses.map(business => business.id));
+  } else if (process.env.NODE_ENV !== 'test') throw new Error('Verify the account before inspecting a backup.');
   const version = await source.getFirstAsync<{ version: number }>('SELECT MAX(version) AS version FROM schema_migrations');
   if (version?.version !== CURRENT_SCHEMA_VERSION) throw new Error('Backup schema version does not match this app.');
   const schema = (db: Database) => db.getAllAsync("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
@@ -124,6 +134,8 @@ export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw
       try {
         await SQLite.backupDatabaseAsync({ sourceDatabase: source, destDatabase: current });
         await current.execAsync('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
+        // Validate the copied destination while rollback bytes are still available.
+        await validateSnapshot(current, source, bytes.length);
       } catch {
         const recovery = await openSnapshot(recoveryBytes);
         try {

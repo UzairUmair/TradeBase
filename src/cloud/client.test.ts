@@ -25,6 +25,24 @@ function fixture() {
   return { storage, fetcher, client, login };
 }
 
+test('default browser transport invokes fetch without binding it to the client', async () => {
+  const original = globalThis.fetch;
+  const receivers: unknown[] = [];
+  const responses = [reply(token), reply(user)];
+  globalThis.fetch = function (this: unknown) {
+    receivers.push(this);
+    if (this instanceof CloudAuthClient) throw new TypeError('Illegal invocation');
+    return Promise.resolve(responses.shift()!);
+  };
+  try {
+    const client = new CloudAuthClient(config, memoryStorage());
+    await client.optIn();
+    await expect(client.authenticate(user.email, 'synthetic-password')).resolves.toBe('signed-in');
+    expect(receivers).toHaveLength(2);
+    expect(receivers.every(receiver => !(receiver instanceof CloudAuthClient))).toBe(true);
+  } finally { globalThis.fetch = original; }
+});
+
 test('disabled and unconfigured clients perform no HTTP requests or session writes', async () => {
   for (const disabled of [parseCloudConfig({}), parseCloudConfig({ enabled: 'true' }), parseCloudConfig({ enabled: 'TRUE', url: 'http://localhost:54321', key: 'sb_publishable_test' }, true)]) {
     const fetcher = jest.fn();
@@ -53,10 +71,10 @@ test('configuration rejects secret keys, privileged JWTs, malformed JWTs and uni
   expect(parseCloudConfig(env, false).enabled).toBe(false);
   expect(parseCloudConfig({ ...env, url: 'https://isolated.supabase.co' }, true).enabled).toBe(false);
   expect(parseCloudConfig({ ...env, url: 'https://isolated.supabase.co', allowHosted: 'true' }).enabled).toBe(true);
-  for (const key of ['sb_secret_x', 'a.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.b', 'a.eyJyb2xlIjoiYXV0aGVudGljYXRlZCJ9.b', 'a.broken.b']) {
+  for (const key of ['sb_secret_x', 'a.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.b', 'a.eyJyb2xlIjoiYXV0aGVudGljYXRlZCJ9.b', 'a.broken.b']) { // gitleaks:allow -- deliberately unsigned JWT fixtures
     expect(parseCloudConfig({ ...env, key }, true).enabled).toBe(false);
   }
-  expect(parseCloudConfig({ ...env, key: 'a.eyJyb2xlIjoiYW5vbiJ9.b' }, true).enabled).toBe(true);
+  expect(parseCloudConfig({ ...env, key: 'a.eyJyb2xlIjoiYW5vbiJ9.b' }, true).enabled).toBe(true); // gitleaks:allow -- deliberately unsigned anon fixture
 });
 
 test('opt-in is manual and does not read storage or issue a request', async () => {
@@ -170,6 +188,66 @@ test('offline logout stays signed out and clears stored credentials without leak
   await expect(client.signOut()).rejects.not.toThrow('private-access');
   expect(client.getStatus().user).toBeNull();
   expect(await storage.read()).toBeNull();
+});
+
+test.each(['network', 429, 500, 503])('foreground verification preserves verified account and refresh on transient %s', async failure => {
+  const { login, client, fetcher, storage } = fixture();
+  await login();
+  const saved = await storage.read();
+  const listener = jest.fn();
+  client.subscribe(listener);
+  if (failure === 'network') fetcher.mockRejectedValueOnce(new Error('private-transport'));
+  else fetcher.mockResolvedValueOnce(reply({}, failure as number));
+  await expect(client.getUser()).rejects.not.toThrow('private-');
+  expect(client.getStatus().user).toEqual(user);
+  expect(await storage.read()).toBe(saved);
+  expect(listener).not.toHaveBeenCalled();
+  expect(() => client.captureAccount()).not.toThrow();
+});
+
+test.each([401, 403])('foreground verification clears rejected account and saved refresh on %s', async status => {
+  const { login, client, fetcher, storage } = fixture();
+  await login();
+  fetcher.mockResolvedValueOnce(reply({}, status));
+  await expect(client.getUser()).rejects.toThrow();
+  expect(client.getStatus().user).toBeNull();
+  expect(await storage.read()).toBeNull();
+  expect(() => client.captureAccount()).toThrow('Sign in');
+});
+
+test('logout aborts outstanding authenticated requests before its separate revocation request', async () => {
+  const { login, client, fetcher, storage } = fixture();
+  await login();
+  let pendingSignal: AbortSignal | undefined;
+  fetcher.mockImplementationOnce(async (_url, init) => {
+    pendingSignal = init?.signal as AbortSignal;
+    return new Promise<Response>((_resolve, reject) => pendingSignal!.addEventListener('abort', () => reject(new Error('private aborted transport')), { once: true }));
+  }).mockResolvedValueOnce(reply({}, 204));
+  const checking = client.getUser();
+  const rejected = expect(checking).rejects.toThrow('cancelled');
+  await client.signOut();
+  await rejected;
+  expect(pendingSignal?.aborted).toBe(true);
+  expect(fetcher.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(false);
+  expect(client.getStatus().user).toBeNull();
+  expect(await storage.read()).toBeNull();
+});
+
+test('logout revocation times out and aborts after five seconds while local sign-out is immediate', async () => {
+  jest.useFakeTimers();
+  try {
+    const { login, client, fetcher, storage } = fixture();
+    await login();
+    let revokeSignal: AbortSignal | undefined;
+    fetcher.mockImplementationOnce(async (_url, init) => { revokeSignal = init?.signal as AbortSignal; return new Promise<Response>(() => undefined); });
+    const logout = client.signOut();
+    const rejected = expect(logout).rejects.toThrow('connection');
+    expect(client.getStatus().user).toBeNull();
+    await jest.advanceTimersByTimeAsync(5000);
+    await rejected;
+    expect(revokeSignal?.aborted).toBe(true);
+    expect(await storage.read()).toBeNull();
+  } finally { jest.useRealTimers(); }
 });
 
 test('synthetic business creation is explicit, server-verified and sends only named RPC inputs', async () => {

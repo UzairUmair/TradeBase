@@ -1,2 +1,2 @@
-import { AuthScreen } from '@/components/auth/AuthScreen';
-export default function Screen() { return <AuthScreen mode="register" />; }
+import { AccountAuthScreen } from '@/features/account/AccountAuthScreen';
+export default function Screen() { return <AccountAuthScreen signup />; }
