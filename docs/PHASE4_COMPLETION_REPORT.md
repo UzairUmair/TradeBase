@@ -54,4 +54,10 @@ sync acceptance remain **unexecuted / not accepted**.
 
 The 10,000-command measurement used synthetic local records and injected delivery:
 zero real cloud requests. No bandwidth savings or mobile performance claim is made.
-Publication and source-secret-scan results are recorded separately after committing.
+
+Published [draft PR #6](https://github.com/UzairUmair/TradeBase/pull/6), stacked on
+`feature/supabase-readiness`. Local implementation commits are `4a901d5`, `2b0060b`
+and `d674446`; report/evidence commit is `e627cb6`. All prior drafts remain open and
+unmerged. Gitleaks found zero secrets in the 870-file final prospective source
+tree, including this publication receipt. See
+[publication record](evidence/phase4/publication-receipt.json).

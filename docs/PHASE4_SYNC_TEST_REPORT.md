@@ -20,6 +20,7 @@ delivery is not activated. Publication records identify the reviewed commits.
 | Python SQLite schema | 6 checks passed with migration 7 included |
 | Production web export | **Passed** with 4,162 modules after final production source changes |
 | Browser | Exported loopback build, signed-out `/settings/synchronization` deep link redirects to `/sign-in`; ordinary email/password and Google buttons visible; zero captured console errors. No authenticated sync panel, credentials, email or ledger upload exercised |
+| Secret scan | Gitleaks: zero findings across 870 final prospective source files including publication receipt; local environment files, databases and private captures excluded from publication |
 | Hosted/Android/iOS | No new execution; not accepted |
 
 Tests use production migrations/repositories/posting/worker/store. Only Expo native

@@ -8,6 +8,12 @@ bounded worker, controlled transport boundary, event scheduler and durable
 English/Urdu status are implemented. All hosted financial sync eligibility is
 empty. This is not completed automatic cross-device sync.
 
+Published [draft PR #6](https://github.com/UzairUmair/TradeBase/pull/6), targeting
+`feature/supabase-readiness`. Implementation commits: `4a901d5`, `2b0060b`,
+`d674446`; reports/evidence: `e627cb6`. See
+[publication receipt](evidence/phase4/publication-receipt.json). All six PRs remain
+drafts/unmerged; no default branch or hosted definitions were changed.
+
 Read [Phase 4 A–O status](PHASE4_COMPLETION_REPORT.md),
 [architecture](AUTOMATIC_SYNC_ARCHITECTURE.md),
 [coverage](PHASE4_COMMAND_COVERAGE.md) and
