@@ -69,9 +69,12 @@ backup and protected legacy workspace policies retain their existing limitations
 No real financial history upload, billing change, signing-key rotation, database
 replacement, restricted-role activation or native release was performed.
 
-Feature review: feature commits, secret scanning, feature-branch push and a separate
-draft authentication PR targeting `feature/beginner-ux-v2` are authorized. Record
-their actual completion here; do not claim a PR exists before obtaining its URL.
+Published implementation commit `b0b4934` to `origin/feature/account-multi-business`.
+Separate authentication [draft PR #4](https://github.com/UzairUmair/TradeBase/pull/4)
+targets `feature/beginner-ux-v2`. Existing PRs #1/#2/#3 remain open drafts and unmerged.
+The PR describes the current behavior, live versus synthetic evidence, outstanding
+release gates, hosted migration history and stale-server email incident. This
+checkpoint/publication receipt follows in a separate documentation commit.
 Full prospective tracked-file Gitleaks 8.30.1 scan passed with zero leaks; only the
 two exact deliberately unsigned role-test JWT fixture lines have inline allowances.
 The post-review client test rerun passed 77 tests, plus TypeScript, lint and whitespace

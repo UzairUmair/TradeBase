@@ -1,5 +1,6 @@
 {
   "date": "2026-12-08",
+  "publication": { "implementationCommit": "b0b4934", "branch": "feature/account-multi-business", "pushed": true, "pullRequest": "https://github.com/UzairUmair/TradeBase/pull/4", "draft": true, "base": "feature/beginner-ux-v2", "merged": false },
   "application": { "jestSuitesPassed": 37, "jestTestsPassed": 463, "typecheckPassed": true, "lintPassed": true, "productionWebExportPassed": true },
   "postReview": { "clientTestsPassed": 77, "typecheckPassed": true, "lintPassed": true, "diffWhitespaceCheckPassed": true },
   "bridgeHandlerTestsPassed": 22,
