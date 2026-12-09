@@ -199,6 +199,15 @@ export class ProductionAdapter implements SyncDelivery {
         receipt.records.length !== 1 || !same(receipt.records[0], { table: 'warehouses', row: result }) ||
         !same(pick(result, ['name', 'address', 'city', 'is_default']), prepared.payload) || result.archived_at !== null) fail();
     }
+    if (prepared.command === 'customer_update' || prepared.command === 'supplier_update') {
+      const entity = object(receipt.result);
+      const identity = identities.find(item => item.role === 'entity');
+      const table = prepared.command === 'customer_update' ? 'customers' : 'suppliers';
+      const expected = { ...object(prepared.payload.expected), ...object(prepared.payload.changes) };
+      if (!identity || identity.serverId !== prepared.payload.entity_id || entity.id !== identity.serverId ||
+        entity.business_id !== row.businessId || entity.version !== integer(prepared.payload.expected_version, 1) + 1 ||
+        !same(pick(entity, Object.keys(expected)), expected) || !same(receipt.records, [{ table, row: entity }])) fail();
+    }
     if (prepared.command === 'period_close' || prepared.command === 'period_reopen') {
       const result = object(receipt.result);
       const identity = identities.find(item => item.role === 'period');
@@ -371,6 +380,23 @@ export class ProductionAdapter implements SyncDelivery {
       add('settings',{ business_profile: profile, invoice_preferences: preferences, default_tax_rate_bps: b.default_tax_rate_bps,
         negative_stock_allowed: false, default_payment_method: 'cash', default_warehouse_id: '@default_warehouse', default_financial_account_id: '@default_financial_account' });
       command = 'business_init'; payload = { name: account.name, warehouse: wh, units, categories, profile, preferences, default_tax_rate_bps: b.default_tax_rate_bps };
+    } else if (row.commandType === 'customer.update' || row.commandType === 'supplier.update') {
+      const kind = row.commandType === 'customer.update' ? 'customer' : 'supplier';
+      const id = uuid(result.id);
+      const before = one('master_before', id);
+      const after = one(`${kind}s`, id);
+      const version = integer(before.version, 1);
+      if (id !== input.id || input.kind !== kind || before.business_id !== row.businessId || after.business_id !== row.businessId ||
+        before.code !== after.code || before.created_at !== after.created_at || after.version !== version + 1 ||
+        evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length) fail();
+      const expected = await master(kind, before);
+      const updated = await master(kind, after);
+      const changes = Object.fromEntries(Object.entries(updated).filter(([key, value]) => !same(value, expected[key])));
+      if (!Object.keys(changes).length) changes.name = updated.name;
+      command = kind === 'customer' ? 'customer_update' : 'supplier_update';
+      payload = { entity_id: await ref(kind, id), expected_version: version, expected, changes };
+      bind('entity', kind, id);
+      add('entity', updated);
     } else if (row.commandType === 'period.close' || (typeof input.periodId === 'string' && row.commandType === `period.reopen:${input.periodId}`)) {
       const close = row.commandType === 'period.close';
       const status = close ? 'closed' : 'reopened';

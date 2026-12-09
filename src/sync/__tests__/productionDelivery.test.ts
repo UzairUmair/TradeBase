@@ -19,15 +19,29 @@ const prepared: PreparedSyncCommand = {
 const maxReceiptBytes = 1024 * 1024;
 const encode = (text: string) => new TextEncoder().encode(text);
 
-function fixture() {
+function fixture(command = prepared.command) {
   const auth = { assertAccount: jest.fn(), requestSyncRpc: jest.fn() };
   const delivery = createProductionDelivery({
     auth: auth as unknown as CloudAuthClient, account, acceptedBusinesses: [row.businessId],
-    persistence: { device: async () => device, loadPrepared: async () => prepared },
+    persistence: { device: async () => device, loadPrepared: async () => ({ ...prepared, command }) },
   });
   const controller = new AbortController();
   return { auth, controller, upload: () => delivery.upload(row, controller.signal) };
 }
+
+test('records only sanitized server versions for a party profile conflict', async () => {
+  const f = fixture('customer_update');
+  const nullReceipt = response(streamChunks([encode('null')]).body);
+  const error = {
+    code: '23514', message: 'Party profile changed since local capture',
+    details: JSON.stringify({ expectedVersion: 2, serverVersion: 3, profile: 'discard this value' }),
+  };
+  f.auth.requestSyncRpc.mockResolvedValueOnce(nullReceipt).mockResolvedValueOnce({
+    ...response(streamChunks([encode(JSON.stringify(error))]).body), status: 400, ok: false,
+  });
+  await expect(f.upload()).rejects.toMatchObject({ code: 'validation',
+    discrepancy: { field: 'party_profile', expectedVersion: 2, serverVersion: 3 } });
+});
 
 function streamChunks(chunks: Uint8Array[]) {
   const cancel = jest.fn();

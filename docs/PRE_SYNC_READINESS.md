@@ -1,5 +1,21 @@
 # Pre-synchronization readiness — Phase 3F
 
+The later read-only Chrome inspection of the existing Free project
+`rkwkthhdjbxkmypsvbic` showed these recorded migrations:
+
+- `20261207150513` Firebase identity bridge.
+- `20261207152128` Firebase session revocation.
+
+The public function inventory included the existing financial and Firebase
+functions. The versioned sync, receipt, device, feed, snapshot, and private
+attachment reservation functions were absent from that inventory. Edge Functions
+listed only `firebase-session` version 4. This is dashboard inventory evidence.
+Migration history must be reconciled against actual deployed definitions and
+privileges before an authorized pilot.
+[Migration history](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/database/migrations) ·
+[Database functions](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/database/functions) ·
+[Edge Functions](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/functions).
+
 > Phase 4 update, December 8: the historical findings below remain Phase 3F
 > evidence. An additive local outbox/worker/status foundation is now implemented;
 > see [current architecture](AUTOMATIC_SYNC_ARCHITECTURE.md) and

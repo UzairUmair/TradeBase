@@ -2,7 +2,7 @@ import type { DatabaseTransaction } from '@/database/client';
 import { DomainError } from '@/domain/errors';
 import { captureCommand, type CapturedCommand } from '@/sync/capture';
 import { markCommandChanged } from '@/sync/events';
-import { capturePostingEvidence } from '@/sync/evidence';
+import { capturePostingEvidence, type EvidenceRow } from '@/sync/evidence';
 
 export interface CompletedOperation {
   state: 'started' | 'completed' | 'failed';
@@ -61,7 +61,7 @@ export async function beginOperation(
 
 export async function completeOperation(
   tx: DatabaseTransaction,
-  input: { businessId: string; operationId: string; entityType: string; entityId: string; result?: unknown; now: string },
+  input: { businessId: string; operationId: string; entityType: string; entityId: string; result?: unknown; now: string; masterBefore?: EvidenceRow },
 ): Promise<void> {
   await capturePostingEvidence(tx, input);
   const result = await tx.runAsync(

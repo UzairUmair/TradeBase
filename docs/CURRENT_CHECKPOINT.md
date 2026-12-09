@@ -1,5 +1,36 @@
 # Current development checkpoint
 
+## Party profile updates
+
+Migration 029 adds mapped customer and supplier edits. SQLite captures the
+original and completed profiles in the same transaction as the change and
+outbox entry. PostgreSQL compares the original normalized profile and
+version under the business lock, applies only changed editable fields,
+then seals the updated authoritative record. Receipts cross-check the
+mapped identity, version and business. Conflicts retain the local intent
+and sanitized expected and server version numbers. The current per-business
+queue pauses later work in that business after a conflict. Older edits
+without a frozen original profile require review.
+
+The file-backed SQLite and isolated PostgreSQL harness passed four
+scenarios. The party fixture confirmed two consecutive offline edits per
+party across restart, checked versions 1 → 2 → 3, and recovered a lost
+response with the original operation ID. A server-side conflict retained
+the authoritative profile. Financial reports and posted journals were
+unchanged. All 30 isolated PostgreSQL suites, 557 application tests across
+46 suites, six SQLite checks, TypeScript, lint and web export passed.
+
+The read-only Chrome audit confirmed the hosted Free project still lists
+the two Firebase history rows and only the Firebase session Edge Function.
+The inventory did not show versioned sync RPCs or a private attachment
+gateway. The hosted rollout remains gated pending definition reconciliation,
+security acceptance and synthetic pilot authorization.
+[Hosted readiness evidence](PRE_SYNC_READINESS.md).
+
+The next command work is lookup and product updates and master record
+archival and restoration. Preserve before and after evidence and verify
+server-side preconditions before mutating the mapped record.
+
 ## Inventory and opening delivery
 
 The starting branch and remote matched `6c3688a`. Migrations 025–027

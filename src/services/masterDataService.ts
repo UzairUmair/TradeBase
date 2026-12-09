@@ -3,6 +3,7 @@ import { inReadTransaction, inWriteTransaction, type DatabaseTransaction } from 
 import { DomainError } from '@/domain/errors';
 import { insertCatalogItem, insertParty, updateCatalogItem, updateParty, archiveParty, restoreParty, saveCategory, saveUnit, setCatalogArchived, setCategoryArchived, insertProductVariant, type ProductVariantInput, type CatalogInput, type PartyInput, type CategoryKind } from '@/repositories/masterDataRepository';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import type { EvidenceRow } from '@/sync/evidence';
 import { readDefaultPaymentMethod, storedPaymentMethods, type StoredPaymentMethod } from './paymentPreferences';
 
 function normalizedParty(input: PartyInput): PartyInput {
@@ -25,9 +26,13 @@ export async function createOrUpdateParty(businessId: string, kind: 'customer' |
     const now = new Date().toISOString();
     const saved = await beginOperation(tx, { businessId, operationId, operationType: `${kind}.${id ? 'update' : 'create'}`, now, payload: { kind, id, input: value } });
     if (saved?.entityId) return saved.entityId;
+    const table = kind === 'customer' ? 'customers' : 'suppliers';
+    const masterBefore = id ? await tx.getFirstAsync<EvidenceRow>(
+      `SELECT * FROM ${table} WHERE business_id=? AND id=? AND archived_at IS NULL`, businessId, id,
+    ) : null;
     const entityId = id ? (await updateParty(tx, businessId, kind, id, value), id) : await insertParty(tx, businessId, kind, value);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: `${kind}.${id ? 'updated' : 'created'}`, entityType: kind, entityId, summary: { name: value.name.trim() }, now });
-    await completeOperation(tx, { businessId, operationId, entityType: kind, entityId, result: { id: entityId }, now });
+    await completeOperation(tx, { businessId, operationId, entityType: kind, entityId, result: { id: entityId }, now, masterBefore: masterBefore ?? undefined });
     return entityId;
   });
 }

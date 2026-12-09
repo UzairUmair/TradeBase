@@ -21,9 +21,10 @@ const entityTables: Record<string, string> = {
 
 /** Frozen in the financial transaction, before later edits/returns can change projections. */
 export async function capturePostingEvidence(tx: DatabaseTransaction, input: {
-  businessId: string; operationId: string; entityType: string; entityId: string; now: string;
+  businessId: string; operationId: string; entityType: string; entityId: string; now: string; masterBefore?: EvidenceRow;
 }): Promise<void> {
   const tables: OperationEvidence['tables'] = {};
+  if (input.masterBefore) tables.master_before = [input.masterBefore];
   const read = async (table: string, where: string, ...params: string[]) => {
     tables[table] = await tx.getAllAsync<EvidenceRow>(`SELECT * FROM ${table} WHERE ${where}`, ...params);
   };

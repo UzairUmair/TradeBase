@@ -4,6 +4,7 @@ import { createProductionPersistence } from './productionPersistence';
 import { SyncFailure, type SyncScope } from './types';
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
+const MAX_CONFLICT_BYTES = 4096;
 
 /** Explicitly accepted account/business scopes only. This constructor does not
  * enroll a business, register a device, or turn on hosted synchronization. */
@@ -35,8 +36,19 @@ export function createProductionDelivery(input: {
         throw new SyncFailure('network');
       }
       check();
-      if (!response.ok) throw new SyncFailure([401,403].includes(response.status) ? 'authorization' : response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'server' : 'validation', retryAfter(response.headers.get('Retry-After')));
-      if (response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') throw new SyncFailure('network');
+      const json = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+      if (!response.ok) {
+        const code = [401,403].includes(response.status) ? 'authorization' : response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'server' : 'validation';
+        let discrepancy: ReturnType<typeof partyProfileConflict>;
+        if (response.status === 400 && json && rpc === 'sync_post_command' &&
+          (args.command === 'customer_update' || args.command === 'supplier_update') &&
+          Number(response.headers.get('content-length')) <= MAX_CONFLICT_BYTES) {
+          try { discrepancy = partyProfileConflict(await readReceipt(response.body, controller.signal, check, MAX_CONFLICT_BYTES)); }
+          catch { check(); }
+        }
+        throw new SyncFailure(code, retryAfter(response.headers.get('Retry-After')), discrepancy);
+      }
+      if (!json) throw new SyncFailure('network');
       if (Number(response.headers.get('content-length')) > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
       return await readReceipt(response.body, controller.signal, check);
     } finally {
@@ -60,7 +72,7 @@ export function createProductionDelivery(input: {
   });
 }
 
-async function readReceipt(body: Response['body'], signal: AbortSignal, check: () => void): Promise<unknown> {
+async function readReceipt(body: Response['body'], signal: AbortSignal, check: () => void, byteLimit = MAX_RECEIPT_BYTES): Promise<unknown> {
   if (!body || typeof body.getReader !== 'function') throw new SyncFailure('network');
   const reader = body.getReader();
   const cancel = () => { void reader.cancel().catch(() => undefined); };
@@ -77,9 +89,9 @@ async function readReceipt(body: Response['body'], signal: AbortSignal, check: (
       const next = used + value.byteLength;
       // Count decoded HTTP bytes as they arrive. Content-Length may be absent
       // or describe compressed bytes and cannot be the only bound.
-      if (next > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
+      if (next > byteLimit) throw new SyncFailure('integrity');
       if (next > bytes.length) {
-        const grown = new Uint8Array(Math.min(MAX_RECEIPT_BYTES, Math.max(1024, next, bytes.length * 2)));
+        const grown = new Uint8Array(Math.min(byteLimit, Math.max(1024, next, bytes.length * 2)));
         grown.set(bytes);
         bytes = grown;
       }
@@ -97,6 +109,18 @@ async function readReceipt(body: Response['body'], signal: AbortSignal, check: (
     if (!complete) cancel();
     reader.releaseLock();
   }
+}
+
+function partyProfileConflict(body: unknown) {
+  if (!body || typeof body !== 'object') return undefined;
+  const { code, message, details } = body as Record<string, unknown>;
+  if (code !== '23514' || message !== 'Party profile changed since local capture' || typeof details !== 'string') return undefined;
+  const versions: unknown = JSON.parse(details);
+  if (!versions || typeof versions !== 'object') return undefined;
+  const { expectedVersion, serverVersion } = versions as Record<string, unknown>;
+  if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
+    typeof serverVersion !== 'number' || !Number.isSafeInteger(serverVersion) || serverVersion < 1) return undefined;
+  return { field: 'party_profile', expectedVersion, serverVersion };
 }
 
 function retryAfter(value: string | null): number {

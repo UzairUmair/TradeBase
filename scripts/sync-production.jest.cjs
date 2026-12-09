@@ -24,6 +24,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { createProductionAdapter } = require('../src/sync/productionAdapter');
 const { SyncWorker } = require('../src/sync/worker');
+const { SyncFailure } = require('../src/sync/types');
 const { createOutboxStore } = require('../src/sync/store');
 const localDb = require('../src/database/client');
 const { createBusiness } = require('../src/services/businessService');
@@ -764,4 +765,136 @@ test('opening balances, debt settlements and noncash advance applications preser
     reportParity: true, restartParity: true, lostResponseRecovered: true, exactReplay: true };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
   process.stdout.write(`Opening balance parity evidence: ${JSON.stringify(evidence.openingBalances)}\n`);
+}, 120000);
+
+test('offline customer and supplier edits preserve exact revisions and reject stale profiles', async () => {
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  const business = await createBusiness({ name: 'Loopback party edits' });
+  const businessKey = sqlLiteral(business.id) + '::uuid';
+  const actorKey = sqlLiteral(accountId) + '::uuid';
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${actorKey},'sync-harness@example.invalid') on conflict do nothing;
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${actorKey}) on conflict do nothing;
+    insert into app_private.firebase_identities(project_id,subject,user_id)
+      values('tradebase-5a52c','sync-harness-${accountId}',${actorKey}) on conflict do nothing;
+    insert into public.businesses(id,name,owner_user_id) values(${businessKey},'Loopback party edits',${actorKey});
+    insert into public.business_members(business_id,user_id,role,active) values(${businessKey},${actorKey},'owner',true);`);
+  const signal = new AbortController().signal;
+  const registered = await callRpc('register_sync_device', { p_business_id: business.id, p_registration_id: randomUUID(), p_label: 'Party edit fixture' }, signal);
+  await callRpc('approve_sync_device_transfer', { p_business_id: business.id, p_target_device_id: registered.deviceId,
+    p_expected_generation: Number(registered.generation), p_expected_frontier: Number(registered.frontier) }, signal);
+  await localDb.inWriteTransaction(tx => tx.runAsync(`INSERT INTO sync_device_authority
+    (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active',?)`,
+    business.id, accountId, projectUrl, registered.deviceId, new Date().toISOString()));
+
+  let now = Date.now();
+  const scope = { accountId, projectUrl };
+  const sync = async () => {
+    const adapter = createProductionAdapter({ scope, assertCurrent() {}, eligibleBusinesses: async () => [business.id],
+      ...createProductionPersistence(), request: async (...args) => {
+        try { return await callRpc(...args); }
+        catch (error) {
+          // The harness exposes PostgreSQL errors. The production HTTP client
+          // classifies a rejected update as a validation failure.
+          if (/profile.*(?:conflict|changed)|master version conflict/i.test(error.message)) throw new SyncFailure('validation');
+          throw error;
+        }
+      } });
+    await new SyncWorker(createOutboxStore(scope), adapter, { now: () => now, random: () => 0, leaseId: randomUUID }).run();
+  };
+  const status = operationId => read(tx => tx.getFirstAsync(
+    'SELECT status,attempt_count,last_error_code FROM sync_outbox WHERE operation_id=? AND business_id=?', operationId, business.id));
+  const receipt = operationId => callRpc('sync_command_receipt', { business_id: business.id, operation_id: operationId,
+    device_id: registered.deviceId, device_generation: 1 }, signal);
+  const lookup = (kind, id) => read(tx => tx.getFirstAsync(
+    'SELECT cloud_entity_id FROM sync_entity_mappings WHERE business_id=? AND entity_type=? AND local_entity_id=?', business.id, kind, id));
+  const localReport = () => getFinancialReport(business.id, '2026-12-01', '2026-12-31');
+  const ledger = () => query(`select jsonb_agg(to_jsonb(line) order by id) from public.journal_lines line where business_id=${businessKey}`);
+
+  const cases = [
+    { kind: 'customer', table: 'customers', openingMinor: 360, name: 'Offline buyer',
+      profile: { phone: '1001', address: 'Buyer street', city: 'Karachi', email: 'buyer@example.invalid',
+        contactPerson: 'Buyer contact', notes: 'Buyer notes', creditLimitMinor: 7000, creditDays: 30 } },
+    { kind: 'supplier', table: 'suppliers', openingMinor: 240, name: 'Offline supplier',
+      profile: { phone: '1002', address: 'Supplier street', city: 'Lahore', email: 'supply@example.invalid',
+        contactPerson: 'Supplier contact', notes: 'Supplier notes', paymentTermsDays: 14 } },
+  ];
+  for (const item of cases) {
+    item.id = await createOrUpdateParty(business.id, item.kind, { name: item.name, ...item.profile });
+    await postOpeningBalance({ businessId: business.id, operationId: randomUUID(), transactionDate: '2026-12-08',
+      entityType: item.kind, entityId: item.id, amountMinor: item.openingMinor, reason: 'Fixture opening debt' });
+  }
+  now = Date.now();
+  await sync();
+  const baseline = await localReport();
+  const originalLedger = ledger();
+  expect(baseline.debitMinor).toBe(600);
+  expect(baseline.creditMinor).toBe(600);
+  expect(query(`select count(*) from public.journal_entries where business_id=${businessKey}`)).toBe('2');
+
+  for (const item of cases) {
+    item.cloudId = (await lookup(item.kind, item.id)).cloud_entity_id;
+    item.firstId = randomUUID();
+    item.secondId = randomUUID();
+    item.first = { ...item.profile, name: `${item.name} Trading` };
+    item.second = { ...item.first, phone: `${item.profile.phone}9`, notes: `${item.kind} updated offline` };
+    expect(await createOrUpdateParty(business.id, item.kind, item.first, item.id, item.firstId)).toBe(item.id);
+    expect(await createOrUpdateParty(business.id, item.kind, item.second, item.id, item.secondId)).toBe(item.id);
+    expect(await createOrUpdateParty(business.id, item.kind, item.first, item.id, item.firstId)).toBe(item.id);
+    await expect(createOrUpdateParty(business.id, item.kind, { ...item.first, name: 'ID collision' }, item.id, item.firstId))
+      .rejects.toThrow(/operation/i);
+  }
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  now = Date.now();
+  loseNextPost = true;
+  await sync();
+  expect(await status(cases[0].firstId)).toMatchObject({ status: 'retry_scheduled', attempt_count: 1 });
+  now += 501;
+  await sync();
+  expect(wire.filter(call => call.operationId === cases[0].firstId && call.rpc === 'sync_post_command')).toHaveLength(1);
+
+  for (const item of cases) {
+    expect(await status(item.firstId)).toMatchObject({ status: 'confirmed' });
+    expect(await status(item.secondId)).toMatchObject({ status: 'confirmed' });
+    const firstReceipt = await receipt(item.firstId);
+    const secondReceipt = await receipt(item.secondId);
+    const partyRecord = sealed => sealed.records.find(record => record.table === item.table).row;
+    expect(firstReceipt.payload.expected).toMatchObject({ name: item.name, phone: item.profile.phone });
+    expect(secondReceipt.payload.expected).toMatchObject({ name: item.first.name, phone: item.first.phone });
+    expect(firstReceipt.payload.changes).toEqual({ name: item.first.name });
+    expect(secondReceipt.payload.changes).toEqual({ phone: item.second.phone, notes: item.second.notes });
+    expect(partyRecord(firstReceipt)).toMatchObject({ id: item.cloudId, version: 2, name: item.first.name, phone: item.first.phone });
+    expect(partyRecord(secondReceipt)).toMatchObject({ id: item.cloudId, version: 3, name: item.second.name, phone: item.second.phone, notes: item.second.notes });
+    const postArgs = { business_id: business.id, operation_id: item.firstId, command: firstReceipt.command,
+      payload: firstReceipt.payload, envelope: firstReceipt.envelope };
+    expect(await callRpc('sync_post_command', postArgs, signal)).toEqual(firstReceipt);
+    await expect(callRpc('sync_post_command', { ...postArgs, envelope: { ...postArgs.envelope, payloadHash: 'c'.repeat(64) } }, signal))
+      .rejects.toThrow(/idempotency.*collision/i);
+    const final = JSON.parse(query(`select to_jsonb(p) from public.${item.table} p where p.business_id=${businessKey}
+      and p.id=${sqlLiteral(item.cloudId)}::uuid`));
+    expect(final).toMatchObject({ name: item.second.name, phone: item.second.phone, address: item.second.address, email: item.second.email,
+      contact_person: item.second.contactPerson, city: item.second.city, notes: item.second.notes });
+    expect(query(`select count(*) from public.${item.table} where business_id=${businessKey}`)).toBe('1');
+    expect(await lookup(item.kind, item.id)).toEqual({ cloud_entity_id: item.cloudId });
+  }
+
+  const stale = cases[0];
+  const conflictId = randomUUID();
+  await createOrUpdateParty(business.id, stale.kind, { ...stale.second, phone: '100199' }, stale.id, conflictId);
+  query(`update public.customers set notes='Authoritative fixture edit'
+    where business_id=${businessKey} and id=${sqlLiteral(stale.cloudId)}::uuid`);
+  now = Date.now();
+  await sync();
+  expect(await status(conflictId)).toMatchObject({ status: 'requires_review' });
+  expect(await receipt(conflictId)).toBeNull();
+  expect(query(`select notes from public.customers where business_id=${businessKey} and id=${sqlLiteral(stale.cloudId)}::uuid`))
+    .toBe('Authoritative fixture edit');
+  expect(await localReport()).toEqual(baseline);
+  expect(ledger()).toBe(originalLedger);
+  const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
+  evidence.partyEdits = { customerEdits: 2, supplierEdits: 2, restartedBeforeDelivery: true,
+    lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true };
+  fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
 }, 120000);

@@ -39,5 +39,6 @@ Migrations 022–024 add receipt delivery for owner adjustments, financial-accou
 creation, and account transfers. Migrations 025–027 add inventory postings,
 warehouse and variant creation, opening entries and settlement, and category
 and unit creation. Migration 028 adds identity-checked accounting period
-close and reopen delivery. The hosted rollout remains gated pending
+close and reopen delivery. Migration 029 adds version-checked customer and
+supplier profile edits. The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.
