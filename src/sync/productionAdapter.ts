@@ -124,9 +124,10 @@ export class ProductionAdapter implements SyncDelivery {
     const existing = await read();
     if (existing !== null) return { prepared, receipt: existing };
     this.check(row, signal);
-    await request('sync_post_command', { business_id: row.businessId, operation_id: row.operationId,
+    // This RPC returns the receipt it sealed in the posting transaction.
+    const receipt = await request('sync_post_command', { business_id: row.businessId, operation_id: row.operationId,
       command: prepared.command, payload: prepared.payload, envelope: prepared.envelope }, signal);
-    const receipt = await read();
+    this.check(row, signal);
     if (receipt === null) fail();
     return { prepared, receipt };
   }

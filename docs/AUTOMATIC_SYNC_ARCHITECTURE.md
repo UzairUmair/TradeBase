@@ -92,9 +92,12 @@ failures require review; authorization failures require reauthorization. There i
 no automatic destructive rollback, last-write-wins merge or regenerated UUID.
 
 The production adapter calls only the versioned financial command RPC and bounded
-receipt lookup. It persists immutable prepared requests, reads an uncertain
-operation's original receipt before retrying, compares actor/command/payload/ID and
-authoritative effects, then commits mappings and confirmation together. The expanded
+receipt lookup. It persists immutable prepared requests and checks the original
+operation ID before posting. The successful post response carries the receipt
+sealed in the transaction, so the adapter reconciles it immediately. A lost
+response resumes with the same operation lookup. Reconciliation compares the
+actor, command, payload, operation ID and effects before committing mappings and
+confirmation together. The expanded
 synthetic acceptance passed 15 operations through file-backed SQLite, the worker and
 adapter to isolated PostgreSQL, including response loss after server commit. It
 persisted 67 mappings, asserted baseline financial totals and local/PostgreSQL report

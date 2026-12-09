@@ -56,8 +56,18 @@ confirmed 17 operations and 71 mappings after restart. Cash and equity moved
 by the exact expected amount, with profit unchanged. The rejection test for
 insufficient funds left neither a journal nor a receipt. All 30 SQL suites
 passed through 022, and 547 application tests, lint, typecheck and web export
-passed. Fresh-device projection still needs to restore owner notes and
+passed. The command checkpoint was published as `d932181`.
+Fresh-device projection still needs to restore owner notes and
 distinguish drawings from contributed capital.
+
+Financial delivery now reconciles a successful post from the sealed receipt
+returned by the executor. The adapter still queries the original operation
+ID before posting and uses that lookup to recover a lost response. The same
+17-operation loopback scenario fell from 53 to 37 RPCs. Request bodies fell
+from 30,392 to 26,888 bytes and response bodies from 236,631 to 126,988 bytes.
+All 17 confirmations, 71 mappings, the retained discrepancy, and the lost
+response check passed. This measurement covers local PostgreSQL and loopback
+HTTP.
 
 The next essential command work is financial-account creation and transfer.
 Document numbering needs offline authority and consistent recovery. The
