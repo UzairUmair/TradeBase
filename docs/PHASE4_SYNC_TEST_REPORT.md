@@ -3,7 +3,7 @@
 December 9, 2026. Branch `feature/sync-foundation` starts from `6dbf4ad`.
 The historical Phase 4C results below preserve the original test and
 network baselines. The current checkpoint records validation through
-migration 027, including the expanded inventory and opening fixtures.
+migration 028, including the expanded inventory, opening and period fixtures.
 Hosted financial delivery remains gated. Independent financial and
 security reviews are retained under `docs/evidence/phase4b/`.
 

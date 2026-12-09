@@ -38,5 +38,6 @@ the device write fence, and versioned document line identities. Migrations
 Migrations 022–024 add receipt delivery for owner adjustments, financial-account
 creation, and account transfers. Migrations 025–027 add inventory postings,
 warehouse and variant creation, opening entries and settlement, and category
-and unit creation. The hosted rollout remains gated pending
+and unit creation. Migration 028 adds identity-checked accounting period
+close and reopen delivery. The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.

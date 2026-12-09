@@ -20,14 +20,26 @@ immutable replay and restart. The opening fixture confirmed eight opening
 entries, two cash settlements and two advance applications. Its 12
 posted journals, full trial balance and financial report totals agreed.
 Both new fixtures recovered a lost response using the original operation ID.
+The inventory and opening checkpoint was published as `27f5596`.
 
 The financial receipt transport now enforces a 1 MiB decoded byte limit
 while reading. It cancels the stream on overflow or account/attempt changes.
 Eight focused tests cover bounded consumption. The application regression
 passed 556 tests across 46 suites. TypeScript, Expo lint, web export, six
 SQLite schema checks, and all 30 PostgreSQL suites through 027 passed.
+The transport checkpoint was published as `21de695`.
+
+Migration 028 adds accounting period close, reopen and re-close through
+the existing sync worker. It checks the expected period ID before mutation.
+The isolated fixture verified that the same period retains its identity
+through all three transitions, a mismatched ID leaves the period reopened,
+and the original close receipt remains sealed. All three integration
+fixtures and all 30 SQL suites passed through 028.
 
 The next command work is mapped master updates and lifecycle operations.
+Start with customer and supplier edits. Capture the original row alongside
+the completed row in the posting transaction so PostgreSQL can compare
+the previous values before applying each immutable update.
 Authoritative numbering, incremental production projection, writable
 recovery, hosted attachment delivery, pilot authorization and native
 acceptance remain open. Hosted eligibility stays disabled.

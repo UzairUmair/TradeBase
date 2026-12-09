@@ -61,6 +61,7 @@ checkpoint for the stock and opening fixtures and the limits of the measurements
 | Stock and lookup creation | Opening inventory, increases, decreases, physical count, warehouse transfers, and separate variant stock through migrations 025 and 027 | Historical variant creates without frozen child and link evidence still require review. Zero-quantity opening inventory has no movement to deliver |
 | Opening balances and settlements | Migration 026 covers cash and bank balances, party debts and advances, cash settlements, and noncash advance application | Full fresh-device projection remains pending |
 | Corrections | Incomplete | Broader correction and reversal delivery remain pending |
+| Accounting periods | Close, reopen and re-close verified through 028 | Period recovery projection and hosted acceptance remain pending |
 | Fresh-device recovery | Not supported as writable | Full documents, payments, inventory and sequence state are missing |
 
 Independent reviews are retained in [financial review](evidence/phase4b/financial-review.md)

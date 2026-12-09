@@ -199,6 +199,17 @@ export class ProductionAdapter implements SyncDelivery {
         receipt.records.length !== 1 || !same(receipt.records[0], { table: 'warehouses', row: result }) ||
         !same(pick(result, ['name', 'address', 'city', 'is_default']), prepared.payload) || result.archived_at !== null) fail();
     }
+    if (prepared.command === 'period_close' || prepared.command === 'period_reopen') {
+      const result = object(receipt.result);
+      const identity = identities.find(item => item.role === 'period');
+      const record = object(receipt.records[0]);
+      const period = object(record.row);
+      const effect = prepared.expectedEffects.find(item => item.role === 'period')?.values;
+      if (!identity || result.id !== identity.serverId || result.operation_id !== row.operationId || result.command !== prepared.command ||
+        receipt.records.length !== 1 || record.table !== 'accounting_periods' || period.id !== identity.serverId ||
+        (prepared.payload.expected_period_id !== null && prepared.payload.expected_period_id !== identity.serverId) ||
+        period.business_id !== row.businessId || !same(pick(period, ['start_date', 'end_date', 'status', 'reason']), effect)) fail();
+    }
     if (prepared.command === 'catalog_variant_create') {
       const result = object(receipt.result), item = object(result.catalog), link = object(result.link);
       if (item.business_id !== row.businessId || link.business_id !== row.businessId ||
@@ -360,6 +371,27 @@ export class ProductionAdapter implements SyncDelivery {
       add('settings',{ business_profile: profile, invoice_preferences: preferences, default_tax_rate_bps: b.default_tax_rate_bps,
         negative_stock_allowed: false, default_payment_method: 'cash', default_warehouse_id: '@default_warehouse', default_financial_account_id: '@default_financial_account' });
       command = 'business_init'; payload = { name: account.name, warehouse: wh, units, categories, profile, preferences, default_tax_rate_bps: b.default_tax_rate_bps };
+    } else if (row.commandType === 'period.close' || (typeof input.periodId === 'string' && row.commandType === `period.reopen:${input.periodId}`)) {
+      const close = row.commandType === 'period.close';
+      const status = close ? 'closed' : 'reopened';
+      const id = uuid(result.id);
+      const start = text(result.startDate), end = text(result.endDate);
+      const reason = text(input.reason).trim(), authority = text(input.authorityName).trim();
+      if (result.status !== status || result.businessId !== row.businessId || reason !== result.reason || authority !== result.authorityName ||
+        !reason || !authority || evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length ||
+        (close ? input.startDate !== start || input.endDate !== end : input.periodId !== id) ||
+        input.confirmation !== `${close ? 'CLOSE' : 'REOPEN'} ${start} ${end}`) fail();
+      command = close ? 'period_close' : 'period_reopen';
+      let expectedPeriodId: string | null = null;
+      try { expectedPeriodId = await ref('accounting_period', id); }
+      catch (error) {
+        if (!close || !(error instanceof SyncFailure) || error.code !== 'unsupported' ||
+          !same(error.discrepancy ?? null, { missingMapping: { entityType: 'accounting_period', localId: id } })) throw error;
+      }
+      payload = { start_date: start, end_date: end, reason, confirmation: input.confirmation, authority_name: authority,
+        expected_period_id: expectedPeriodId };
+      bind('period', 'accounting_period', id);
+      add('period', { start_date: start, end_date: end, reason, status });
     } else if (row.commandType === 'warehouse.create') {
       const warehouse = one('warehouses', result.id);
       const name = text(input.name).trim();

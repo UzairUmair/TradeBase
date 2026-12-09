@@ -20,7 +20,7 @@ Hosted delivery remains disabled.
 | K — Recovery | Strict staged snapshot and narrow master/capital projection; recovery always remains read-only | Invoices, purchases, items, payments, allocations, stock, expenses, document sequence authority and ready state unfinished |
 | L — Attachments | Durable intent and after-commit wakeups; existing runtime scheduler owns a disabled attachment worker; accepted local policies test bounded batches, retry deadlines, idle, interruption and HTTP/body timeout/cancel | Accepted entity mapping/gateway policy and hosted/native traffic remain open |
 | M — UX/localization | Passive save status; no ordinary synchronization page or manual sync action; encrypted recovery under Advanced | Authenticated UI and native device acceptance open; hosted delivery messaging remains explicit |
-| N — Validation/performance | 556 Jest tests across 46 suites, TypeScript, lint, web export and 30 isolated PostgreSQL suites through migration 027. The earlier optimized 500-command run used 1,000 loopback RPCs | Hosted and installed-device acceptance are open |
+| N — Validation/performance | 556 Jest tests across 46 suites, TypeScript, lint, web export and 30 isolated PostgreSQL suites through migration 028. The earlier optimized 500-command run used 1,000 loopback RPCs | Hosted and installed-device acceptance are open |
 | O — Delivery/gates | Existing feature branch and draft PR #6 | Hosted history reconciliation, security acceptance and specific pilot approval remain open |
 
 ## Eight acceptance gates

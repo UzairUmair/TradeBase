@@ -43,7 +43,7 @@ const { getFinancialReport } = require('../src/services/reportService');
 const { createProductionPersistence } = require('../src/sync/productionPersistence');
 const { postStockChange } = require('../src/services/stockService');
 const { createWarehouse } = require('../src/services/warehouseService');
-const { closeAccountingPeriod } = require('../src/services/accountingPeriodService');
+const { closeAccountingPeriod, reopenAccountingPeriod } = require('../src/services/accountingPeriodService');
 
 const pgPort = Number(process.env.TRADEBASE_SYNC_PG_PORT); const pgBin = process.env.TRADEBASE_SYNC_PG_BIN;
 const database = process.env.TRADEBASE_SYNC_PG_DB; const evidencePath = process.env.TRADEBASE_SYNC_EVIDENCE;
@@ -583,10 +583,14 @@ test('opening inventory, fractional stock changes and warehouse transfers reconc
 
   const lockedDate = '2026-12-09';
   const lockedId = randomUUID();
-  await closeAccountingPeriod({ businessId: business.id, operationId: randomUUID(), startDate: lockedDate, endDate: lockedDate,
-    authorityName: 'Fixture owner', reason: 'Close stock fixture period', confirmation: `CLOSE ${lockedDate} ${lockedDate}` });
-  query(`insert into public.accounting_periods(business_id,start_date,end_date,status,reason,actor_user_id)
-    values(${cloudBusiness},'${lockedDate}','${lockedDate}','closed','Close stock fixture period',${sqlLiteral(accountId)}::uuid)`);
+  const closeInput = { businessId: business.id, operationId: randomUUID(), startDate: lockedDate, endDate: lockedDate,
+    authorityName: 'Fixture owner', reason: 'Close stock fixture period', confirmation: `CLOSE ${lockedDate} ${lockedDate}` };
+  const period = await closeAccountingPeriod(closeInput);
+  now = Date.now();
+  await sync();
+  expect(await status(closeInput.operationId)).toMatchObject({ status: 'confirmed' });
+  const closed = JSON.parse(query(`select to_jsonb(a) from public.accounting_periods a where business_id=${cloudBusiness}`));
+  expect(closed).toMatchObject({ status: 'closed', reason: closeInput.reason });
   await expect(postStockChange({ ...added, operationId: lockedId, transactionDate: lockedDate })).rejects.toThrow(/closed/i);
   await expect(callRpc('sync_post_command', {
     ...rejectedArgs, operation_id: lockedId,
@@ -601,6 +605,33 @@ test('opening inventory, fractional stock changes and warehouse transfers reconc
     from public.stock_balances where business_id=${cloudBusiness} and catalog_item_id=${sqlLiteral(cloudProduct)}::uuid`))).toEqual(serverPositions);
   for (const id of [duplicateOpeningId, insufficientId, lockedId]) expect(await status(id)).toBeNull();
 
+  const reopenId = randomUUID();
+  await reopenAccountingPeriod({ businessId: business.id, operationId: reopenId, periodId: period.id,
+    authorityName: 'Fixture owner', reason: 'Reopen stock fixture period', confirmation: `REOPEN ${lockedDate} ${lockedDate}` });
+  now = Date.now();
+  await sync();
+  expect(await status(reopenId)).toMatchObject({ status: 'confirmed' });
+  const reopened = JSON.parse(query(`select to_jsonb(a) from public.accounting_periods a where business_id=${cloudBusiness}`));
+  expect(reopened).toMatchObject({ id: closed.id, status: 'reopened' });
+  const original = await callRpc('sync_command_receipt', { business_id: business.id, operation_id: closeInput.operationId,
+    device_id: registered.deviceId, device_generation: 1 }, signal);
+  expect(original.effects).toContainEqual({ role: 'period', values: {
+    start_date: lockedDate, end_date: lockedDate, status: 'closed', reason: closeInput.reason,
+  } });
+  const wrongCloseId = randomUUID();
+  await expect(callRpc('sync_post_command', {
+    business_id: business.id, operation_id: wrongCloseId, command: original.command,
+    payload: { ...original.payload, expected_period_id: randomUUID() }, envelope: { ...original.envelope, operationId: wrongCloseId },
+  }, signal)).rejects.toThrow(/period identity differs/i);
+  expect(query(`select status from public.accounting_periods where business_id=${cloudBusiness}`)).toBe('reopened');
+  const recloseId = randomUUID();
+  await closeAccountingPeriod({ ...closeInput, operationId: recloseId, reason: 'Re-close stock fixture period' });
+  now = Date.now();
+  await sync();
+  expect(await status(recloseId)).toMatchObject({ status: 'confirmed' });
+  expect(JSON.parse(query(`select to_jsonb(a) from public.accounting_periods a where business_id=${cloudBusiness}`)))
+    .toMatchObject({ id: closed.id, status: 'closed' });
+
   const beforeReopen = await mappings();
   await localDb.detachAccountDatabase();
   await localDb.openAccountDatabase(projectUrl, accountId);
@@ -610,7 +641,8 @@ test('opening inventory, fractional stock changes and warehouse transfers reconc
   evidence.stock = { stockOperations: stockOperationIds.length, stockMovementMappings: movementMappings.length,
     ledgerDebitsMinor: localBalance.debitMinor, ledgerCreditsMinor: localBalance.creditMinor,
     stockPositions: Object.values(serverPositions), confirmedAfterRestart: true, stockRejectedCases: 5,
-    lostPostRecovered: true, duplicateOpeningReplay: true, distinctVariantIdentity: true, mappedCatalogReferences: 2 };
+    lostPostRecovered: true, duplicateOpeningReplay: true, distinctVariantIdentity: true, mappedCatalogReferences: 2,
+    periodCloseReopen: true };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
   process.stdout.write(`Stock parity evidence: ${JSON.stringify(evidence.stock)}\n`);
 }, 120000);
