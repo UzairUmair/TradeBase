@@ -58,7 +58,7 @@ checkpoint for the stock and opening fixtures and the limits of the measurements
 | Shared business profile | Business contact fields, invoice preferences and default tax through 035 | Logos, standalone document preferences and authoritative numbering remain open |
 | Purchase/stock | Exercised | Duplicate catalog lines and two-line same-catalog purchase return have distinct identities, retained per-line costs, sequential stock valuation, and local/server report parity |
 | Credit invoice | Exercised | Duplicate product lines now have distinct identities; cash-sale compound passed separately |
-| Authoritative invoice and purchase numbers | Private server reservation primitive through 037 | SQLite issuance, server consumption and receipt validation, and fresh-device authority recovery remain open |
+| Authoritative invoice and purchase numbers | Private server reservation and posting through 038 | SQLite issuance, versioned transport and app receipt validation, and fresh-device authority recovery remain open |
 | Customer payment/allocation | Exercised | Broader allocation shapes unsupported; ordinary refund creation excluded from initial release |
 | Expense | Exercised | Limited command schema and mapped account scope |
 | Financial account creation and transfer | Exercised through `account.create` and `account.transfer` with migrations 023–024. A new bank account and the exact posted transfer journal reconcile | Transfer reversal and recovery projection remain pending |

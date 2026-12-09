@@ -14,12 +14,18 @@ safety, business independence, exhaustion and old-generation rejection. All
 36 SQL suites and six SQLite-to-PostgreSQL scenarios passed. The app code
 remains at the checkpoint that passed 560 Jest tests and web export.
 
-The app still uses the existing SQLite number allocator. Publication of 037
-does not give the app access to reserve or redeem ranges. Next connect verified
-local and cloud numbering reconciliation, transactionally consume and validate
-reserved numbers in posting and receipts, and recover sequence authority on
-a replacement device. Full financial projection and hosted pilot acceptance
-remain open.
+Migration 038 binds a reserved number to the exact server posting, including
+the invoice child of a cash sale. The claim and the financial effects commit
+together. The private posting function verifies the document number in the
+sealed receipt. The expanded SQL fixture covered reserved purchases and cash
+sales, exact receipt replay, duplicate-claim rejection and posting rollback.
+
+The app still uses the existing SQLite number allocator. The reservation and
+posting functions are private. Next connect verified local and cloud numbering
+reconciliation, persist and consume verified ranges in SQLite, transport them
+through delivery and check the exact number in the app's receipt validation.
+Replacement-device number authority, full financial projection and hosted
+pilot acceptance remain open.
 
 ## Warehouse, catalog lifecycle and business profile
 

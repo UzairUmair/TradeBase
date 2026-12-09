@@ -166,12 +166,16 @@ business share a high-water mark because the financial document uniqueness
 constraint spans document types. Legacy server allocations continue above
 reserved ranges. Ranges from earlier device generations remain reserved.
 
+Migration 038 consumes a reserved number with the server posting and verifies
+the exact number in the sealed receipt. The billing command context ties a
+cash sale's claim to its invoice child. Failure rolls back both the claim and
+financial effects.
+
 Before exposing reservations, reconcile the existing cloud and SQLite issued
 numbers and use that verified frontier for the first range. Bind each consumed
-number to the exact posting operation in its SQLite transaction and validate it
-against the same device generation on PostgreSQL. The server must seal the same
-number in the command receipt. A cash-sale reservation applies to its invoice
-child. Verified recovery must restore usable authority before enabling posting.
+number to the exact posting operation in its SQLite transaction and compare it
+with the number sealed by PostgreSQL. Verified recovery must restore usable
+authority before enabling posting.
 When a device cannot replenish an exhausted range, it must keep the invoice or
 purchase in draft until it has authority to issue the number.
 
