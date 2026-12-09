@@ -1,5 +1,6 @@
 import type { DatabaseTransaction } from '@/database/client';
 import { canonicalJson } from './canonical';
+import { readDefaultPaymentMethod } from '@/services/paymentPreferences';
 
 export type EvidenceRow = Record<string, string | number | null>;
 export interface OperationEvidence {
@@ -19,12 +20,28 @@ const entityTables: Record<string, string> = {
   purchase_return: 'purchase_returns', quotation: 'quotations', journal: 'journal_entries',
 };
 
+export async function readDocumentPreferencesEvidence(tx: DatabaseTransaction, businessId: string): Promise<EvidenceRow> {
+  const profile = await tx.getFirstAsync<EvidenceRow>(`
+    SELECT b.id,i.prefix AS invoice_prefix,p.prefix AS purchase_prefix,b.default_tax_rate_bps
+    FROM businesses b
+    JOIN document_sequences i ON i.business_id=b.id AND i.document_type='invoice'
+    JOIN document_sequences p ON p.business_id=b.id AND p.document_type='purchase'
+    WHERE b.id=? AND b.archived_at IS NULL`, businessId);
+  if (!profile) throw new Error('Document numbering is unavailable. Reload preferences.');
+  return { ...profile, default_payment_method: await readDefaultPaymentMethod(tx, businessId) };
+}
+
 /** Frozen in the financial transaction, before later edits/returns can change projections. */
 export async function capturePostingEvidence(tx: DatabaseTransaction, input: {
   businessId: string; operationId: string; entityType: string; entityId: string; now: string; masterBefore?: EvidenceRow;
+  documentPreferencesBefore?: EvidenceRow;
 }): Promise<void> {
   const tables: OperationEvidence['tables'] = {};
   if (input.masterBefore) tables.master_before = [input.masterBefore];
+  if (input.documentPreferencesBefore) {
+    tables.document_preferences_before = [input.documentPreferencesBefore];
+    tables.document_preferences_after = [await readDocumentPreferencesEvidence(tx, input.businessId)];
+  }
   const read = async (table: string, where: string, ...params: string[]) => {
     tables[table] = await tx.getAllAsync<EvidenceRow>(`SELECT * FROM ${table} WHERE ${where}`, ...params);
   };

@@ -1,5 +1,31 @@
 # Current development checkpoint
 
+## Standalone document preferences
+
+SQLite captures the previous and saved shared preferences in the same
+transaction as the change and outbox. Migration 040 synchronizes invoice
+and purchase prefixes, default tax and default payment method. It compares
+the captured original preferences before writing, preserves existing invoice
+text and checks the four authoritative settings in the sealed receipt.
+Other document prefixes are device-local. Old ranges keep their prefixes and
+new ranges use the confirmed settings. The recovery projection accepts the
+new purchase prefix while retaining its write gate.
+
+The preferences fixture verified lost-response replay, preserved existing
+ranges, issued ranges using both updated prefixes and checked that financial
+row counts were unchanged. Independent review covered the adapter and SQL,
+including the purchase prefix in recovery. Historical queued preferences
+without the captured profile remain in review. An intervening edit that
+returns to the exact original profile requires the strict revision work.
+
+Through migration 040, 571 Jest tests in 48 suites, 37 isolated PostgreSQL
+suites, seven SQLite-to-PostgreSQL scenarios, six SQLite schema checks,
+TypeScript, Expo lint and web export passed.
+
+App numbering was published at `5c28585`. Hosted synchronization and
+writable recovery remain gated. Continue with the remaining essential command
+coverage and strict revision protection before activating hosted delivery.
+
 ## Application-side authoritative numbering
 
 Starting from the GitHub checkpoint `1ed9889`, SQLite migration 12 and

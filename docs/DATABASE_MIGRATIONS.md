@@ -44,5 +44,9 @@ close and reopen delivery. Migration 029 adds version-checked customer and
 supplier profile edits. Migrations 030–032 cover lookup and catalog profile
 edits and customer and supplier lifecycle. Migrations 033–035 cover warehouse
 updates and lifecycle, category and catalog lifecycle, and shared business profiles.
+
+Migration 040 synchronizes standalone document preferences. It stores a shared
+purchase prefix and applies it to new reservations and server allocations.
+Existing ranges and issued numbers retain their recorded prefixes.
 The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.

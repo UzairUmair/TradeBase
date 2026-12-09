@@ -61,7 +61,7 @@ export async function beginOperation(
 
 export async function completeOperation(
   tx: DatabaseTransaction,
-  input: { businessId: string; operationId: string; entityType: string; entityId: string; result?: unknown; now: string; masterBefore?: EvidenceRow },
+  input: { businessId: string; operationId: string; entityType: string; entityId: string; result?: unknown; now: string; masterBefore?: EvidenceRow; documentPreferencesBefore?: EvidenceRow },
 ): Promise<void> {
   await capturePostingEvidence(tx, input);
   const result = await tx.runAsync(

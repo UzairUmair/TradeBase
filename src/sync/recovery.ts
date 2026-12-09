@@ -172,7 +172,8 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   }
   for (const row of settings) {
     const key = text(row, 'key', false);
-    if (!['default_warehouse_id', 'default_financial_account_id', 'default_tax_rate_bps', 'negative_stock_allowed', 'default_payment_method', 'invoice_preferences', 'business_profile'].includes(key)) unsupported('unsupported_business_setting');
+    if (!['default_warehouse_id', 'default_financial_account_id', 'default_tax_rate_bps', 'negative_stock_allowed', 'default_payment_method', 'invoice_preferences', 'business_profile', 'purchase_prefix'].includes(key)) unsupported('unsupported_business_setting');
+    if (key === 'purchase_prefix' && (typeof row.value_json !== 'string' || !/^[A-Z0-9-]{1,12}$/.test(row.value_json))) unsupported('invalid_purchase_prefix');
     add('business_settings', { business_id: scope.businessId, key, value_json: canonicalJson(row.value_json), updated_at: timestamp(row, 'updated_at') }, ['business_id', 'key']);
   }
   return plan;

@@ -27,9 +27,9 @@ const { SyncWorker } = require('../src/sync/worker');
 const { SyncFailure } = require('../src/sync/types');
 const { createOutboxStore } = require('../src/sync/store');
 const localDb = require('../src/database/client');
-const { createBusiness, updateBusiness } = require('../src/services/businessService');
+const { createBusiness } = require('../src/services/businessService');
 const { createOrUpdateParty, createOrUpdateCatalogItem, createOrUpdateCategory, createOrUpdateUnit, createProductVariant } = require('../src/services/masterDataService');
-const { assignPartyCategory, removeParty, restoreArchivedParty } = require('../src/services/masterDataService');
+const { assignPartyCategory, getDocumentPreferences, removeParty, restoreArchivedParty, saveDocumentPreferences } = require('../src/services/masterDataService');
 const { archiveCatalogItem, restoreCatalogItem, archiveCategory, restoreCategory } = require('../src/services/masterDataService');
 const { postPurchase } = require('../src/services/purchaseService');
 const { postInvoice } = require('../src/services/invoiceService');
@@ -1048,9 +1048,17 @@ test('offline number reservations survive restart and reconcile exact invoice an
     return result;
   };
 
-  await updateBusiness(main.business.id,{invoicePrefix:'NEW'});
   const disconnectIndex=wire.length;
   online=false;
+  const preferencesOperationId=randomUUID();
+  const savedPreferences={defaultPaymentMethod:'bank',defaultTaxRateBps:125,prefixes:{invoice:'NEW',purchase:'BUY'}};
+  await saveDocumentPreferences(main.business.id,savedPreferences,preferencesOperationId);
+  expect(await getDocumentPreferences(main.business.id)).toMatchObject({
+    defaultPaymentMethod:'bank',defaultTaxRateBps:125,sequences:expect.arrayContaining([
+      expect.objectContaining({documentType:'invoice',prefix:'NEW'}),
+      expect.objectContaining({documentType:'purchase',prefix:'BUY'}),
+    ]),
+  });
   for(let index=0;index<25;index++) {
     expect((await post(invoice())).number).toBe(number('INV',invoiceBlock.start+index));
   }
@@ -1090,9 +1098,46 @@ test('offline number reservations survive restart and reconcile exact invoice an
   expect(wire).toHaveLength(disconnectIndex);
 
   online=true;
-  await sync(Date.now(),1);
+  const financialRows=()=>query(`select jsonb_build_object(
+    'documents',(select count(*) from public.financial_documents where business_id=${firstBusiness}),
+    'journals',(select count(*) from public.journal_entries where business_id=${firstBusiness}),
+    'stock',(select count(*) from public.stock_movements where business_id=${firstBusiness}))`);
+  const beforePreferences=financialRows();
+  const preferencesAttemptTime=Date.now();
   loseNextPost=true;
-  const attemptTime=Date.now();
+  await sync(preferencesAttemptTime,1);
+  expect(await status(preferencesOperationId)).toMatchObject({status:'retry_scheduled',attempt_count:1});
+  await sync(preferencesAttemptTime+1001,1);
+  expect(await status(preferencesOperationId)).toMatchObject({status:'confirmed',attempt_count:2});
+  expect(financialRows()).toBe(beforePreferences);
+  expect(wire.filter(call=>call.operationId===preferencesOperationId&&call.rpc==='sync_post_command')).toMatchObject([{status:'connection_lost'}]);
+  const preferencesReceipt=await callRpc('sync_command_receipt',{business_id:main.business.id,operation_id:preferencesOperationId,
+    device_id:main.deviceId,device_generation:main.generation},signal);
+  const preferencesRPC={business_id:main.business.id,operation_id:preferencesOperationId,command:preferencesReceipt.command,
+    payload:preferencesReceipt.payload,envelope:preferencesReceipt.envelope};
+  expect(preferencesReceipt).toMatchObject({command:'document_preferences_update',
+    effects:expect.arrayContaining([{role:'settings',values:{
+      invoice_prefix:'NEW',purchase_prefix:'BUY',default_tax_rate_bps:125,default_payment_method:'bank',
+    }}]),
+  });
+  expect(await callRpc('sync_post_command',preferencesRPC,signal)).toEqual(preferencesReceipt);
+  expect(financialRows()).toBe(beforePreferences);
+
+  const newPurchaseReservation=await callRpc('reserve_sync_document_numbers_v1',{
+    business_id:main.business.id,device_id:main.deviceId,device_generation:main.generation,
+    request_id:randomUUID(),document_type:'purchase',batch_size:1,
+  },signal);
+  expect(newPurchaseReservation).toMatchObject({documentType:'purchase',prefix:'BUY'});
+  expect(Number(newPurchaseReservation.firstNumber)).toBeGreaterThanOrEqual(purchaseBlock.end);
+  const preservedPurchaseReservation=await callRpc('reserve_sync_document_numbers_v1',{
+    business_id:main.business.id,device_id:main.deviceId,device_generation:main.generation,
+    request_id:purchaseBlock.id,document_type:'purchase',batch_size:purchaseBlock.end-purchaseBlock.start,
+  },signal);
+  expect(preservedPurchaseReservation).toMatchObject({
+    documentType:'purchase',prefix:'PUR',firstNumber:String(purchaseBlock.start),nextUnreserved:String(purchaseBlock.end),
+  });
+  loseNextPost=true;
+  const attemptTime=Math.max(Date.now(),preferencesAttemptTime+1001);
   const first=committed[0];
   await sync(attemptTime);
   expect(await status(first.operationId)).toMatchObject({status:'retry_scheduled',attempt_count:1});
@@ -1167,6 +1212,8 @@ test('offline number reservations survive restart and reconcile exact invoice an
     lostReservationResponseRecovered:true,lostPostingResponseRecovered:true,exactReplay:true,rejectedDuplicateClaim:true,
     rolledBackPosting:true,rejectedTamperedReceipt:true,offlineExhaustion:true,automaticReplenishment:true,
     prefixRollover:true,independentBusiness:true,staleDeviceRejected:true};
+  evidence.documentPreferences={invoicePrefix:'NEW',purchasePrefix:'BUY',frozenInvoicePrefix:'INV',frozenPurchasePrefix:'PUR',
+    defaultTaxRateBps:125,defaultPaymentMethod:'bank',lostResponseRecovered:true,exactReplay:true,financialRowsUnchanged:true};
   fs.writeFileSync(evidencePath,JSON.stringify(evidence,null,2));
 }, 240000);
 

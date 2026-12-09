@@ -63,7 +63,7 @@ export function createDocumentNumberReservations(scope: SyncScope, request: Requ
           "SELECT document_type,next_number,prefix,width FROM document_sequences WHERE business_id=? AND document_type IN ('invoice','purchase')", businessId,
         );
         if (historical || sequences.length !== 2 || sequences.some(row => row.next_number !== 1 || row.width !== 6 ||
-          !/^[A-Z0-9-]{1,12}$/.test(row.prefix) || (row.document_type === 'purchase' && row.prefix !== 'PUR'))) {
+          !/^[A-Z0-9-]{1,12}$/.test(row.prefix))) {
           throw new DomainError('DOCUMENT_NUMBER_AUTHORITY_REQUIRED', 'Existing document numbers and preferences must be verified before enabling cloud numbering.');
         }
         await tx.runAsync('INSERT INTO sync_document_number_authority(business_id,account_id,project_url) VALUES(?,?,?)',

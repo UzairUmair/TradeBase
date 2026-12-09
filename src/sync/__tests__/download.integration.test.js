@@ -118,11 +118,13 @@ test('pinned high-water mark is stable across pages and incomplete snapshots can
 
 test('fresh capital hydration populates REAL financial tables and reports without creating upload intent', async () => {
   const fixture = capitalSnapshot();
+  fixture.changes.push(['business_settings', { id: uuid(), business_id: scope.businessId, key: 'purchase_prefix', value_json: 'BUY', updated_at: now }]);
   await createDownloadStore(scope).applyPage(page(fixture.changes));
   const recovery = createBusinessRecovery(scope);
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
   expect(await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).toMatchObject({ debitMinor: 12000, creditMinor: 12000, assetsMinor: 12000, equityMinor: 12000, closingCashMinor: 12000, profitMinor: 0 });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await read(tx => tx.getFirstAsync("SELECT value_json FROM business_settings WHERE business_id=? AND key='purchase_prefix'", scope.businessId))).toMatchObject({ value_json: '"BUY"' });
   expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_recovery_state'))).toMatchObject({ state: 'verifying' });
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
   expect(await recovery.verifyReady()).toMatchObject({ ready: false, projected: true, blockers: expect.arrayContaining(['full_financial_document_projection_required', 'server_document_sequences_required']) });

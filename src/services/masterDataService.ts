@@ -3,7 +3,7 @@ import { inReadTransaction, inWriteTransaction, type DatabaseTransaction } from 
 import { DomainError } from '@/domain/errors';
 import { insertCatalogItem, insertParty, updateCatalogItem, updateParty, archiveParty, restoreParty, saveCategory, saveUnit, setCatalogArchived, setCategoryArchived, insertProductVariant, type ProductVariantInput, type CatalogInput, type PartyInput, type CategoryKind } from '@/repositories/masterDataRepository';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
-import type { EvidenceRow } from '@/sync/evidence';
+import { readDocumentPreferencesEvidence, type EvidenceRow } from '@/sync/evidence';
 import { readDefaultPaymentMethod, storedPaymentMethods, type StoredPaymentMethod } from './paymentPreferences';
 
 function normalizedParty(input: PartyInput): PartyInput {
@@ -103,9 +103,11 @@ async function masterMutation(businessId: string, entityType: string, action: st
     const masterBefore = original ? await tx.getFirstAsync<EvidenceRow>(
       `SELECT * FROM ${original.table} WHERE business_id=? AND id=?`, businessId, original.id,
     ) : null;
+    const documentPreferencesBefore = entityType === 'business_preferences' ? await readDocumentPreferencesEvidence(tx, businessId) : undefined;
     const entityId = await work(tx);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: `${entityType}.${action}`, entityType, entityId, now });
-    await completeOperation(tx, { businessId, operationId, entityType, entityId, result: { id: entityId }, now, masterBefore: masterBefore ?? undefined });
+    await completeOperation(tx, { businessId, operationId, entityType, entityId, result: { id: entityId }, now,
+      masterBefore: masterBefore ?? undefined, documentPreferencesBefore });
     return entityId;
   });
 }
@@ -185,13 +187,14 @@ export async function listProductVariants(businessId: string, parentId: string):
 }
 
 export interface DocumentPreferenceSequence { documentType: string; prefix: string; nextNumber: number; width: number }
-export interface DocumentPreferences { defaultPaymentMethod: StoredPaymentMethod; defaultTaxRateBps: number; sequences: DocumentPreferenceSequence[] }
+export interface DocumentPreferences { defaultPaymentMethod: StoredPaymentMethod; defaultTaxRateBps: number; sequences: DocumentPreferenceSequence[]; usesNumberReservations: boolean }
 export async function getDocumentPreferences(businessId: string): Promise<DocumentPreferences> {
   return inReadTransaction(async tx => {
     const business = await tx.getFirstAsync<{ tax: number }>('SELECT default_tax_rate_bps AS tax FROM businesses WHERE id=? AND archived_at IS NULL', businessId);
     if (!business) throw new Error('The business is unavailable.');
     return {
       defaultPaymentMethod: await readDefaultPaymentMethod(tx, businessId), defaultTaxRateBps: business.tax,
+      usesNumberReservations: !!await tx.getFirstAsync('SELECT 1 FROM sync_document_number_authority WHERE business_id=?', businessId),
       sequences: await tx.getAllAsync<DocumentPreferenceSequence>('SELECT document_type AS documentType,prefix,next_number AS nextNumber,width FROM document_sequences WHERE business_id=? ORDER BY document_type', businessId),
     };
   });

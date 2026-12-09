@@ -1,4 +1,5 @@
 import { multiplyPriceByQuantity } from '@/domain/money';
+import { storedPaymentMethods, type StoredPaymentMethod } from '@/services/paymentPreferences';
 import { canonicalJson, utf8Bytes } from './canonical';
 import { SyncFailure, type OutboxCommand, type SyncReceipt, type SyncScope } from './types';
 import type { SyncDelivery } from './worker';
@@ -68,6 +69,14 @@ function businessProfile(row: Row): Row {
     invoice_preferences: { prefix: text(row.invoice_prefix), notes: text(row.invoice_notes), terms: text(row.terms) },
     default_tax_rate_bps: integer(row.default_tax_rate_bps),
   };
+}
+const documentPreferenceKeys = ['invoice_prefix', 'purchase_prefix', 'default_tax_rate_bps', 'default_payment_method'] as const;
+const documentPrefixPattern = /^[A-Z0-9-]{1,12}$/;
+function documentPreferences(row: Row): Row {
+  const fields = pick(row, [...documentPreferenceKeys]);
+  if (!documentPrefixPattern.test(text(fields.invoice_prefix)) || !documentPrefixPattern.test(text(fields.purchase_prefix)) ||
+    integer(fields.default_tax_rate_bps) > 10_000 || !storedPaymentMethods.includes(fields.default_payment_method as StoredPaymentMethod)) fail();
+  return fields;
 }
 const partyLifecycleCommands = ['customer_archive', 'customer_restore', 'supplier_archive', 'supplier_restore'];
 const catalogLifecycleCommands = ['category_archive', 'category_restore', 'catalog_archive', 'catalog_restore'];
@@ -301,6 +310,32 @@ export class ProductionAdapter implements SyncDelivery {
         const expected = updated[key];
         const value = typeof expected === 'object' && expected !== null ? pick(object(record.value_json), Object.keys(expected)) : record.value_json;
         if (!same(value, expected)) fail();
+      }
+    }
+    if (prepared.command === 'document_preferences_update') {
+      const result = object(receipt.result);
+      const business = object(result.business);
+      const settings = result.settings;
+      const identity = identities.find(item => item.role === 'business');
+      const updated = documentPreferences(object(prepared.payload.updated));
+      if (!identity || identity.serverId !== row.businessId || business.id !== row.businessId || business.archived_at !== null ||
+        identities.find(item => item.role === 'operation')?.serverId !== row.operationId ||
+        !Array.isArray(settings) || settings.length !== documentPreferenceKeys.length ||
+        !same(receipt.records, [{ table: 'businesses', row: business },
+          ...settings.map(setting => ({ table: 'business_settings', row: setting }))])) fail();
+      const keys = new Set<string>();
+      const ids = new Set<string>();
+      for (const setting of settings) {
+        const record = object(setting);
+        const key = text(record.key);
+        const id = uuid(record.id);
+        const field = key === 'invoice_preferences' ? 'invoice_prefix' : key;
+        if (record.business_id !== row.businessId || ids.has(id) || keys.has(field) ||
+          !Object.hasOwn(updated, field) || key === 'invoice_prefix') fail();
+        keys.add(field);
+        ids.add(id);
+        const value = key === 'invoice_preferences' ? object(record.value_json).prefix : record.value_json;
+        if (value === undefined || !same(value, updated[field])) fail();
       }
     }
     if (Object.values(warehouseCommands).includes(prepared.command)) {
@@ -540,6 +575,30 @@ export class ProductionAdapter implements SyncDelivery {
       payload = { expected, updated };
       bind('business', 'business', row.businessId);
       add('business', pick(after, ['name', 'currency_code']));
+      add('settings', updated);
+    } else if (row.commandType === 'business_preferences.update') {
+      const previousRows = evidence.tables.document_preferences_before;
+      const updatedRows = evidence.tables.document_preferences_after;
+      if (!previousRows || previousRows.length !== 1 || !updatedRows || updatedRows.length !== 1) fail('unsupported');
+      const [before] = previousRows;
+      const [after] = updatedRows;
+      if (!before || !after || before.id !== row.businessId || after.id !== row.businessId ||
+        Object.keys(before).length !== documentPreferenceKeys.length + 1 || Object.keys(after).length !== documentPreferenceKeys.length + 1 ||
+        result.id !== row.businessId || evidence.descendants.length || rows('journal_entries').length ||
+        rows('journal_lines').length || rows('stock_movements').length || await ref('business', row.businessId) !== row.businessId) fail();
+      const expected = documentPreferences(before);
+      const updated = documentPreferences(after);
+      const prefixes = object(input.prefixes);
+      const requested = {
+        invoice_prefix: text(prefixes.invoice).trim().toUpperCase(),
+        purchase_prefix: Object.hasOwn(prefixes, 'purchase') ? text(prefixes.purchase).trim().toUpperCase() : expected.purchase_prefix,
+        default_tax_rate_bps: input.defaultTaxRateBps,
+        default_payment_method: input.defaultPaymentMethod,
+      };
+      if (!same(updated, requested)) fail();
+      command = 'document_preferences_update';
+      payload = { expected, updated };
+      bind('business', 'business', row.businessId);
       add('settings', updated);
     } else if (row.commandType === 'business.create') {
       const b = one('businesses', row.businessId);
