@@ -29,6 +29,7 @@ const { createOutboxStore } = require('../src/sync/store');
 const localDb = require('../src/database/client');
 const { createBusiness } = require('../src/services/businessService');
 const { createOrUpdateParty, createOrUpdateCatalogItem, createOrUpdateCategory, createOrUpdateUnit, createProductVariant } = require('../src/services/masterDataService');
+const { removeParty, restoreArchivedParty } = require('../src/services/masterDataService');
 const { postPurchase } = require('../src/services/purchaseService');
 const { postInvoice } = require('../src/services/invoiceService');
 const { postPayment } = require('../src/services/paymentService');
@@ -880,6 +881,35 @@ test('offline customer and supplier edits preserve exact revisions and reject st
     expect(await lookup(item.kind, item.id)).toEqual({ cloud_entity_id: item.cloudId });
   }
 
+  for (const item of cases) {
+    await expect(removeParty(business.id, item.kind, item.id)).rejects.toThrow(/settle/i);
+    const profile = await receipt(item.secondId);
+    const { archived_at: _, ...expected } = { ...profile.payload.expected, ...profile.payload.changes };
+    const deniedArchive = randomUUID();
+    await expect(callRpc('sync_post_command', {
+      business_id: business.id, operation_id: deniedArchive, command: `${item.kind}_archive`,
+      payload: { entity_id: item.cloudId, expected_version: 3, expected },
+      envelope: { ...profile.envelope, operationId: deniedArchive, localCommandType: `${item.kind}.archive` },
+    }, signal)).rejects.toThrow(/settle party balances/i);
+    expect(await receipt(deniedArchive)).toBeNull();
+    const candidate = await createOrUpdateParty(business.id, item.kind, { name: `Archive fixture ${item.kind}` });
+    const archiveId = randomUUID(), restoreId = randomUUID();
+    await removeParty(business.id, item.kind, candidate, archiveId);
+    await restoreArchivedParty(business.id, item.kind, candidate, restoreId);
+    await removeParty(business.id, item.kind, candidate, archiveId);
+    now = Date.now();
+    await sync();
+    expect(await status(archiveId)).toMatchObject({ status: 'confirmed' });
+    expect(await status(restoreId)).toMatchObject({ status: 'confirmed' });
+    const archived = await receipt(archiveId), restored = await receipt(restoreId);
+    const mapping = await lookup(item.kind, candidate);
+    expect(archived.result).toMatchObject({ id: mapping.cloud_entity_id, version: 2, archived_at: expect.any(String) });
+    expect(restored.result).toMatchObject({ id: mapping.cloud_entity_id, version: 3, archived_at: null });
+    expect(await callRpc('sync_post_command', { business_id: business.id, operation_id: archiveId,
+      command: archived.command, payload: archived.payload, envelope: archived.envelope }, signal)).toEqual(archived);
+    expect(query(`select version from public.${item.table} where business_id=${businessKey} and id=${sqlLiteral(mapping.cloud_entity_id)}::uuid`)).toBe('3');
+  }
+
   const stale = cases[0];
   const conflictId = randomUUID();
   await createOrUpdateParty(business.id, stale.kind, { ...stale.second, phone: '100199' }, stale.id, conflictId);
@@ -895,6 +925,6 @@ test('offline customer and supplier edits preserve exact revisions and reject st
   expect(ledger()).toBe(originalLedger);
   const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
   evidence.partyEdits = { customerEdits: 2, supplierEdits: 2, restartedBeforeDelivery: true,
-    lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true };
+    lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true, lifecycleTransitions: 4 };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
 }, 120000);

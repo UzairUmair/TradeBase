@@ -40,5 +40,6 @@ creation, and account transfers. Migrations 025–027 add inventory postings,
 warehouse and variant creation, opening entries and settlement, and category
 and unit creation. Migration 028 adds identity-checked accounting period
 close and reopen delivery. Migration 029 adds version-checked customer and
-supplier profile edits. The hosted rollout remains gated pending
+supplier profile edits. Migrations 030–032 cover lookup and catalog profile
+edits and customer and supplier lifecycle. The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.

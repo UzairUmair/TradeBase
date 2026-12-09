@@ -51,7 +51,8 @@ checkpoint for the stock and opening fixtures and the limits of the measurements
 | Command family | Adapter state | Explicit limitations |
 | --- | --- | --- |
 | Business initialization and master create | Exercised | Some master lifecycle commands remain pending |
-| Customer and supplier profile edits | Locally verified in the fourth integration fixture through 029 | Archive and restore are separate. Older edits without original profile evidence require review |
+| Customer and supplier profiles and lifecycle | Mapped edits, archive and restore | Older operations without original profile evidence require review |
+| Category, unit and catalog profile edits | Frozen profile checks for mapped records | Warehouse edits, catalog and category lifecycle, images and catalog tracking changes remain pending |
 | Purchase/stock | Exercised | Duplicate catalog lines and two-line same-catalog purchase return have distinct identities, retained per-line costs, sequential stock valuation, and local/server report parity |
 | Credit invoice | Exercised | Duplicate product lines now have distinct identities; cash-sale compound passed separately |
 | Customer payment/allocation | Exercised | Broader allocation shapes unsupported; ordinary refund creation excluded from initial release |

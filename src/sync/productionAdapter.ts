@@ -44,6 +44,7 @@ export interface ProductionAdapterOptions {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const inventoryCommands = ['opening_stock', 'stock_adjust', 'stock_reconcile', 'stock_transfer'];
+const partyLifecycleCommands = ['customer_archive', 'customer_restore', 'supplier_archive', 'supplier_restore'];
 function fail(code: 'integrity' | 'unsupported' | 'authorization' = 'integrity'): never { throw new SyncFailure(code); }
 function object(value: unknown): Row { if (!value || typeof value !== 'object' || Array.isArray(value)) fail(); return value as Row; }
 function text(value: unknown): string { if (typeof value !== 'string') fail(); return value; }
@@ -208,6 +209,27 @@ export class ProductionAdapter implements SyncDelivery {
         entity.business_id !== row.businessId || entity.version !== integer(prepared.payload.expected_version, 1) + 1 ||
         !same(pick(entity, Object.keys(expected)), expected) || !same(receipt.records, [{ table, row: entity }])) fail();
     }
+    if (partyLifecycleCommands.includes(prepared.command)) {
+      const entity = object(receipt.result);
+      const identity = identities.find(item => item.role === 'entity');
+      const table = `${prepared.command.split('_')[0]}s`;
+      const expected = object(prepared.payload.expected);
+      const archived = prepared.command.endsWith('_archive');
+      if (!identity || identity.serverId !== prepared.payload.entity_id || entity.id !== identity.serverId ||
+        entity.business_id !== row.businessId || entity.version !== integer(prepared.payload.expected_version, 1) + 1 ||
+        (archived ? typeof entity.archived_at !== 'string' || !entity.archived_at : entity.archived_at !== null) ||
+        !same(pick(entity, Object.keys(expected)), expected) || !same(receipt.records, [{ table, row: entity }])) fail();
+    }
+    if (prepared.command === 'category_update' || prepared.command === 'unit_update') {
+      const entity = object(receipt.result);
+      const identity = identities.find(item => item.role === 'entity');
+      const table = prepared.command === 'category_update' ? 'categories' : 'units';
+      const expected = { ...object(prepared.payload.expected), ...object(prepared.payload.changes) };
+      integer(entity.version, 2);
+      if (!identity || identity.serverId !== prepared.payload.entity_id || entity.id !== identity.serverId ||
+        entity.business_id !== row.businessId ||
+        !same(pick(entity, Object.keys(expected)), expected) || !same(receipt.records, [{ table, row: entity }])) fail();
+    }
     if (prepared.command === 'period_close' || prepared.command === 'period_reopen') {
       const result = object(receipt.result);
       const identity = identities.find(item => item.role === 'period');
@@ -228,6 +250,15 @@ export class ProductionAdapter implements SyncDelivery {
         link.label !== prepared.payload.label || !same(receipt.records, [
           { table: 'catalog_items', row: item }, { table: 'catalog_variant_links', row: link },
         ])) fail();
+    }
+    if (prepared.command === 'catalog_update') {
+      const entity = object(receipt.result);
+      const identity = identities.find(item => item.role === 'entity' && item.entityType === 'catalog_item');
+      const profile = { ...object(prepared.payload.expected), ...object(prepared.payload.changes) };
+      integer(entity.version, 2);
+      if (!identity || entity.id !== identity.serverId || identity.serverId !== prepared.payload.entity_id ||
+        entity.business_id !== row.businessId || !same(pick(entity, Object.keys(profile)), profile) ||
+        !same(receipt.records, [{ table: 'catalog_items', row: entity }])) fail();
     }
     if (inventoryCommands.includes(prepared.command)) {
       const result = object(receipt.result);
@@ -343,8 +374,8 @@ export class ProductionAdapter implements SyncDelivery {
     };
     const one = (table: string, id: unknown): Row => { const found = rows(table).filter(value => value.id === id); if (found.length !== 1) fail('unsupported'); return found[0]!; };
     const own = (table: string): Row[] => rows(table).filter(value => value.operation_id === row.operationId);
-    const master = async (kind: string, source: Row): Promise<Row> => {
-      if (source.archived_at !== null && source.archived_at !== undefined) fail('unsupported');
+    const master = async (kind: string, source: Row, allowArchived = false): Promise<Row> => {
+      if (!allowArchived && source.archived_at != null) fail('unsupported');
       if (kind === 'customer' || kind === 'supplier') {
         const value = pick(source, ['name','code','contact_person','phone','email','address','city','notes', ...(kind === 'customer' ? ['credit_limit_minor','credit_days'] : ['payment_terms_days'])]);
         return { ...value, category_id: await nullableRef('category', source.category_id), archived_at: null, ...(kind === 'customer' ? { is_walk_in: false } : {}) };
@@ -380,6 +411,23 @@ export class ProductionAdapter implements SyncDelivery {
       add('settings',{ business_profile: profile, invoice_preferences: preferences, default_tax_rate_bps: b.default_tax_rate_bps,
         negative_stock_allowed: false, default_payment_method: 'cash', default_warehouse_id: '@default_warehouse', default_financial_account_id: '@default_financial_account' });
       command = 'business_init'; payload = { name: account.name, warehouse: wh, units, categories, profile, preferences, default_tax_rate_bps: b.default_tax_rate_bps };
+    } else if (partyLifecycleCommands.includes(row.commandType.replace('.', '_'))) {
+      const [kind, action] = row.commandType.split('.');
+      const id = uuid(result.id);
+      const before = one('master_before', id), after = one(`${kind}s`, id);
+      const archived = action === 'archive';
+      const version = integer(before.version, 1);
+      if (!kind || id !== input.id || kind !== input.kind || before.business_id !== row.businessId || after.business_id !== row.businessId ||
+        (before.archived_at != null) === archived || (after.archived_at != null) !== archived ||
+        before.created_at !== after.created_at || after.version !== version + 1 ||
+        evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length) fail();
+      const { archived_at: _, ...expected } = await master(kind, before, true);
+      const { archived_at: __, ...updated } = await master(kind, after, true);
+      if (!same(expected, updated)) fail();
+      command = row.commandType.replace('.', '_');
+      payload = { entity_id: await ref(kind, id), expected_version: version, expected };
+      bind('entity', kind, id);
+      add('entity', { ...expected, archived });
     } else if (row.commandType === 'customer.update' || row.commandType === 'supplier.update') {
       const kind = row.commandType === 'customer.update' ? 'customer' : 'supplier';
       const id = uuid(result.id);
@@ -427,6 +475,25 @@ export class ProductionAdapter implements SyncDelivery {
       command = 'warehouse_create';
       bind('warehouse', 'warehouse', uuid(warehouse.id));
       add('warehouse', { ...payload, archived_at: null });
+    } else if (row.commandType === 'category.update' || row.commandType === 'unit.update') {
+      const category = row.commandType === 'category.update';
+      const kind = category ? 'category' : 'unit';
+      const id = uuid(result.id);
+      const before = one('master_before', id);
+      const after = one(category ? 'categories' : 'units', id);
+      const edited = object(input.input);
+      const fields = category ? ['name', 'kind'] : ['name', 'short_name'];
+      if (input.id !== id || before.business_id !== row.businessId || after.business_id !== row.businessId ||
+        before.created_at !== after.created_at || before.archived_at != null || after.archived_at != null ||
+        after.name !== text(edited.name).trim() ||
+        (category ? after.kind !== edited.kind : after.short_name !== text(edited.shortName).trim()) ||
+        evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length) fail();
+      const expected = { ...pick(before, fields), archived_at: null };
+      const changes = pick(after, fields);
+      command = category ? 'category_update' : 'unit_update';
+      payload = { entity_id: await ref(kind, id), expected, changes };
+      bind('entity', kind, id);
+      add('entity', { ...changes, archived_at: null });
     } else if (row.commandType === 'category.create' || row.commandType === 'unit.create') {
       const category = row.commandType === 'category.create';
       const kind = category ? 'category' : 'unit';
@@ -439,6 +506,24 @@ export class ProductionAdapter implements SyncDelivery {
       payload = pick(masterRow, category ? ['name', 'kind'] : ['name', 'short_name']);
       bind('entity', kind, uuid(masterRow.id));
       add('entity', { ...payload, archived_at: null });
+    } else if (row.commandType === 'catalog.update') {
+      const id = uuid(result.id);
+      const before = one('master_before', id);
+      const after = one('catalog_items', id);
+      if (before.image_uri !== null || after.image_uri !== null) fail('unsupported');
+      if (input.id !== id || object(input.input).itemType !== after.item_type || before.business_id !== row.businessId ||
+        after.business_id !== row.businessId || before.created_at !== after.created_at || before.item_type !== after.item_type ||
+        after.version !== integer(before.version, 1) + 1 || evidence.descendants.length ||
+        rows('journal_entries').length || rows('stock_movements').length) fail();
+      const expected = await master('catalog_item', before);
+      const updated = await master('catalog_item', after);
+      if (!expected.unit_id || !updated.unit_id) fail('unsupported');
+      const changes = Object.fromEntries(Object.entries(updated).filter(([key, value]) => !same(value, expected[key])));
+      if (!Object.keys(changes).length) changes.name = updated.name;
+      command = 'catalog_update';
+      payload = { entity_id: await ref('catalog_item', id), expected, changes };
+      bind('entity', 'catalog_item', id);
+      add('entity', updated);
     } else if (row.commandType === 'product_variant.create') {
       const item = one('catalog_items', result.id);
       const links = rows('catalog_variant_links');

@@ -33,6 +33,8 @@ const { loadDataset } = require('@/repositories/localDatasetRepository');
 const { createWarehouse, updateWarehouse, setDefaultWarehouse, archiveWarehouse, listManagedWarehouses } = require('@/services/warehouseService');
 const { archiveCatalogItem, restoreCatalogItem, createOrUpdateCategory, archiveCategory, restoreCategory, createOrUpdateUnit, listCatalogMasters } = require('@/services/masterDataService');
 const { assignPartyCategory, getCatalogEditorItem, createProductVariant, listProductVariants, getDocumentPreferences, saveDocumentPreferences } = require('@/services/masterDataService');
+const { createProductionAdapter } = require('@/sync/productionAdapter');
+const { randomUUID } = require('node:crypto');
 
 async function scenario(name) {
   const business = await createBusiness({ name });
@@ -51,6 +53,48 @@ async function scenario(name) {
 
 describe('master record and business setting regressions', () => {
   afterAll(() => require('expo-sqlite').__cleanupForTest());
+
+  test('queued lookup edits keep their original before and after profiles', async () => {
+    const { id: businessId } = await createBusiness({ name: 'Lookup evidence' });
+    const category = await createOrUpdateCategory(businessId, { name: 'Initial category', kind: 'product' });
+    const unit = await createOrUpdateUnit(businessId, { name: 'Initial unit', shortName: 'ix' });
+    const categoryEdit = randomUUID(), laterEdit = randomUUID(), unitEdit = randomUUID();
+    await createOrUpdateCategory(businessId, { name: 'Renamed category', kind: 'product' }, category, categoryEdit);
+    await createOrUpdateCategory(businessId, { name: 'Later category', kind: 'service' }, category, laterEdit);
+    await createOrUpdateUnit(businessId, { name: 'Renamed unit', shortName: 'iu' }, unit, unitEdit);
+    const scope = { accountId: randomUUID(), projectUrl: 'https://lookup-fixture.invalid' };
+    const categoryServerId = randomUUID(), unitServerId = randomUUID();
+    const adapter = createProductionAdapter({
+      scope, assertCurrent() {}, device: async () => ({ deviceId: randomUUID(), deviceGeneration: 1 }),
+      evidence: row => inReadTransaction(async tx => JSON.parse((await tx.getFirstAsync(
+        'SELECT evidence_json FROM sync_operation_evidence WHERE operation_id=?', row.operationId,
+      )).evidence_json)),
+      descendants: async () => [], resolve: async (_row, type, id) => {
+        if (type === 'category' && id === category) return categoryServerId;
+        if (type === 'unit' && id === unit) return unitServerId;
+        throw new Error('Unexpected mapping');
+      },
+      loadPrepared: async () => null, savePrepared: async (_row, request) => request,
+    });
+    const prepare = async operationId => {
+      const outbox = await inReadTransaction(tx => tx.getFirstAsync(`SELECT command_type AS commandType,
+        payload_version AS payloadVersion,payload_hash AS payloadHash,payload_json AS payloadJson,local_result_json AS localResultJson
+        FROM sync_outbox WHERE operation_id=?`, operationId));
+      return adapter.prepare({ ...outbox, ...scope, businessId, operationId });
+    };
+    expect(await prepare(categoryEdit)).toMatchObject({ command: 'category_update', payload: {
+      entity_id: categoryServerId, expected: { name: 'Initial category', kind: 'product', archived_at: null },
+      changes: { name: 'Renamed category', kind: 'product' },
+    } });
+    expect(await prepare(laterEdit)).toMatchObject({ command: 'category_update', payload: {
+      entity_id: categoryServerId, expected: { name: 'Renamed category', kind: 'product', archived_at: null },
+      changes: { name: 'Later category', kind: 'service' },
+    } });
+    expect(await prepare(unitEdit)).toMatchObject({ command: 'unit_update', payload: {
+      entity_id: unitServerId, expected: { name: 'Initial unit', short_name: 'ix', archived_at: null },
+      changes: { name: 'Renamed unit', short_name: 'iu' },
+    } });
+  });
 
   test('persistent services are invoiceable and creation retries return one record', async () => {
     const s = await scenario('Persistent service');

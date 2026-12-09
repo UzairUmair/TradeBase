@@ -99,6 +99,51 @@ test('immutable posting evidence freezes master snapshots before later edits', a
   await expect(db.inWriteTransaction(tx => tx.runAsync("UPDATE sync_operation_evidence SET evidence_json='{}' WHERE operation_id=?", operationId))).rejects.toThrow('immutable');
 });
 
+test('catalog edit preparation uses the original SQLite profile and reconciles the authoritative catalog revision', async () => {
+  const { businessId, unitId } = await scenario();
+  const base = { itemType: 'product', unitId, name: 'Frozen catalog', sku: 'FROZEN', purchasePriceMinor: 100 };
+  const catalogId = await createOrUpdateCatalogItem(businessId, base);
+  const first = uuid();
+  await createOrUpdateCatalogItem(businessId, { ...base, name: 'First edit' }, catalogId, first);
+  await createOrUpdateCatalogItem(businessId, { ...base, name: 'Second edit', purchasePriceMinor: 250 }, catalogId);
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(projectUrl, accountId);
+  store = createOutboxStore(scope);
+  await confirmOne();
+  await confirmOne();
+  const row = await store.claim(Date.now(), uuid(), [businessId]);
+  expect(row.operationId).toBe(first);
+  const cloudId = uuid();
+  const cloudUnit = uuid();
+  const device = { deviceId: uuid(), deviceGeneration: 1 };
+  const { createProductionPersistence } = require('../productionPersistence');
+  const adapter = createProductionAdapter({ ...createProductionPersistence(), scope, assertCurrent() {},
+    device: async () => device, resolve: async (_row, type, id) => {
+      if (type === 'catalog_item' && id === catalogId) return cloudId;
+      if (type === 'unit' && id === unitId) return cloudUnit;
+      throw new Error('Unexpected mapping request');
+    },
+  });
+  const prepared = await adapter.prepare(row);
+  expect(prepared.command).toBe('catalog_update');
+  expect(prepared.payload).toMatchObject({
+    entity_id: cloudId, expected: { name: base.name, purchase_price_minor: 100, unit_id: cloudUnit },
+    changes: { name: 'First edit' },
+  });
+  expect(prepared.payload.changes).toEqual({ name: 'First edit' });
+  expect(prepared.payload).not.toHaveProperty('expected_version');
+  const result = { ...prepared.expectedEffects[0].values, id: cloudId, business_id: businessId, version: 9 };
+  const receipt = { receiptVersion: 1, serverRevision: uuid(), accountId, businessId, operationId: first,
+    command: prepared.command, payload: prepared.payload, envelope: prepared.envelope, result,
+    identities: [{ role: 'entity', entityType: 'catalog_item', serverId: cloudId }, { role: 'operation', entityType: 'operation', serverId: first }],
+    effects: prepared.expectedEffects, records: [{ table: 'catalog_items', row: result }],
+  };
+  const signal = new AbortController().signal;
+  await expect(adapter.reconcile(row, { prepared, receipt }, signal)).resolves.toMatchObject({ result: { version: 9, name: 'First edit' } });
+  await expect(adapter.reconcile(row, { prepared, receipt: { ...receipt, result: { ...result, id: uuid() } } }, signal))
+    .rejects.toMatchObject({ code: 'integrity' });
+});
+
 test('authoritative identity mappings and acknowledgement commit atomically and reject reassignment', async () => {
   const s = await scenario(); const row = await store.claim(Date.now(), uuid(), [s.businessId]);
   const mappings = [{ entityType: 'business', localId: s.businessId, cloudId: uuid(), operationId: row.operationId, role: 'business' }];

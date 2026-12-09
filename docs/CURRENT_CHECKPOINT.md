@@ -27,9 +27,28 @@ gateway. The hosted rollout remains gated pending definition reconciliation,
 security acceptance and synthetic pilot authorization.
 [Hosted readiness evidence](PRE_SYNC_READINESS.md).
 
-The next command work is lookup and product updates and master record
-archival and restoration. Preserve before and after evidence and verify
-server-side preconditions before mutating the mapped record.
+Migration 030 adds mapped category and unit edits. Migration 031 adds
+catalog profile edits for products and services. Both compare a frozen
+profile against the locked server record before updating. Lookups have no
+local version, and catalog versions can differ after historical purchases,
+so these commands use profile equality. A server edit that returns a
+record to the same values is outside that comparison. Catalog images and
+inventory tracking changes remain outside the profile edit adapter.
+
+Migration 032 adds mapped customer and supplier archive and restore. It
+compares the captured profile, version and lifecycle state. Archival
+checks drafts, outstanding posted documents and ledger balances.
+Original sealed receipts survive later lifecycle transitions.
+
+Through migration 032, all four SQLite-to-PostgreSQL fixtures, 32 isolated
+SQL suites and 559 application tests across 46 suites passed. The party
+fixture verified four archive or restore transitions, blocked archival
+with outstanding balances and replayed the original archive receipt after
+restore. TypeScript, lint, web export and the staged source scan passed.
+
+Remaining master work includes category and catalog archival, warehouse
+updates and lifecycle, and business settings. Preserve before and after
+evidence and verify server preconditions before changing mapped records.
 
 ## Inventory and opening delivery
 
