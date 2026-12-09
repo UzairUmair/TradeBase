@@ -2,7 +2,8 @@
 
 ## Warehouse, catalog lifecycle and business profile
 
-Starting checkpoint `2aa4455` matched GitHub. Migrations 033–035 extend
+Migrations 033–035 were published at `acec19b` after starting from
+`2aa4455`. They extend
 the existing executor to mapped warehouse edits, default selection, archive
 and restore, category and catalog archive and restore, and shared business
 profile edits. The Warehouse Settings screen now exposes restore. Default
@@ -75,9 +76,19 @@ fixture verified four archive or restore transitions, blocked archival
 with outstanding balances and replayed the original archive receipt after
 restore. TypeScript, lint, web export and the staged source scan passed.
 
-Remaining master work includes category and catalog archival, warehouse
-updates and lifecycle, and business settings. Preserve before and after
-evidence and verify server preconditions before changing mapped records.
+Migration 036 adds standalone customer and supplier category assignment
+and clearing. It reuses the mapped contact profile and version check, with
+a category-only patch and an active same-business category check for the
+appropriate contact kind. Previously queued assignments that lack an
+original profile require review.
+
+Through 036, all 560 application tests, 35 isolated SQL suites and six
+SQLite-to-PostgreSQL scenarios passed. The party fixture confirmed both
+assignment and clearing for each contact kind. Independent review caught
+an archived-category parity issue and the final SQL and integration runs
+included the fix. TypeScript, lint and web export passed. The two web
+export scan matches were the configured public Firebase API key and
+Supabase publishable key.
 
 ## Inventory and opening delivery
 

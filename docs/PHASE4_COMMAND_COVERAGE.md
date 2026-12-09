@@ -51,7 +51,7 @@ checkpoint for the stock and opening fixtures and the limits of the measurements
 | Command family | Adapter state | Explicit limitations |
 | --- | --- | --- |
 | Business initialization and master create | Exercised | Some master lifecycle commands remain pending |
-| Customer and supplier profiles and lifecycle | Mapped edits, archive and restore | Older operations without original profile evidence require review |
+| Customer and supplier profiles and lifecycle | Mapped edits, archive and restore, and standalone category assignment and clearing through 036 | Older operations without original profile evidence require review |
 | Category, unit and catalog profile edits | Frozen profile checks for mapped records | Images, catalog tracking changes and strict revision checks remain pending |
 | Warehouse profile, default and lifecycle | Mapped update, default switch, archive and restore through 033 | Managed history preserves warehouse IDs. Profile comparison cannot see a change that returned to identical values |
 | Category and catalog lifecycle | Mapped archive and restore through 034 | Image-bearing catalog records require attachment integration |

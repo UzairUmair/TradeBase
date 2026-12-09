@@ -94,7 +94,7 @@ export async function createUnit(businessId: string, nameInput: string, shortInp
 }
 
 async function masterMutation(businessId: string, entityType: string, action: string, operationId: string, payload: unknown, work: (tx: DatabaseTransaction) => Promise<string>,
-  original?: { table: 'categories' | 'units' | 'catalog_items'; id: string }): Promise<string> {
+  original?: { table: 'categories' | 'units' | 'catalog_items' | 'customers' | 'suppliers'; id: string }): Promise<string> {
   return inWriteTransaction(async tx => {
     const now = new Date().toISOString();
     const saved = await beginOperation(tx, { businessId, operationId, operationType: `${entityType}.${action}`, now, payload });
@@ -163,7 +163,7 @@ export function assignPartyCategory(businessId: string, kind: 'customer' | 'supp
     const result = await tx.runAsync(`UPDATE ${table} SET category_id=?,updated_at=?,version=version+1 WHERE business_id=? AND id=? AND archived_at IS NULL`, categoryId, new Date().toISOString(), businessId, id);
     if (result.changes !== 1) throw new Error('The contact is unavailable in this business.');
     return id;
-  });
+  }, { table: kind === 'customer' ? 'customers' : 'suppliers', id });
 }
 
 export function createProductVariant(businessId: string, parentId: string, input: ProductVariantInput, operationId = newUuid()): Promise<string> {

@@ -29,7 +29,7 @@ const { createOutboxStore } = require('../src/sync/store');
 const localDb = require('../src/database/client');
 const { createBusiness } = require('../src/services/businessService');
 const { createOrUpdateParty, createOrUpdateCatalogItem, createOrUpdateCategory, createOrUpdateUnit, createProductVariant } = require('../src/services/masterDataService');
-const { removeParty, restoreArchivedParty } = require('../src/services/masterDataService');
+const { assignPartyCategory, removeParty, restoreArchivedParty } = require('../src/services/masterDataService');
 const { archiveCatalogItem, restoreCatalogItem, archiveCategory, restoreCategory } = require('../src/services/masterDataService');
 const { postPurchase } = require('../src/services/purchaseService');
 const { postInvoice } = require('../src/services/invoiceService');
@@ -911,6 +911,20 @@ test('offline customer and supplier edits preserve exact revisions and reject st
     expect(query(`select version from public.${item.table} where business_id=${businessKey} and id=${sqlLiteral(mapping.cloud_entity_id)}::uuid`)).toBe('3');
   }
 
+  for (const item of cases) {
+    const categoryId = await createOrUpdateCategory(business.id, { name: `Fixture ${item.kind} group`, kind: item.kind });
+    const assignId = randomUUID(), clearId = randomUUID();
+    await assignPartyCategory(business.id, item.kind, item.id, categoryId, assignId);
+    await assignPartyCategory(business.id, item.kind, item.id, null, clearId);
+    now = Date.now();
+    await sync();
+    expect(await status(assignId)).toMatchObject({ status: 'confirmed' });
+    expect(await status(clearId)).toMatchObject({ status: 'confirmed' });
+    const mapping = await lookup('category', categoryId);
+    expect((await receipt(assignId)).payload.changes).toEqual({ category_id: mapping.cloud_entity_id });
+    expect((await receipt(clearId)).payload.changes).toEqual({ category_id: null });
+  }
+
   const stale = cases[0];
   const conflictId = randomUUID();
   await createOrUpdateParty(business.id, stale.kind, { ...stale.second, phone: '100199' }, stale.id, conflictId);
@@ -926,7 +940,7 @@ test('offline customer and supplier edits preserve exact revisions and reject st
   expect(ledger()).toBe(originalLedger);
   const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
   evidence.partyEdits = { customerEdits: 2, supplierEdits: 2, restartedBeforeDelivery: true,
-    lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true, lifecycleTransitions: 4 };
+    lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true, lifecycleTransitions: 4, categoryAssignments: 4 };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
 }, 120000);
 

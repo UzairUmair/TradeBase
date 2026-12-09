@@ -508,8 +508,8 @@ export class ProductionAdapter implements SyncDelivery {
       payload = { entity_id: await ref(kind, id), expected_version: version, expected };
       bind('entity', kind, id);
       add('entity', { ...expected, archived });
-    } else if (row.commandType === 'customer.update' || row.commandType === 'supplier.update') {
-      const kind = row.commandType === 'customer.update' ? 'customer' : 'supplier';
+    } else if (['customer.update', 'supplier.update', 'customer.category', 'supplier.category'].includes(row.commandType)) {
+      const kind = row.commandType.startsWith('customer.') ? 'customer' : 'supplier';
       const id = uuid(result.id);
       const before = one('master_before', id);
       const after = one(`${kind}s`, id);
@@ -519,7 +519,10 @@ export class ProductionAdapter implements SyncDelivery {
         evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length) fail();
       const expected = await master(kind, before);
       const updated = await master(kind, after);
-      const changes = Object.fromEntries(Object.entries(updated).filter(([key, value]) => !same(value, expected[key])));
+      const changes = row.commandType.endsWith('.category')
+        ? { category_id: updated.category_id }
+        : Object.fromEntries(Object.entries(updated).filter(([key, value]) => !same(value, expected[key])));
+      if (row.commandType.endsWith('.category') && (after.category_id !== input.categoryId || !same(updated, { ...expected, ...changes }))) fail();
       if (!Object.keys(changes).length) changes.name = updated.name;
       command = kind === 'customer' ? 'customer_update' : 'supplier_update';
       payload = { entity_id: await ref(kind, id), expected_version: version, expected, changes };
