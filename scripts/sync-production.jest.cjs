@@ -989,9 +989,14 @@ test('offline number reservations survive restart and reconcile exact invoice an
   const businesses=[];
   let online=true;
   let autoReplenish=false;
-  const transport=(rpc,args,rpcSignal)=>{
+  const transport=async (rpc,args,rpcSignal)=>{
     if(!online) throw new SyncFailure('network');
-    return callRpc(rpc,args,rpcSignal);
+    try { return await callRpc(rpc,args,rpcSignal); }
+    catch(error) {
+      // Production maps HTTP 400 rejections to a nonretryable validation error.
+      if(/Document preference revisions changed since local capture/.test(error.message)) throw new SyncFailure('validation');
+      throw error;
+    }
   };
   let reservations=createDocumentNumberReservations(scope,transport);
   const sync=async (now=Date.now(),maxOperations=20)=>{
@@ -1079,6 +1084,9 @@ test('offline number reservations survive restart and reconcile exact invoice an
       expect.objectContaining({documentType:'purchase',prefix:'BUY'}),
     ]),
   });
+  const secondPreferencesOperationId=randomUUID();
+  const secondPreferences={...savedPreferences,defaultTaxRateBps:175,defaultPaymentMethod:'card'};
+  await saveDocumentPreferences(main.business.id,secondPreferences,secondPreferencesOperationId);
   for(let index=0;index<25;index++) {
     expect((await post(invoice())).number).toBe(number('INV',invoiceBlock.start+index));
   }
@@ -1135,12 +1143,24 @@ test('offline number reservations survive restart and reconcile exact invoice an
     device_id:main.deviceId,device_generation:main.generation},signal);
   const preferencesRPC={business_id:main.business.id,operation_id:preferencesOperationId,command:preferencesReceipt.command,
     payload:preferencesReceipt.payload,envelope:preferencesReceipt.envelope};
-  expect(preferencesReceipt).toMatchObject({command:'document_preferences_update',
+  expect(preferencesReceipt).toMatchObject({command:'document_preferences_update_v2',
     effects:expect.arrayContaining([{role:'settings',values:{
       invoice_prefix:'NEW',purchase_prefix:'BUY',default_tax_rate_bps:125,default_payment_method:'bank',
     }}]),
   });
   expect(await callRpc('sync_post_command',preferencesRPC,signal)).toEqual(preferencesReceipt);
+  expect(await status(secondPreferencesOperationId)).toMatchObject({status:'pending'});
+  await sync(preferencesAttemptTime+1001,1);
+  expect(await status(secondPreferencesOperationId)).toMatchObject({status:'confirmed',attempt_count:1});
+  const secondPreferencesReceipt=await callRpc('sync_command_receipt',{business_id:main.business.id,operation_id:secondPreferencesOperationId,
+    device_id:main.deviceId,device_generation:main.generation},signal);
+  const firstSettingRevisions=Object.fromEntries(preferencesReceipt.result.settings.map(setting=>[setting.key,{id:setting.id,version:setting.version}]));
+  expect(secondPreferencesReceipt).toMatchObject({command:'document_preferences_update_v2',
+    payload:{expected:preferencesReceipt.payload.updated,expected_setting_revisions:firstSettingRevisions},
+    effects:expect.arrayContaining([{role:'settings',values:{
+      invoice_prefix:'NEW',purchase_prefix:'BUY',default_tax_rate_bps:175,default_payment_method:'card',
+    }}]),
+  });
   expect(financialRows()).toBe(beforePreferences);
 
   const newPurchaseReservation=await callRpc('reserve_sync_document_numbers_v1',{
@@ -1208,6 +1228,45 @@ test('offline number reservations survive restart and reconcile exact invoice an
   await sync();
   expect(await status(committed.at(-1).operationId)).toMatchObject({status:'confirmed'});
 
+  const otherCloud=inCloud(other.business.id);
+  const samePreferences={defaultPaymentMethod:'cash',defaultTaxRateBps:0,prefixes:{invoice:'INV',purchase:'PUR'}};
+  const baselinePreferencesOperationId=randomUUID();
+  await saveDocumentPreferences(other.business.id,samePreferences,baselinePreferencesOperationId);
+  await sync();
+  expect(await status(baselinePreferencesOperationId)).toMatchObject({status:'confirmed'});
+  const stalePreferencesOperationId=randomUUID();
+  online=false;
+  await saveDocumentPreferences(other.business.id,{...samePreferences,defaultTaxRateBps:125},stalePreferencesOperationId);
+  const revisions=()=>JSON.parse(query(`select app_private.sync_document_preference_revisions(${otherCloud})::text`));
+  const profile=()=>JSON.parse(query(`select app_private.sync_document_preferences_snapshot(${otherCloud})::text`));
+  const beforeABA=profile();
+  const beforeABARevisions=revisions();
+  const updateRemotely=async (expected,updated)=>{
+    const operationId=randomUUID();
+    const envelope={schemaVersion:1,accountId,businessId:other.business.id,operationId,localCommandType:'business_preferences.update',
+      payloadHash:'d'.repeat(64),deviceId:other.deviceId,deviceGeneration:other.generation,bindings:[]};
+    return callRpc('sync_post_command',{business_id:other.business.id,operation_id:operationId,command:'document_preferences_update_v2',
+      payload:{expected,updated,expected_setting_revisions:revisions()},envelope},signal);
+  };
+  const intervening={...beforeABA,default_tax_rate_bps:50};
+  await updateRemotely(beforeABA,intervening);
+  await updateRemotely(intervening,beforeABA);
+  expect(profile()).toEqual(beforeABA);
+  const afterABARevisions=revisions();
+  expect(afterABARevisions.default_tax_rate_bps).toEqual({...beforeABARevisions.default_tax_rate_bps,version:beforeABARevisions.default_tax_rate_bps.version+2});
+  const afterABAFrontier=query(`select latest_revision from app_private.business_sync_state where business_id=${otherCloud}`);
+  online=true;
+  await sync();
+  expect(await status(stalePreferencesOperationId)).toMatchObject({status:'requires_review',last_error_code:'validation'});
+  expect(wire.filter(call=>call.operationId===stalePreferencesOperationId&&call.rpc==='sync_post_command'))
+    .toMatchObject([{status:400,error:expect.stringContaining('Document preference revisions changed since local capture')}]);
+  expect(await callRpc('sync_command_receipt',{business_id:other.business.id,operation_id:stalePreferencesOperationId,
+    device_id:other.deviceId,device_generation:other.generation},signal)).toBeNull();
+  expect(await getDocumentPreferences(other.business.id)).toMatchObject({defaultTaxRateBps:125});
+  expect(revisions()).toEqual(afterABARevisions);
+  expect(profile()).toEqual(beforeABA);
+  expect(query(`select latest_revision from app_private.business_sync_state where business_id=${otherCloud}`)).toBe(afterABAFrontier);
+
   const tampered=invoice();
   const exactLocal=await post(tampered);
   tamperNumberOperationId=tampered.operationId;
@@ -1233,7 +1292,8 @@ test('offline number reservations survive restart and reconcile exact invoice an
     rolledBackPosting:true,rejectedTamperedReceipt:true,offlineExhaustion:true,automaticReplenishment:true,
     prefixRollover:true,independentBusiness:true,staleDeviceRejected:true};
   evidence.documentPreferences={invoicePrefix:'NEW',purchasePrefix:'BUY',frozenInvoicePrefix:'INV',frozenPurchasePrefix:'PUR',
-    defaultTaxRateBps:125,defaultPaymentMethod:'bank',lostResponseRecovered:true,exactReplay:true,financialRowsUnchanged:true};
+    defaultTaxRateBps:175,defaultPaymentMethod:'card',lostResponseRecovered:true,exactReplay:true,financialRowsUnchanged:true,
+    sequentialOfflineRevisions:true,rejectedABA:true,rejectedABALeftCloudUnchanged:true};
   fs.writeFileSync(evidencePath,JSON.stringify(evidence,null,2));
 }, 240000);
 

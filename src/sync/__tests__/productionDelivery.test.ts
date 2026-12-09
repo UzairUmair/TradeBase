@@ -43,6 +43,17 @@ test('records only sanitized server versions for a party profile conflict', asyn
     discrepancy: { field: 'party_profile', expectedVersion: 2, serverVersion: 3 } });
 });
 
+test('records a document preference revision conflict without server-provided values', async () => {
+  const f = fixture('document_preferences_update_v2');
+  const nullReceipt = response(streamChunks([encode('null')]).body);
+  const error = { code: '23514', message: 'Document preference revisions changed since local capture', details: 'discard-this-detail' };
+  f.auth.requestSyncRpc.mockResolvedValueOnce(nullReceipt).mockResolvedValueOnce({
+    ...response(streamChunks([encode(JSON.stringify(error))]).body), status: 400, ok: false,
+  });
+  await expect(f.upload()).rejects.toMatchObject({ code: 'validation',
+    discrepancy: { field: 'document_preferences', reason: 'authoritative_revision_changed' } });
+});
+
 function streamChunks(chunks: Uint8Array[]) {
   const cancel = jest.fn();
   let index = 0;

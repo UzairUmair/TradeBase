@@ -16,7 +16,8 @@ export function createProductionDelivery(input: {
   account: CloudAccountScope;
   acceptedBusinesses: readonly string[];
   deviceLabel?: string;
-  persistence?: Partial<Pick<ProductionAdapterOptions, 'device' | 'evidence' | 'descendants' | 'resolve' | 'loadPrepared' | 'savePrepared'>>;
+  persistence?: Partial<Pick<ProductionAdapterOptions, 'device' | 'evidence' | 'descendants' | 'resolve' |
+    'confirmedDocumentPreferencesReceipt' | 'loadPrepared' | 'savePrepared'>>;
 }) {
   const account = { ...input.account };
   const accepted = [...new Set(input.acceptedBusinesses)];
@@ -42,11 +43,12 @@ export function createProductionDelivery(input: {
       const json = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
       if (!response.ok) {
         const code = [401,403].includes(response.status) ? 'authorization' : response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'server' : 'validation';
-        let discrepancy: ReturnType<typeof partyProfileConflict>;
-        if (response.status === 400 && json && rpc === 'sync_post_command' &&
-          (args.command === 'customer_update' || args.command === 'supplier_update') &&
+        const parseConflict = args.command === 'document_preferences_update_v2' ? documentPreferencesConflict
+          : args.command === 'customer_update' || args.command === 'supplier_update' ? partyProfileConflict : undefined;
+        let discrepancy: ReturnType<typeof partyProfileConflict> | ReturnType<typeof documentPreferencesConflict>;
+        if (response.status === 400 && json && rpc === 'sync_post_command' && parseConflict &&
           Number(response.headers.get('content-length')) <= MAX_CONFLICT_BYTES) {
-          try { discrepancy = partyProfileConflict(await readReceipt(response.body, controller.signal, check, MAX_CONFLICT_BYTES)); }
+          try { discrepancy = parseConflict(await readReceipt(response.body, controller.signal, check, MAX_CONFLICT_BYTES)); }
           catch { check(); }
         }
         throw new SyncFailure(code, retryAfter(response.headers.get('Retry-After')), discrepancy);
@@ -163,6 +165,13 @@ function partyProfileConflict(body: unknown) {
   if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
     typeof serverVersion !== 'number' || !Number.isSafeInteger(serverVersion) || serverVersion < 1) return undefined;
   return { field: 'party_profile', expectedVersion, serverVersion };
+}
+
+function documentPreferencesConflict(body: unknown) {
+  if (!body || typeof body !== 'object') return undefined;
+  const { code, message } = body as Record<string, unknown>;
+  if (code !== '23514' || message !== 'Document preference revisions changed since local capture') return undefined;
+  return { field: 'document_preferences', reason: 'authoritative_revision_changed' };
 }
 
 function retryAfter(value: string | null): number {

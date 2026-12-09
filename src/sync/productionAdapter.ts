@@ -37,6 +37,10 @@ export interface ProductionReceipt extends SyncReceipt {
   serverRecords: unknown[];
   numberClaim?: DocumentNumberClaim;
 }
+export interface ConfirmedDocumentPreferencesReceipt {
+  commandType: 'business.create' | 'business.update' | 'business_preferences.update';
+  serverRecords: readonly unknown[];
+}
 export interface ProductionAdapterOptions {
   scope: SyncScope;
   assertCurrent(): void;
@@ -45,6 +49,7 @@ export interface ProductionAdapterOptions {
   evidence(row: OutboxCommand): Promise<OperationEvidence>;
   descendants(row: OutboxCommand): Promise<NonNullable<OperationEvidence['descendants']>>;
   resolve(row: OutboxCommand, entityType: string, localId: string): Promise<string>;
+  confirmedDocumentPreferencesReceipt?(row: OutboxCommand, operationId: string): Promise<ConfirmedDocumentPreferencesReceipt>;
   loadPrepared(row: OutboxCommand): Promise<PreparedSyncCommand | null>;
   /** Atomically insert or compare-and-return an identical existing request. Never overwrite. */
   savePrepared(row: OutboxCommand, prepared: PreparedSyncCommand): Promise<PreparedSyncCommand>;
@@ -71,7 +76,28 @@ function businessProfile(row: Row): Row {
   };
 }
 const documentPreferenceKeys = ['invoice_prefix', 'purchase_prefix', 'default_tax_rate_bps', 'default_payment_method'] as const;
+const settingKeys = ['invoice_preferences', 'purchase_prefix', 'default_tax_rate_bps', 'default_payment_method'] as const;
+type SettingKey = typeof settingKeys[number];
+type SettingRevision = { id: string; version: number };
 const documentPrefixPattern = /^[A-Z0-9-]{1,12}$/;
+function preferenceKey(key: SettingKey) { return key === 'invoice_preferences' ? 'invoice_prefix' : key; }
+function settingValue(record: Row, key: SettingKey): unknown {
+  return key === 'invoice_preferences' ? object(record.value_json).prefix : record.value_json;
+}
+function settingRevision(value: unknown): SettingRevision | null {
+  if (value === null) return null;
+  const revision = object(value);
+  if (Object.keys(revision).length !== 2) fail();
+  return { id: uuid(revision.id), version: integer(revision.version, 1) };
+}
+function settingRevisions(value: unknown): Record<SettingKey, SettingRevision | null> {
+  const row = object(value);
+  if (Object.keys(row).length !== settingKeys.length) fail();
+  return {
+    invoice_preferences: settingRevision(row.invoice_preferences), purchase_prefix: settingRevision(row.purchase_prefix),
+    default_tax_rate_bps: settingRevision(row.default_tax_rate_bps), default_payment_method: settingRevision(row.default_payment_method),
+  };
+}
 function documentPreferences(row: Row): Row {
   const fields = pick(row, [...documentPreferenceKeys]);
   if (!documentPrefixPattern.test(text(fields.invoice_prefix)) || !documentPrefixPattern.test(text(fields.purchase_prefix)) ||
@@ -312,12 +338,13 @@ export class ProductionAdapter implements SyncDelivery {
         if (!same(value, expected)) fail();
       }
     }
-    if (prepared.command === 'document_preferences_update') {
+    if (prepared.command === 'document_preferences_update' || prepared.command === 'document_preferences_update_v2') {
       const result = object(receipt.result);
       const business = object(result.business);
       const settings = result.settings;
       const identity = identities.find(item => item.role === 'business');
       const updated = documentPreferences(object(prepared.payload.updated));
+      const revisions = prepared.command === 'document_preferences_update_v2' ? settingRevisions(prepared.payload.expected_setting_revisions) : null;
       if (!identity || identity.serverId !== row.businessId || business.id !== row.businessId || business.archived_at !== null ||
         identities.find(item => item.role === 'operation')?.serverId !== row.operationId ||
         !Array.isArray(settings) || settings.length !== documentPreferenceKeys.length ||
@@ -327,15 +354,24 @@ export class ProductionAdapter implements SyncDelivery {
       const ids = new Set<string>();
       for (const setting of settings) {
         const record = object(setting);
-        const key = text(record.key);
+        const key = text(record.key) as SettingKey;
         const id = uuid(record.id);
-        const field = key === 'invoice_preferences' ? 'invoice_prefix' : key;
+        if (!settingKeys.includes(key)) fail();
+        const field = preferenceKey(key);
         if (record.business_id !== row.businessId || ids.has(id) || keys.has(field) ||
-          !Object.hasOwn(updated, field) || key === 'invoice_prefix') fail();
+          !Object.hasOwn(updated, field)) fail();
         keys.add(field);
         ids.add(id);
-        const value = key === 'invoice_preferences' ? object(record.value_json).prefix : record.value_json;
+        const value = settingValue(record, key);
         if (value === undefined || !same(value, updated[field])) fail();
+        if (revisions) {
+          const previous = revisions[key];
+          const changed = !same(value, object(prepared.payload.expected)[field]);
+          const expectedVersion = previous ? previous.version + Number(changed) : 1;
+          if (integer(record.version, 1) !== expectedVersion || (previous && previous.id !== id)) {
+            throw new SyncFailure('integrity', 0, { field: 'document_preferences', reason: 'unexpected_setting_revision', setting: key });
+          }
+        }
       }
     }
     if (Object.values(warehouseCommands).includes(prepared.command)) {
@@ -521,6 +557,39 @@ export class ProductionAdapter implements SyncDelivery {
       ...(prepared.numberClaim ? { numberClaim: prepared.numberClaim } : {}) };
   }
 
+  private async documentPreferencesRevisions(row: OutboxCommand, authority: Row, expected: Row) {
+    if (authority.id !== row.businessId || Object.keys(authority).length !== settingKeys.length + 1) fail();
+    const read = this.options.confirmedDocumentPreferencesReceipt;
+    if (!read) fail('unsupported');
+    const receipts = new Map<string, Promise<ConfirmedDocumentPreferencesReceipt>>();
+    const revisions: Row = {};
+    for (const key of settingKeys) {
+      if (authority[key] === null) throw new SyncFailure('unsupported', 0, {
+        field: 'document_preferences', reason: 'missing_authoritative_setting', setting: key,
+      });
+      const source = uuid(authority[key]);
+      if (source === row.operationId) fail();
+      const receipt = receipts.get(source) ?? read(row, source);
+      receipts.set(source, receipt);
+      const { commandType, serverRecords } = await receipt;
+      if (commandType === 'business.update' && key !== 'invoice_preferences' && key !== 'default_tax_rate_bps') fail();
+      const settings = serverRecords.map(object).filter(record => record.table === 'business_settings').map(record => object(record.row));
+      if (settings.some(setting => setting.business_id !== row.businessId)) fail();
+      const matches = settings.filter(setting => setting.key === key);
+      if (!matches.length && key === 'purchase_prefix' && commandType === 'business.create' && expected.purchase_prefix === 'PUR') {
+        revisions[key] = null;
+        continue;
+      }
+      if (matches.length !== 1) fail();
+      const setting = matches[0]!;
+      if (settingValue(setting, key) !== expected[preferenceKey(key)]) throw new SyncFailure('integrity', 0, {
+        field: 'document_preferences', reason: 'authoritative_preference_mismatch', setting: key,
+      });
+      revisions[key] = { id: uuid(setting.id), version: integer(setting.version, 1) };
+    }
+    return settingRevisions(revisions);
+  }
+
   private async build(row: OutboxCommand, evidence: OperationEvidence & { descendants: NonNullable<OperationEvidence['descendants']> }, device: { deviceId: string; deviceGeneration: number }): Promise<PreparedSyncCommand> {
     const input = object(JSON.parse(row.payloadJson));
     if (canonicalJson(input) !== row.payloadJson) fail();
@@ -596,8 +665,13 @@ export class ProductionAdapter implements SyncDelivery {
         default_payment_method: input.defaultPaymentMethod,
       };
       if (!same(updated, requested)) fail();
-      command = 'document_preferences_update';
-      payload = { expected, updated };
+      const authority = evidence.tables.document_preferences_authority;
+      if (!authority || authority.length !== 1) throw new SyncFailure('unsupported', 0, {
+        field: 'document_preferences', reason: 'missing_authoritative_preferences',
+      });
+      command = 'document_preferences_update_v2';
+      const expected_setting_revisions = await this.documentPreferencesRevisions(row, object(authority[0]), expected);
+      payload = { expected, updated, expected_setting_revisions };
       bind('business', 'business', row.businessId);
       add('settings', updated);
     } else if (row.commandType === 'business.create') {

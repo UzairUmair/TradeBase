@@ -3,7 +3,8 @@
 December 9, 2026. Branch `feature/sync-foundation` starts from `6dbf4ad`.
 The historical Phase 4C results below preserve the original test and
 network baselines. The current checkpoint records validation through
-migration 039, including app-side authoritative numbering.
+migration 042, including app-side authoritative numbering, standalone
+preference revision checks, and the essential ledger totals before returns.
 Hosted financial delivery remains gated. Independent financial and
 security reviews are retained under `docs/evidence/phase4b/`.
 

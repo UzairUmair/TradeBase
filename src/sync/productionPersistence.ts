@@ -6,7 +6,7 @@ import { SyncFailure } from './types';
 /** SQLite-side facts consumed by the production adapter. Prepared requests are
  * immutable so a response-loss retry cannot change command bytes or bindings. */
 export function createProductionPersistence(): Pick<ProductionAdapterOptions,
-  'device' | 'evidence' | 'descendants' | 'resolve' | 'loadPrepared' | 'savePrepared'> {
+  'device' | 'evidence' | 'descendants' | 'resolve' | 'confirmedDocumentPreferencesReceipt' | 'loadPrepared' | 'savePrepared'> {
   return {
     device: row => inReadTransaction(async tx => {
       const saved = await tx.getFirstAsync<{ device_id: string; generation: number; state: string; account_id: string; project_url: string }>(
@@ -43,6 +43,43 @@ export function createProductionPersistence(): Pick<ProductionAdapterOptions,
         row.projectUrl, row.accountId, row.businessId, entityType, localId);
       if (!saved?.cloud_entity_id) throw new SyncFailure('unsupported', 0, { missingMapping: { entityType, localId } });
       return saved.cloud_entity_id;
+    }),
+    confirmedDocumentPreferencesReceipt: (row, operationId) => inReadTransaction(async tx => {
+      const saved = await tx.getFirstAsync<{
+        command_type: string; payload_hash: string; server_commit_reference: string; server_receipt_json: string;
+      }>(`SELECT source.command_type,source.payload_hash,source.server_commit_reference,source.server_receipt_json
+          FROM sync_outbox source JOIN sync_outbox target
+            ON target.business_id=source.business_id AND target.account_id=source.account_id AND target.project_url=source.project_url
+          JOIN sync_prepared_commands prepared ON prepared.operation_id=source.operation_id AND prepared.business_id=source.business_id
+          WHERE source.operation_id=? AND target.operation_id=? AND source.business_id=? AND source.account_id=? AND source.project_url=?
+            AND source.parent_operation_id IS NULL AND target.parent_operation_id IS NULL
+            AND source.local_sequence<target.local_sequence AND source.status='confirmed'`,
+        operationId, row.operationId, row.businessId, row.accountId, row.projectUrl,
+      );
+      if (!saved || !saved.server_receipt_json) throw new SyncFailure('unsupported', 0, {
+        field: 'document_preferences', reason: 'unavailable_confirmed_predecessor',
+      });
+      const { command_type: commandType } = saved;
+      if (commandType !== 'business.create' && commandType !== 'business.update' && commandType !== 'business_preferences.update') {
+        throw new SyncFailure('integrity');
+      }
+      let receipt;
+      try {
+        receipt = JSON.parse(saved.server_receipt_json);
+        if (canonicalJson(receipt) !== saved.server_receipt_json) throw new SyncFailure('integrity');
+      }
+      catch { throw new SyncFailure('integrity'); }
+      if (!receipt || receipt.operationId !== operationId || receipt.businessId !== row.businessId ||
+        receipt.accountId !== row.accountId || receipt.projectUrl !== row.projectUrl ||
+        receipt.payloadHash !== saved.payload_hash || !receipt.serverRevision ||
+        receipt.serverRevision !== saved.server_commit_reference || receipt.commitReference !== saved.server_commit_reference ||
+        ![1, 2].includes(receipt.receiptVersion) || !Array.isArray(receipt.serverRecords) ||
+        !Array.isArray(receipt.entityMappings) || !receipt.entityMappings.some((mapping: Record<string, unknown>) =>
+          mapping && mapping.role === 'business' && mapping.entityType === 'business' && mapping.cloudId === row.businessId &&
+          mapping.localId === row.businessId && mapping.operationId === operationId)) {
+        throw new SyncFailure('integrity');
+      }
+      return { commandType, serverRecords: receipt.serverRecords };
     }),
     loadPrepared: row => inReadTransaction(async tx => {
       const saved = await tx.getFirstAsync<{ prepared_json: string }>('SELECT prepared_json FROM sync_prepared_commands WHERE operation_id=? AND business_id=?', row.operationId, row.businessId);

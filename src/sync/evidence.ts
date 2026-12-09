@@ -41,6 +41,24 @@ export async function capturePostingEvidence(tx: DatabaseTransaction, input: {
   if (input.documentPreferencesBefore) {
     tables.document_preferences_before = [input.documentPreferencesBefore];
     tables.document_preferences_after = [await readDocumentPreferencesEvidence(tx, input.businessId)];
+    const sources = await tx.getFirstAsync<EvidenceRow>(`
+      SELECT
+        (SELECT p.operation_id FROM sync_outbox p
+          WHERE p.business_id=o.business_id AND p.local_sequence<o.local_sequence
+            AND p.command_type IN ('business.create','business.update','business_preferences.update')
+          ORDER BY p.local_sequence DESC LIMIT 1) AS profile_op,
+        (SELECT p.operation_id FROM sync_outbox p
+          WHERE p.business_id=o.business_id AND p.local_sequence<o.local_sequence
+            AND p.command_type IN ('business.create','business_preferences.update')
+          ORDER BY p.local_sequence DESC LIMIT 1) AS preferences_op
+      FROM sync_outbox o WHERE o.operation_id=? AND o.business_id=?`, input.operationId, input.businessId);
+    tables.document_preferences_authority = [{
+      id: input.businessId,
+      invoice_preferences: sources?.profile_op ?? null,
+      purchase_prefix: sources?.preferences_op ?? null,
+      default_tax_rate_bps: sources?.profile_op ?? null,
+      default_payment_method: sources?.preferences_op ?? null,
+    }];
   }
   const read = async (table: string, where: string, ...params: string[]) => {
     tables[table] = await tx.getAllAsync<EvidenceRow>(`SELECT * FROM ${table} WHERE ${where}`, ...params);

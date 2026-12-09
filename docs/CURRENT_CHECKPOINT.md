@@ -1,5 +1,29 @@
 # Current development checkpoint
 
+## Strict document preference revisions
+
+Migration 042 adds a versioned standalone preference command. Local edits
+freeze which prior operation supplied each setting. Preparation uses the
+exact scoped, confirmed predecessor receipts to compare the four row IDs
+and versions on PostgreSQL. Two sequential offline edits can use the first
+edit's authoritative result without predicting server versions. An intervening
+change that returns to the original values sends the stale edit to review.
+Already prepared requests keep their original protocol. Older unprepared
+edits without revision evidence need review. The compatibility server route
+still uses profile comparison for its legacy requests.
+
+This strict check covers standalone document preferences. Warehouse, catalog
+and other profile-only commands still need authoritative revision protection.
+The essential financial fixture was published at `6ae9a21` and checks the
+original 90-unit, PKR 72,000 stock position and PKR 2,500 profit in SQLite and
+PostgreSQL before extending the scenario with historical return effects.
+
+Through 042, 576 application tests in 48 suites, 39 isolated SQL suites,
+and seven file-backed SQLite-to-PostgreSQL scenarios passed. The new
+fixture checked sequential offline edits, lost-response replay, and rejection
+after settings changed and returned to their original values. TypeScript,
+Expo lint and web export passed.
+
 ## Accounting period recovery
 
 Migration 041 records server event times on accounting period transitions

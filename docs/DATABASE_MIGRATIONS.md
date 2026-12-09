@@ -52,5 +52,9 @@ Existing ranges and issued numbers retain their recorded prefixes.
 Migration 041 records server event times for accounting periods. Existing
 periods with unknown event times are preserved and require reconciliation
 before full recovery. The existing period receipt effects remain compatible.
+
+Migration 042 compares exact setting identities and versions for new
+standalone document preference commands. Compatibility commands and their
+sealed receipts retain the existing protocol.
 The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.
