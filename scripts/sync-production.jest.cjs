@@ -194,6 +194,24 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
     {catalogItemId:product,quantityMilli:5000,unitPriceMinor:120000},{catalogItemId:product,quantityMilli:5000,unitPriceMinor:120000}]});
   const payment=await postPayment({...base,operationId:randomUUID(),direction:'in',partyId:customer,financialAccountId:cash.id,amountMinor:1200000,allocations:[{documentId:invoice.id,amountMinor:1200000}]});
   const expense=await postExpense({...base,operationId:randomUUID(),title:'Other expense',expenseAccountKey:'other_expense',financialAccountId:cash.id,amountMinor:150000});
+  const essential=await getFinancialReport(businessId,'2026-12-01','2026-12-31');
+  const essentialBalances=Object.fromEntries(essential.trialBalance.map(row=>[row.key,row.balanceMinor]));
+  expect(essential).toMatchObject({closingCashMinor:9050000,inventoryValueMinor:7200000,revenueMinor:1200000,
+    expenseMinor:950000,profitMinor:250000,assetsMinor:16250000,liabilitiesMinor:6000000,equityMinor:10250000});
+  expect(essentialBalances).toMatchObject({cost_of_goods_sold:800000,other_expense:150000,accounts_receivable:0,accounts_payable:-6000000});
+  expect(essential.stocks).toMatchObject([{quantityMilli:90000,valueMinor:7200000}]);
+  now=Date.now(); await worker().run();
+  expect(await read(tx=>tx.getFirstAsync("SELECT count(*) AS pending FROM sync_outbox WHERE business_id=? AND status<>'confirmed'",businessId))).toMatchObject({pending:0});
+  const essentialCloud=JSON.parse(query(`select jsonb_build_object(
+    'balances',(select jsonb_object_agg(account_key,balance) from
+      (select l.account_key,sum(l.debit_minor-l.credit_minor) balance from public.journal_lines l
+        join public.journal_entries j on j.business_id=l.business_id and j.id=l.journal_entry_id
+        where j.business_id=${sqlLiteral(businessId)}::uuid and j.state='posted' group by l.account_key) lines),
+    'stock',(select jsonb_build_object('quantityMilli',sum(quantity_milli),'valueMinor',sum(inventory_value_minor))
+      from public.stock_balances where business_id=${sqlLiteral(businessId)}::uuid))::text`));
+  expect(essentialCloud).toMatchObject({balances:{cash:9050000,inventory:7200000,sales_revenue:-1200000,
+    cost_of_goods_sold:800000,expense:150000,accounts_receivable:0,accounts_payable:-6000000,owner_equity:-10000000},
+    stock:{quantityMilli:90000,valueMinor:7200000}});
   const invoiceLine=await read(tx=>tx.getFirstAsync('SELECT id FROM invoice_items WHERE invoice_id=? ORDER BY id LIMIT 1',invoice.id));
   const salesReturn=await postSalesReturn({...base,operationId:randomUUID(),invoiceId:invoice.id,items:[{invoiceItemId:invoiceLine.id,quantityMilli:2000,restock:true}]});
   expect(purchase.id).toBeTruthy(); expect(payment.id).toBeTruthy(); expect(supplierPayment.id).toBeTruthy(); expect(expense.id).toBeTruthy(); expect(salesReturn.id).toBeTruthy();
