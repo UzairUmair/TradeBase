@@ -13,7 +13,7 @@ const entityTables: Record<string, string> = {
   business: 'businesses', customer: 'customers', supplier: 'suppliers',
   product: 'catalog_items', service: 'catalog_items', catalog: 'catalog_items', catalog_item: 'catalog_items',
   category: 'categories', unit: 'units', warehouse: 'warehouses',
-  financial_account: 'financial_accounts', invoice: 'invoices', purchase: 'purchases',
+  account: 'financial_accounts', financial_account: 'financial_accounts', invoice: 'invoices', purchase: 'purchases',
   payment: 'payments', expense: 'expenses', sales_return: 'sales_returns',
   purchase_return: 'purchase_returns', quotation: 'quotations', journal: 'journal_entries',
 };
@@ -34,7 +34,9 @@ export async function capturePostingEvidence(tx: DatabaseTransaction, input: {
   // Journal reconciliation needs the posting-time ledger keys and cash links.
   // Reading today's chart could silently reinterpret a historical posting.
   await read('chart_of_accounts', 'business_id=? AND id IN (SELECT account_id FROM journal_lines WHERE business_id=? AND journal_entry_id IN (SELECT id FROM journal_entries WHERE business_id=? AND operation_id=?))', input.businessId, input.businessId, input.businessId, input.operationId);
-  await read('financial_accounts', 'business_id=? AND ledger_account_id IN (SELECT account_id FROM journal_lines WHERE business_id=? AND journal_entry_id IN (SELECT id FROM journal_entries WHERE business_id=? AND operation_id=?))', input.businessId, input.businessId, input.businessId, input.operationId);
+  if (table !== 'financial_accounts') {
+    await read('financial_accounts', 'business_id=? AND ledger_account_id IN (SELECT account_id FROM journal_lines WHERE business_id=? AND journal_entry_id IN (SELECT id FROM journal_entries WHERE business_id=? AND operation_id=?))', input.businessId, input.businessId, input.businessId, input.operationId);
+  }
   const children: Record<string, [string, string]> = {
     invoice: ['invoice_items', 'invoice_id'], purchase: ['purchase_items', 'purchase_id'],
     payment: ['payment_allocations', 'payment_id'], sales_return: ['sales_return_items', 'return_id'],

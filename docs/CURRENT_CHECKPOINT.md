@@ -67,9 +67,18 @@ ID before posting and uses that lookup to recover a lost response. The same
 from 30,392 to 26,888 bytes and response bodies from 236,631 to 126,988 bytes.
 All 17 confirmations, 71 mappings, the retained discrepancy, and the lost
 response check passed. This measurement covers local PostgreSQL and loopback
-HTTP.
+HTTP. The transport checkpoint was published as `9ba34a6`.
 
-The next essential command work is financial-account creation and transfer.
+Migration 023 adds financial-account creation. The isolated harness creates
+a bank account, persists its canonical mapping, and posts owner adjustments
+to that account. The server bank balance and local financial reports agree.
+Receipt validation cross-checks the account identity, scoped row and result
+before saving its mapping. The application suite passed 548 tests across 45
+suites. TypeScript, lint, web export and all 30 isolated SQL suites passed.
+The loopback financial harness confirmed 18 operations and retained 73
+identity mappings after restart.
+
+The next essential command work is account transfer delivery.
 Document numbering needs offline authority and consistent recovery. The
 existing incremental feed still needs full financial projection.
 

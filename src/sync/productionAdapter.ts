@@ -180,6 +180,16 @@ export class ProductionAdapter implements SyncDelivery {
     const bindingKeySet = new Set(bindingKeys);
     if (identities.length !== prepared.bindings.length || new Set(identityKeys).size !== identities.length ||
       new Set(bindingKeys).size !== prepared.bindings.length || !identityKeys.every(key => bindingKeySet.has(key))) fail('integrity');
+    if (prepared.command === 'account_create') {
+      const result = object(receipt.result);
+      const accountId = identities.find(identity => identity.role === 'account')?.serverId;
+      const accountRows = receipt.records.map(object).filter(record => record.table === 'financial_accounts');
+      if (!accountId || result.id !== accountId || result.operation_id !== row.operationId || result.command !== prepared.command ||
+        result.total_minor !== 0 || accountRows.length !== 1) fail();
+      const account = object(accountRows[0]!.row);
+      if (account.id !== accountId || account.business_id !== row.businessId || account.name !== prepared.payload.name ||
+        account.account_type !== prepared.payload.account_type || account.ledger_key !== 'cash' || account.archived_at !== null) fail();
+    }
     const mappings = prepared.bindings.map(binding => {
       const identity = identities.find(item => item.role === binding.role && item.entityType === binding.entityType);
       if (!identity) fail();
@@ -262,6 +272,21 @@ export class ProductionAdapter implements SyncDelivery {
       bind('entity',kind,source.id); add('entity',value);
       const { archived_at: _, is_walk_in: __, ...fields } = value;
       command = kind === 'catalog_item' ? 'catalog_create' : `${kind}_create`; payload = fields;
+    } else if (row.commandType === 'account.create') {
+      const name = text(input.name).trim();
+      const type = text(input.type);
+      const id = uuid(result.id);
+      if (!name || !['cash', 'bank', 'wallet'].includes(type) || result.number !== name || result.totalMinor !== 0 ||
+        evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length) fail();
+      const accounts = rows('financial_accounts');
+      // Older captures retained the immutable account input and result but had
+      // no account row. Newly captured rows must match both before delivery.
+      if (accounts.length && (accounts.length !== 1 || accounts[0]!.id !== id || accounts[0]!.name !== name ||
+        accounts[0]!.account_type !== type || accounts[0]!.archived_at !== null || flag(accounts[0]!.is_default))) fail();
+      command = 'account_create';
+      payload = { name, account_type: type };
+      bind('account', 'financial_account', id);
+      add('account', { ...payload, ledger_key: 'cash', archived_at: null });
     } else {
       const date = text(input.transactionDate);
       payload = { transaction_date: date };

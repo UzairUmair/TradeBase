@@ -56,7 +56,8 @@ performance result.
 | Credit invoice | Exercised | Duplicate product lines now have distinct identities; cash-sale compound passed separately |
 | Customer payment/allocation | Exercised | Broader allocation shapes unsupported; ordinary refund creation excluded from initial release |
 | Expense | Exercised | Limited command schema and mapped account scope |
-| Owner deposit and withdrawal | Exercised through `owner.adjust` in the migration 022 loopback harness. Historical `capital.contribute` still exercised | Account creation and transfers remain unsupported. Fresh-device notes and drawings projection are pending |
+| Financial account creation | Exercised through `account.create` and migration 023. Bank account identity maps to its authoritative row and receipt result | Transfers remain unsupported. Recovery must retain account mappings |
+| Owner deposit and withdrawal | Exercised through `owner.adjust` against both the seeded cash account and a newly mapped bank account in isolated runs. Historical `capital.contribute` still exercised | Fresh-device notes and drawings projection are pending |
 | Sales returns and historical purchase returns | Exercised | Source-line identity compatibility retained; opening refund creation excluded from initial release |
 | Corrections, opening entries | Not established end-to-end | SQL or unit coverage does not establish adapter parity |
 | Fresh-device recovery | Not supported as writable | Full documents, payments, inventory and sequence state are missing |
