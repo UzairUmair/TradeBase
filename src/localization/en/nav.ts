@@ -48,7 +48,7 @@ export default {
     reports: 'Reports',
     notifications: 'Notifications',
     importExport: 'Import & export',
-    backup: 'Backup & sync',
+    backup: 'Data Export & Recovery',
     activity: 'Activity history',
     settings: 'Settings',
     help: 'Help',

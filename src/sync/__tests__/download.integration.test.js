@@ -1,0 +1,248 @@
+import { afterAll, beforeEach, expect, jest, test } from '@jest/globals';
+
+// Real file-backed SQLite, production migrations, and production transaction
+// queue. Only the native Expo boundary is adapted for this Node test host.
+jest.mock('expo-sqlite', () => {
+  const { DatabaseSync } = jest.requireActual('node:sqlite');
+  const fs = jest.requireActual('node:fs');
+  const path = jest.requireActual('node:path');
+  const directory = fs.mkdtempSync(path.join(jest.requireActual('node:os').tmpdir(), 'tradebase-download-'));
+  const handles = [];
+  return {
+    openDatabaseAsync: async name => {
+      const native = new DatabaseSync(path.join(directory, name)); handles.push(native);
+      return {
+        execAsync: async sql => native.exec(sql),
+        runAsync: async (sql, ...params) => native.prepare(sql).run(...params),
+        getFirstAsync: async (sql, ...params) => native.prepare(sql).get(...params) ?? null,
+        getAllAsync: async (sql, ...params) => native.prepare(sql).all(...params),
+        closeAsync: async () => { if (native.isOpen) native.close(); },
+        withTransactionAsync: async work => { native.exec('BEGIN'); try { await work(); native.exec('COMMIT'); } catch (error) { native.exec('ROLLBACK'); throw error; } },
+      };
+    },
+    __cleanup: () => { handles.forEach(handle => { if (handle.isOpen) handle.close(); }); fs.rmSync(directory, { recursive: true }); },
+  };
+});
+jest.mock('expo-crypto', () => ({
+  randomUUID: () => jest.requireActual('node:crypto').randomUUID(),
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (_, value) => jest.requireActual('node:crypto').createHash('sha256').update(value).digest('hex'),
+}));
+
+const { randomUUID: uuid } = require('node:crypto');
+const db = require('@/database/client');
+const { createDownloadStore, validateDownloadPage, DOWNLOAD_TABLES } = require('../download');
+const { createBusinessRecovery } = require('../recovery');
+const { getFinancialReport } = require('@/services/reportService');
+const now = '2026-12-08T10:00:00.000Z';
+let scope;
+const read = work => db.inReadTransaction(work);
+function page(changes, overrides = {}) {
+  return { ...scope, schemaVersion: 1, fromCursor: '0', nextCursor: String(changes.length), snapshotCursor: String(changes.length), hasMore: false,
+    changes: changes.map(([table, row], index) => ({ revision: String(index + 1), table, key: row?.id ?? `${table}:${index}`, row })), ...overrides };
+}
+function capitalSnapshot() {
+  const accountId = uuid(), operationId = uuid(), journalId = uuid();
+  const b = scope.businessId;
+  const business = { id: b, name: 'Cloud capital business', currency_code: 'PKR', owner_user_id: scope.accountId, created_at: now, updated_at: now, archived_at: null, version: 1 };
+  const changes = [
+    ['businesses', business],
+    ['ledger_accounts', { business_id: b, key: 'cash' }],
+    ['ledger_accounts', { business_id: b, key: 'owner_equity' }],
+    ['financial_accounts', { id: accountId, business_id: b, name: 'Cloud cash', account_type: 'cash', ledger_key: 'cash', created_at: now, updated_at: now, archived_at: null, version: 1 }],
+    ['journal_entries', { id: journalId, business_id: b, operation_id: operationId, transaction_date: '2026-12-08', source_type: 'owner_contribution', state: 'posted', reversal_of_id: null, entry_number: 'JE-000001', created_at: now }],
+    ['journal_lines', { id: uuid(), business_id: b, journal_entry_id: journalId, account_key: 'cash', financial_account_id: accountId, debit_minor: 12000, credit_minor: 0, party_type: null, party_id: null }],
+    ['journal_lines', { id: uuid(), business_id: b, journal_entry_id: journalId, account_key: 'owner_equity', financial_account_id: null, debit_minor: 0, credit_minor: 12000, party_type: null, party_id: null }],
+  ];
+  return { changes, business, accountId, operationId, journalId };
+}
+beforeEach(async () => {
+  await db.detachAccountDatabase();
+  scope = { accountId: uuid(), projectUrl: 'https://download-synthetic.supabase.co', businessId: uuid(), deviceId: uuid(), generation: 1 };
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+});
+afterAll(async () => { await db.detachAccountDatabase(); require('expo-sqlite').__cleanup(); });
+
+test('page rows and business cursor commit atomically; SQLite failure leaves both unchanged', async () => {
+  const store = createDownloadStore(scope), fixture = capitalSnapshot();
+  await db.inWriteTransaction(tx => tx.execAsync("CREATE TRIGGER reject_download_checkpoint BEFORE INSERT ON sync_download_checkpoints BEGIN SELECT RAISE(ABORT,'forced checkpoint failure'); END"));
+  await expect(store.applyPage(page(fixture.changes))).rejects.toThrow('forced checkpoint failure');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_recovery_state'))).toEqual([]);
+  expect(await store.checkpoint()).toBe('0');
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER reject_download_checkpoint'));
+  expect(await store.applyPage(page(fixture.changes))).toMatchObject({ staged: 7, cursor: '7', projectionRequired: true });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM businesses'))).toEqual([]);
+});
+
+test('restart resumes per-business cursor; stale pages cannot replay over newer records', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope);
+  await store.applyPage(page(fixture.changes));
+  await db.detachAccountDatabase(); await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  const resumed = createDownloadStore(scope);
+  expect(await resumed.checkpoint()).toBe('7');
+  await expect(resumed.applyPage(page(fixture.changes))).rejects.toThrow('checkpoint_cursor_mismatch');
+  const other = createDownloadStore({ ...scope, businessId: uuid() });
+  expect(await other.checkpoint()).toBe('0');
+  await expect(createDownloadStore({ ...scope, generation: 2 }).checkpoint()).rejects.toThrow('checkpoint_scope_mismatch');
+});
+
+test('malformed scope/schema/revisions/table/numbers reject before any staged write', async () => {
+  const fixture = capitalSnapshot(), valid = page(fixture.changes);
+  for (const invalid of [
+    { ...valid, accountId: uuid() }, { ...valid, businessId: uuid() }, { ...valid, deviceId: uuid() }, { ...valid, generation: 2 },
+    { ...valid, schemaVersion: 2 }, { ...valid, nextCursor: '01' },
+    { ...valid, changes: [{ ...valid.changes[0], table: 'auth.users' }] },
+    { ...valid, changes: [{ ...valid.changes[0], row: { ...fixture.business, id: uuid() } }] },
+    { ...valid, changes: [{ ...valid.changes[0], row: { ...fixture.business, version: Number.MAX_SAFE_INTEGER + 1 } }] },
+    { ...valid, changes: [{ ...valid.changes[0], revision: '0' }] },
+    { ...valid, hasMore: true, changes: [], nextCursor: '0' },
+    { ...valid, changes: valid.changes.slice(0, -1) },
+    { ...valid, hasMore: true },
+  ]) {
+    expect(() => validateDownloadPage(invalid, scope)).toThrow();
+  }
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+});
+
+test('pinned high-water mark is stable across pages and incomplete snapshots cannot project', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope);
+  const initial = page(fixture.changes);
+  await store.applyPage({ ...initial, changes: initial.changes.slice(0, 4), nextCursor: '4', hasMore: true });
+  await expect(createBusinessRecovery(scope).projectSupportedSnapshot()).rejects.toThrow('download_incomplete');
+  await expect(store.applyPage({ ...initial, changes: initial.changes.slice(4), fromCursor: '4', nextCursor: '7', snapshotCursor: '9', hasMore: true })).rejects.toThrow('snapshot_boundary_changed');
+  expect(await store.checkpoint()).toBe('4');
+  await store.applyPage({ ...initial, changes: initial.changes.slice(4), fromCursor: '4' });
+  expect((await createBusinessRecovery(scope).projectSupportedSnapshot()).projected).toBe(true);
+});
+
+test('fresh capital hydration populates REAL financial tables and reports without creating upload intent', async () => {
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  const recovery = createBusinessRecovery(scope);
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
+  expect(await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).toMatchObject({ debitMinor: 12000, creditMinor: 12000, assetsMinor: 12000, equityMinor: 12000, closingCashMinor: 12000, profitMinor: 0 });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_recovery_state'))).toMatchObject({ state: 'verifying' });
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
+  expect(await recovery.verifyReady()).toMatchObject({ ready: false, projected: true, blockers: expect.arrayContaining(['full_financial_document_projection_required', 'server_document_sequences_required']) });
+  await expect(db.inWriteTransaction(tx => tx.runAsync('UPDATE journal_lines SET debit_minor=1 WHERE journal_entry_id=?', fixture.journalId))).rejects.toThrow('posted journal');
+});
+
+test('financial document shapes and unsupported operations remain staged and cannot become writable', async () => {
+  const fixture = capitalSnapshot();
+  fixture.changes.push(['financial_documents', { id: uuid(), business_id: scope.businessId, kind: 'invoice', total_minor: 1000 }]);
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: false, ready: false, blockers: ['unsupported_projection:financial_documents'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM businesses'))).toEqual([]);
+  expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 8 });
+});
+
+test('partially recovered business cannot be selected or receive local postings after restart', async () => {
+  const { switchBusiness } = require('@/services/businessService');
+  const { recordOwnerContribution } = require('@/services/capitalService');
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  await expect(switchBusiness(scope.businessId)).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
+  const operationId = uuid();
+  await expect(recordOwnerContribution({ businessId: scope.businessId, operationId, financialAccountId: fixture.accountId,
+    amountMinor: 1000, transactionDate: '2026-12-08' })).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
+  expect(await read(tx => tx.getFirstAsync('SELECT id FROM operations WHERE id=?', operationId))).toBeNull();
+  expect(await read(tx => tx.getAllAsync('SELECT operation_id FROM sync_outbox'))).toEqual([]);
+});
+
+test('pending local work is never overwritten by a server page or hydration', async () => {
+  const { createBusiness } = require('@/services/businessService');
+  const local = await createBusiness({ name: 'Keep local edits' });
+  scope = { ...scope, businessId: local.id };
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['pending_local_operations'] });
+  expect(await read(tx => tx.getFirstAsync('SELECT name FROM businesses WHERE id=?', local.id))).toMatchObject({ name: 'Keep local edits' });
+  expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM journal_entries WHERE business_id=?', local.id))).toMatchObject({ n: 0 });
+});
+
+test('late old-account pages and recovery handles cannot touch the next account workspace', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope), recovery = createBusinessRecovery(scope);
+  await db.openAccountDatabase(scope.projectUrl, uuid());
+  await expect(store.applyPage(page(fixture.changes))).rejects.toThrow('account changed');
+  await expect(recovery.projectSupportedSnapshot()).rejects.toThrow('account changed');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+});
+
+test('failed projection rolls back every financial/master row and retains staged snapshot for retry', async () => {
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  await db.inWriteTransaction(tx => tx.execAsync("CREATE TRIGGER reject_cloud_line BEFORE INSERT ON journal_lines BEGIN SELECT RAISE(ABORT,'forced projection failure'); END"));
+  await expect(createBusinessRecovery(scope).projectSupportedSnapshot()).rejects.toThrow('forced projection failure');
+  for (const table of ['businesses', 'chart_of_accounts', 'financial_accounts', 'operations', 'journal_entries', 'journal_lines']) expect(await read(tx => tx.getAllAsync(`SELECT * FROM ${table}`))).toEqual([]);
+  expect(await createDownloadStore(scope).checkpoint()).toBe('7');
+  expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 7 });
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER reject_cloud_line'));
+  expect((await createBusinessRecovery(scope).projectSupportedSnapshot()).projected).toBe(true);
+});
+
+test('strict verifier detects a damaged production projection and cannot trust a ready marker', async () => {
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  const recovery = createBusinessRecovery(scope);
+  await recovery.projectSupportedSnapshot();
+  await db.inWriteTransaction(async tx => {
+    await tx.runAsync("UPDATE businesses SET name='Changed projection' WHERE id=?", scope.businessId);
+    await tx.runAsync("UPDATE sync_recovery_state SET state='ready'");
+  });
+  expect(await recovery.verifyReady()).toMatchObject({ ready: false, writable: false, projected: false, blockers: expect.arrayContaining(['projection_mismatch:businesses']) });
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_recovery_state'))).toMatchObject({ state: 'verifying' });
+});
+
+test('tombstones are retained as evidence and blocked until production deletion semantics exist', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope);
+  await store.applyPage(page(fixture.changes));
+  await store.applyPage({ ...page([]), fromCursor: '7', nextCursor: '9', snapshotCursor: '9', changes: [{ revision: '9', table: 'businesses', key: fixture.business.id, row: null }] });
+  expect(await read(tx => tx.getFirstAsync("SELECT revision,row_json FROM sync_server_records WHERE table_name='businesses'"))).toMatchObject({ revision: '9', row_json: null });
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['tombstone_projection_required'] });
+});
+
+function nativeBase() {
+  return { schemaVersion: 1, cursorVersion: 1, recordFormat: 'raw_postgres_rows', revisionEncoding: 'decimal_string', businessId: scope.businessId, deviceId: scope.deviceId, generation: String(scope.generation) };
+}
+function nativeRecords(changes) {
+  return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table, key: table === 'ledger_accounts' ? { business_id: scope.businessId, key: row.key } : { id: row.id }, row, deleted: false }));
+}
+
+test('migration016 materialized snapshot ordinals remain distinct from the revision frontier and resume after restart', async () => {
+  const fixture = capitalSnapshot();
+  const snapshotId = uuid(), frontier = '9007199254740993', expiresAt = new Date(Date.now() + 60000).toISOString();
+  let store = createDownloadStore(scope);
+  const start = { ...nativeBase(), snapshotId, frontier, rowCount: '7', tables: [...DOWNLOAD_TABLES], expiresAt };
+  expect(await store.beginSnapshot(start)).toEqual({ snapshotId, afterOrdinal: '0' });
+  const records = nativeRecords(fixture.changes);
+  await store.applySnapshotPage({ ...nativeBase(), snapshotId, frontier, afterOrdinal: '0', nextOrdinal: '3', hasMore: true, records: records.slice(0, 3) });
+  expect(await store.checkpoint()).toBe('0');
+  const feedRecord = { ...records[3], revision: frontier };
+  delete feedRecord.ordinal;
+  await expect(store.applyFeedPage({ ...nativeBase(), afterRevision: '0', nextRevision: frontier,
+    untilRevision: frontier, hasMore: false, records: [feedRecord] })).rejects.toThrow('snapshot_in_progress');
+  expect(await store.checkpoint()).toBe('0');
+  await expect(createBusinessRecovery(scope).projectSupportedSnapshot()).rejects.toThrow('download_incomplete');
+  await db.detachAccountDatabase(); await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  store = createDownloadStore(scope);
+  expect(await store.beginSnapshot(start)).toEqual({ snapshotId, afterOrdinal: '3' });
+  await store.applySnapshotPage({ ...nativeBase(), snapshotId, frontier, afterOrdinal: '3', nextOrdinal: '7', hasMore: false, records: records.slice(3) });
+  expect(await store.checkpoint()).toBe(frontier);
+  expect(await read(tx => tx.getAllAsync('SELECT DISTINCT revision FROM sync_server_records'))).toEqual([{ revision: frontier }]);
+  expect((await createBusinessRecovery(scope).projectSupportedSnapshot()).projected).toBe(true);
+  expect((await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).closingCashMinor).toBe(12000);
+});
+
+test('migration016 native feed validates object identity, string generation and decimal revisions', async () => {
+  const fixture = capitalSnapshot(), records = nativeRecords(fixture.changes).map(({ ordinal, ...record }) => ({ ...record, revision: ordinal }));
+  const envelope = { ...nativeBase(), afterRevision: '0', nextRevision: '7', untilRevision: '7', hasMore: false, records };
+  const store = createDownloadStore(scope);
+  expect(() => store.applyFeedPage({ ...envelope, records: [{ ...records[0], key: { id: uuid() } }] })).toThrow('record_key_mismatch');
+  expect(() => store.applyFeedPage({ ...envelope, records: [{ ...records[0], table: 'operations' }] })).toThrow('unsupported_table');
+  expect(await store.applyFeedPage(envelope)).toMatchObject({ cursor: '7', staged: 7 });
+});

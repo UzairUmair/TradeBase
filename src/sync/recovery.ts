@@ -1,0 +1,263 @@
+import type { DatabaseTransaction } from '@/database/client';
+import { canonicalJson } from './canonical';
+import { assertDownloadDevice, decimalCursor, DownloadIntegrityError, scopedDownloadWrite, type DownloadScope, type RecoveryManifest } from './download';
+
+type Row = Record<string, unknown>;
+type Value = string | number | null;
+interface Insert { table: string; row: Record<string, Value>; keys: string[] }
+interface StagedRow { table_name: string; record_key: string; revision: string; row_json: string | null }
+interface RecoveryRow { state: string; schema_version: number; snapshot_cursor: string; manifest_json: string }
+export interface RecoveryResult { ready: false; writable: false; projected: boolean; blockers: string[]; records: number }
+const unsupported = (code: string): never => { throw new DownloadIntegrityError(code); };
+const FULL_PROJECTION_BLOCKERS = ['full_financial_document_projection_required', 'server_document_sequences_required', 'cloud_identity_reconciliation_required'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function text(row: Row, key: string, empty = true): string {
+  const value = row[key];
+  if (typeof value !== 'string' || (!empty && !value.trim())) return unsupported(`missing_text:${key}`);
+  return value;
+}
+function id(row: Row, key = 'id'): string { const value = text(row, key, false); if (!UUID.test(value)) unsupported(`invalid_uuid:${key}`); return value; }
+function integer(row: Row, key: string, min = 0): number {
+  const value = row[key];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) return unsupported(`invalid_integer:${key}`);
+  return value;
+}
+function nullableText(row: Row, key: string): string | null { return row[key] === null ? null : text(row, key); }
+function timestamp(row: Row, key: string): string {
+  const value = text(row, key, false);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) unsupported(`invalid_timestamp:${key}`);
+  return value;
+}
+function date(row: Row, key: string): string {
+  const value = text(row, key, false);
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) unsupported(`invalid_date:${key}`);
+  return value;
+}
+function jsonObject(value: unknown): Row {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return unsupported('expected_object');
+  return value as Row;
+}
+function flag(row: Row, key: string): number { if (typeof row[key] !== 'boolean') return unsupported(`invalid_boolean:${key}`); return row[key] ? 1 : 0; }
+const ledgerId = (business: string, key: string) => `server-ledger:${business}:${key}`;
+const cashLedgerId = (account: string) => `server-financial:${account}`;
+const LEDGERS: Record<string, readonly [string, string, string]> = {
+  cash: ['asset', 'debit', 'cash'], inventory: ['asset', 'debit', 'inventory'],
+  accounts_receivable: ['asset', 'debit', 'accounts_receivable'], accounts_payable: ['liability', 'credit', 'accounts_payable'],
+  customer_advances: ['liability', 'credit', 'customer_advances'], supplier_advances: ['asset', 'debit', 'supplier_advances'],
+  owner_equity: ['equity', 'credit', 'owner_capital'], sales_revenue: ['income', 'credit', 'sales_revenue'],
+  service_revenue: ['income', 'credit', 'service_revenue'], sales_returns: ['income', 'debit', 'sales_returns'],
+  sales_tax_payable: ['liability', 'credit', 'sales_tax_payable'], cost_of_goods_sold: ['expense', 'debit', 'cost_of_goods_sold'],
+  expense: ['expense', 'debit', 'other_expense'], inventory_losses: ['expense', 'debit', 'inventory_losses'], other_income: ['income', 'credit', 'other_income'],
+};
+const MASTER_COLUMNS: Record<string, { texts: string[]; numbers?: string[]; nullable?: string[]; flags?: string[] }> = {
+  categories: { texts: ['name', 'kind', 'created_at', 'updated_at'], nullable: ['archived_at'] },
+  units: { texts: ['name', 'short_name'] },
+  customers: { texts: ['code', 'name', 'contact_person', 'phone', 'email', 'address', 'city', 'notes', 'created_at', 'updated_at'], numbers: ['credit_limit_minor', 'credit_days', 'version'], nullable: ['category_id', 'archived_at'] },
+  suppliers: { texts: ['code', 'name', 'contact_person', 'phone', 'email', 'address', 'city', 'notes', 'created_at', 'updated_at'], numbers: ['payment_terms_days', 'version'], nullable: ['category_id', 'archived_at'] },
+  warehouses: { texts: ['name', 'address', 'city', 'created_at'], nullable: ['archived_at'], flags: ['is_default'] },
+  catalog_items: { texts: ['name', 'barcode', 'description', 'created_at', 'updated_at'], numbers: ['purchase_price_minor', 'retail_price_minor', 'wholesale_price_minor', 'minimum_price_minor', 'tax_rate_bps', 'low_stock_milli', 'version'], nullable: ['category_id', 'image_uri', 'archived_at'], flags: ['tracks_inventory'] },
+};
+const EVIDENCE_TABLES = new Set(['business_members']);
+
+/**
+ * Deliberately narrow: master data plus setup / owner capital journals. Server
+ * financial_documents are NOT local invoices; unknown histories fail closed.
+ * All inserts are planned before writing and retain the production triggers.
+ */
+function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
+  const grouped = new Map<string, Row[]>();
+  for (const record of staged) {
+    decimalCursor(record.revision);
+    if (record.row_json === null) unsupported('tombstone_projection_required');
+    const row = jsonObject(JSON.parse(record.row_json!));
+    if (record.table_name === 'businesses' ? row.id !== scope.businessId : row.business_id !== scope.businessId) unsupported('staged_business_mismatch');
+    const rows = grouped.get(record.table_name) ?? [];
+    rows.push(row); grouped.set(record.table_name, rows);
+  }
+  const rows = (table: string) => grouped.get(table) ?? [];
+  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'journal_entries', 'journal_lines', ...EVIDENCE_TABLES]);
+  for (const [table, records] of grouped) if (records.length && !supported.has(table)) unsupported(`unsupported_projection:${table}`);
+  if (rows('businesses').length !== 1) unsupported('single_business_required');
+  const business = rows('businesses')[0];
+  const currency = text(business, 'currency_code');
+  if (!/^[A-Z]{3}$/.test(currency)) unsupported('invalid_business_currency');
+  const settings = rows('business_settings');
+  const profileValue = settings.find(row => row.key === 'business_profile')?.value_json;
+  const profile = profileValue === undefined ? {} : jsonObject(profileValue);
+  if ((profile.name !== undefined && profile.name !== business.name) || (profile.currency_code !== undefined && profile.currency_code !== currency)) unsupported('profile_identity_mismatch');
+  const businessRow: Record<string, Value> = {
+    id: id(business), name: text(business, 'name', false), currency_code: currency,
+    created_at: timestamp(business, 'created_at'), updated_at: timestamp(business, 'updated_at'),
+    archived_at: nullableText(business, 'archived_at'), version: integer(business, 'version', 1),
+  };
+  for (const key of ['owner_name', 'phone', 'email', 'address', 'city', 'country', 'timezone', 'date_format', 'registration_no', 'ntn', 'strn', 'fiscal_year_start']) if (profile[key] !== undefined) businessRow[key] = text(profile, key);
+  if (profile.logo_uri !== undefined) businessRow.logo_uri = nullableText(profile, 'logo_uri');
+  const preferencesValue = settings.find(row => row.key === 'invoice_preferences')?.value_json;
+  if (preferencesValue !== undefined) {
+    const preferences = jsonObject(preferencesValue);
+    for (const [source, target] of [['prefix', 'invoice_prefix'], ['notes', 'invoice_notes'], ['terms', 'terms']]) if (preferences[source] !== undefined) businessRow[target] = text(preferences, source);
+  }
+  const plan: Insert[] = [{ table: 'businesses', row: businessRow, keys: ['id'] }];
+  const add = (table: string, row: Record<string, Value>, keys = ['id']) => plan.push({ table, row, keys });
+  for (const [table, columns] of Object.entries(MASTER_COLUMNS)) for (const row of rows(table)) {
+    // Local units have no archive field. Silently making an archived unit usable
+    // would alter semantics, so that shape needs a later schema migration.
+    if (table === 'units' && row.archived_at !== null) unsupported('archived_unit_projection_required');
+    if (table === 'customers' && row.is_walk_in === true) unsupported('walk_in_customer_projection_required');
+    const target: Record<string, Value> = { id: id(row), business_id: scope.businessId };
+    columns.texts.forEach(key => { target[key] = text(row, key); });
+    columns.numbers?.forEach(key => { target[key] = integer(row, key, key === 'version' ? 1 : 0); });
+    columns.nullable?.forEach(key => { target[key] = nullableText(row, key); });
+    columns.flags?.forEach(key => { target[key] = flag(row, key); });
+    if (table === 'catalog_items') { target.item_type = text(row, 'kind'); target.unit_id = id(row, 'unit_id'); target.sku = row.sku === null ? '' : text(row, 'sku'); }
+    add(table, target);
+  }
+  for (const row of rows('catalog_variant_links')) add('catalog_variant_links', { business_id: scope.businessId, parent_catalog_item_id: id(row, 'parent_catalog_item_id'), child_catalog_item_id: id(row, 'child_catalog_item_id'), label: text(row, 'label', false), created_at: timestamp(row, 'created_at') }, ['business_id', 'child_catalog_item_id']);
+  const ledgerKeys = new Set<string>();
+  for (const row of rows('ledger_accounts')) {
+    const key = text(row, 'key');
+    if (!Object.hasOwn(LEDGERS, key) || ledgerKeys.has(key)) unsupported('unknown_or_duplicate_ledger');
+    ledgerKeys.add(key);
+    const [type, side, systemKey] = LEDGERS[key];
+    add('chart_of_accounts', { id: ledgerId(scope.businessId, key), business_id: scope.businessId, code: `S:${key}`, name: key, account_type: type, normal_side: side, system_key: systemKey });
+  }
+  const financial = new Map<string, Row>();
+  const defaultAccount = settings.find(row => row.key === 'default_financial_account_id')?.value_json;
+  for (const row of rows('financial_accounts')) {
+    const accountId = id(row), type = text(row, 'account_type');
+    if (!['cash', 'bank', 'wallet'].includes(type) || row.ledger_key !== 'cash' || !ledgerKeys.has('cash') || financial.has(accountId)) unsupported('unsupported_financial_account');
+    financial.set(accountId, row);
+    add('chart_of_accounts', { id: cashLedgerId(accountId), business_id: scope.businessId, code: `F:${accountId}`, name: text(row, 'name', false), account_type: 'asset', normal_side: 'debit', system_key: `financial:${accountId}` });
+    add('financial_accounts', { id: accountId, business_id: scope.businessId, name: text(row, 'name', false), account_type: type, currency_code: currency, ledger_account_id: cashLedgerId(accountId), is_default: defaultAccount === accountId ? 1 : 0, created_at: timestamp(row, 'created_at'), updated_at: timestamp(row, 'updated_at'), archived_at: nullableText(row, 'archived_at') });
+  }
+  const journals = new Map<string, Row>();
+  const lines = rows('journal_lines');
+  const operationIds = new Set<string>();
+  for (const row of rows('journal_entries')) {
+    const journalId = id(row), operationId = id(row, 'operation_id');
+    const command = text(row, 'source_type');
+    if (!['owner_contribution', 'owner_withdrawal'].includes(command) || row.state !== 'posted' || row.reversal_of_id !== null || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
+    journals.set(journalId, row);
+    operationIds.add(operationId);
+    const transactionDate = date(row, 'transaction_date');
+    const journalLines = lines.filter(line => line.journal_entry_id === journalId);
+    if (journalLines.length !== 2) unsupported('capital_journal_requires_two_lines');
+    const cash = journalLines.find(line => line.account_key === 'cash') ?? unsupported('capital_cash_line_missing');
+    const accountId = id(cash, 'financial_account_id');
+    if (!financial.has(accountId)) unsupported('capital_financial_account_missing');
+    const amount = integer(cash, command === 'owner_contribution' ? 'debit_minor' : 'credit_minor', 1);
+    let debit = 0, credit = 0;
+    const seenKeys = new Set<string>();
+    for (const line of journalLines) {
+      const key = text(line, 'account_key'), d = integer(line, 'debit_minor'), c = integer(line, 'credit_minor');
+      if (!['cash', 'owner_equity'].includes(key) || !ledgerKeys.has(key) || seenKeys.has(key) || line.party_type !== null || line.party_id !== null || (d > 0) === (c > 0)) unsupported('unsupported_capital_line');
+      seenKeys.add(key);
+      const isDebit = (command === 'owner_contribution') === (key === 'cash');
+      if ((isDebit ? d : c) !== amount || (isDebit ? c : d) !== 0 || (key === 'cash' ? line.financial_account_id !== accountId : line.financial_account_id !== null)) unsupported('capital_amount_mismatch');
+      debit += d; credit += c;
+    }
+    if (!Number.isSafeInteger(debit) || debit !== credit || debit !== amount) unsupported('unbalanced_capital_journal');
+    // Migration 016 intentionally excludes operations and command payloads. This
+    // local FK/provenance row records only the delivered journal identity. It is
+    // not an authoritative command receipt and carries no reconstructed result.
+    // Insert already completed so the local update trigger creates no intent.
+    add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.journal_import', entity_type: 'journal', entity_id: journalId, state: 'completed', result_json: null, created_at: timestamp(row, 'created_at'), completed_at: null });
+    add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: text(row, 'source_type'), source_id: operationId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+  }
+  for (const line of lines) {
+    if (!journals.has(id(line, 'journal_entry_id'))) unsupported('orphan_capital_line');
+    const key = text(line, 'account_key');
+    add('journal_lines', { id: id(line), business_id: scope.businessId, journal_entry_id: id(line, 'journal_entry_id'), account_id: key === 'cash' ? cashLedgerId(id(line, 'financial_account_id')) : ledgerId(scope.businessId, key), debit_minor: integer(line, 'debit_minor'), credit_minor: integer(line, 'credit_minor'), party_type: null, party_id: null, memo: '' });
+  }
+  for (const row of settings) {
+    const key = text(row, 'key', false);
+    if (!['default_warehouse_id', 'default_financial_account_id', 'default_tax_rate_bps', 'negative_stock_allowed', 'default_payment_method', 'invoice_preferences', 'business_profile'].includes(key)) unsupported('unsupported_business_setting');
+    add('business_settings', { business_id: scope.businessId, key, value_json: canonicalJson(row.value_json), updated_at: timestamp(row, 'updated_at') }, ['business_id', 'key']);
+  }
+  return plan;
+}
+
+async function pendingLocal(tx: DatabaseTransaction, businessId: string): Promise<boolean> {
+  return !!await tx.getFirstAsync("SELECT 1 FROM sync_outbox WHERE business_id=? AND status<>'confirmed' LIMIT 1", businessId);
+}
+async function verifyPlan(tx: DatabaseTransaction, plan: Insert[], businessId: string): Promise<string[]> {
+  const blockers: string[] = [];
+  for (const insert of plan) {
+    const expected = insert.table === 'journal_entries' ? { ...insert.row, state: 'posted', posted_at: insert.row.created_at } : insert.row;
+    const columns = Object.keys(expected);
+    const actual = await tx.getFirstAsync<Record<string, Value>>(`SELECT ${columns.join(',')} FROM ${insert.table} WHERE ${insert.keys.map(key => `${key}=?`).join(' AND ')}`, ...insert.keys.map(key => insert.row[key]));
+    if (!actual || canonicalJson(actual) !== canonicalJson(expected)) blockers.push(`projection_mismatch:${insert.table}`);
+  }
+  for (const table of new Set(plan.map(insert => insert.table))) {
+    const count = await tx.getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${table === 'businesses' ? 'id' : 'business_id'}=?`, businessId);
+    if (count?.n !== plan.filter(insert => insert.table === table).length) blockers.push(`projection_count_mismatch:${table}`);
+  }
+  if ((await tx.getAllAsync('PRAGMA foreign_key_check')).length) blockers.push('foreign_key_check_failed');
+  if (await tx.getFirstAsync(`SELECT 1 FROM journal_entries e LEFT JOIN journal_lines l ON l.business_id=e.business_id AND l.journal_entry_id=e.id WHERE e.business_id=? GROUP BY e.id HAVING e.state<>'posted' OR COUNT(l.id)<2 OR SUM(l.debit_minor)<>SUM(l.credit_minor) LIMIT 1`, businessId)) blockers.push('journal_verification_failed');
+  return [...new Set(blockers)];
+}
+
+/** Readiness is intentionally fail-closed until the entire financial schema and
+ * document-number authority have a reviewed projection. A staging count alone
+ * can never establish a usable business. Call from the existing sync runtime. */
+export function createBusinessRecovery(requestedScope: DownloadScope) {
+  const scope = { ...requestedScope }, write = scopedDownloadWrite(scope);
+  const params = [scope.projectUrl, scope.accountId, scope.businessId] as const;
+  const load = async (tx: DatabaseTransaction) => {
+    await assertDownloadDevice(tx, scope);
+    const recovery = await tx.getFirstAsync<RecoveryRow>('SELECT state,schema_version,snapshot_cursor,manifest_json FROM sync_recovery_state WHERE project_url=? AND account_id=? AND business_id=?', ...params);
+    if (!recovery || recovery.schema_version !== 1) unsupported('recovery_not_staged');
+    const manifest = JSON.parse(recovery!.manifest_json) as RecoveryManifest;
+    if (manifest.snapshot && manifest.snapshot.ordinal !== manifest.snapshot.rowCount) unsupported('download_incomplete_or_scope_changed');
+    const checkpoint = await tx.getFirstAsync<{ cursor: string; schema_version: number; device_id: string; device_generation: number }>('SELECT cursor,schema_version,device_id,device_generation FROM sync_download_checkpoints WHERE project_url=? AND account_id=? AND business_id=?', ...params);
+    if (!checkpoint || checkpoint.schema_version !== 1 || checkpoint.device_id !== scope.deviceId || checkpoint.device_generation !== scope.generation || !manifest.download?.complete || manifest.download.cursor !== checkpoint.cursor || manifest.download.deviceId !== scope.deviceId || manifest.download.generation !== scope.generation) unsupported('download_incomplete_or_scope_changed');
+    if (!manifest.download?.snapshotCursor || manifest.download.snapshotCursor !== checkpoint!.cursor || recovery!.snapshot_cursor !== checkpoint!.cursor) unsupported('consistent_snapshot_required');
+    const staged = await tx.getAllAsync<StagedRow>('SELECT table_name,record_key,revision,row_json FROM sync_server_records WHERE project_url=? AND account_id=? AND business_id=? ORDER BY table_name,record_key', ...params);
+    return { manifest, staged };
+  };
+  const save = async (tx: DatabaseTransaction, manifest: RecoveryManifest, blockers: string[], projected: boolean, records: number): Promise<RecoveryResult> => {
+    manifest.projection = { version: 1, status: projected ? 'projected' : 'blocked', blockers, records };
+    await tx.runAsync("UPDATE sync_recovery_state SET state='verifying',manifest_json=?,updated_at=? WHERE project_url=? AND account_id=? AND business_id=?", canonicalJson(manifest), new Date().toISOString(), ...params);
+    return { ready: false, writable: false, projected, blockers, records };
+  };
+  return {
+    projectSupportedSnapshot: () => write(async tx => {
+      const { manifest, staged } = await load(tx);
+      if (await pendingLocal(tx, scope.businessId)) return save(tx, manifest, ['pending_local_operations'], false, 0);
+      let plan: Insert[];
+      try { plan = planProjection(scope, staged); } catch (error) {
+        if (!(error instanceof DownloadIntegrityError)) throw error;
+        return save(tx, manifest, [error.code], false, 0);
+      }
+      const existing = await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', scope.businessId);
+      if (existing) {
+        if (manifest.projection?.status !== 'projected') return save(tx, manifest, ['existing_local_business_requires_reconciliation'], false, 0);
+        const blockers = await verifyPlan(tx, plan, scope.businessId);
+        return save(tx, manifest, [...blockers, ...FULL_PROJECTION_BLOCKERS], blockers.length === 0, plan.length);
+      }
+      for (const insert of plan) {
+        const columns = Object.keys(insert.row);
+        await tx.runAsync(`INSERT INTO ${insert.table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...columns.map(key => insert.row[key]));
+      }
+      // Lines are inserted while the parent is a draft. Normal production balance
+      // and immutability triggers validate the transition; none are disabled.
+      for (const insert of plan.filter(item => item.table === 'journal_entries')) await tx.runAsync("UPDATE journal_entries SET state='posted',posted_at=? WHERE business_id=? AND id=? AND state='draft'", insert.row.created_at, scope.businessId, insert.row.id);
+      const blockers = await verifyPlan(tx, plan, scope.businessId);
+      if (blockers.length) unsupported(blockers[0]); // rolls back the ENTIRE projection
+      await tx.runAsync(`INSERT INTO sync_business_state(business_id,account_id,project_url,state,reason,download_cursor,updated_at) VALUES(?,?,?,'gated',?,?,?)
+        ON CONFLICT(business_id) DO UPDATE SET state='gated',reason=excluded.reason,download_cursor=excluded.download_cursor,updated_at=excluded.updated_at`, scope.businessId, scope.accountId, scope.projectUrl, 'Full financial recovery and write authority verification required.', manifest.download!.cursor, new Date().toISOString());
+      return save(tx, manifest, [...FULL_PROJECTION_BLOCKERS], true, plan.length);
+    }),
+    verifyReady: () => write(async tx => {
+      const { manifest, staged } = await load(tx);
+      const blockers: string[] = [];
+      if (await pendingLocal(tx, scope.businessId)) blockers.push('pending_local_operations');
+      if (manifest.projection?.status !== 'projected') blockers.push('production_projection_missing');
+      let count = 0;
+      try { const plan = planProjection(scope, staged); count = plan.length; blockers.push(...await verifyPlan(tx, plan, scope.businessId)); }
+      catch (error) { if (!(error instanceof DownloadIntegrityError)) throw error; blockers.push(error.code); }
+      return save(tx, manifest, [...new Set([...blockers, ...FULL_PROJECTION_BLOCKERS])], blockers.length === 0, count);
+    }),
+  };
+}

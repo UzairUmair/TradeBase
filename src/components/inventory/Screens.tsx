@@ -44,6 +44,7 @@ import { createOrUpdateCatalogItem, createOrUpdateParty } from '@/services/maste
 import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { calculateInvoice, parseMinorUnits } from '@/domain/money';
+import { mergeCatalogSelection } from '@/domain/money/catalogSelection';
 import { todayLocal } from '@/utils/localDate';
 import type { Product, Dataset } from '@/types';
 
@@ -894,14 +895,14 @@ export function PurchaseForm() {
   const [advanced, setAdvanced] = useState(false);
   const [hasPosted, setHasPosted] = useState(false);
   const [formBusinessId] = useState(db.business.id);
-  const [lines, setLines] = useState<{ productId: string; qty: number; unitCost: number }[]>([]);
+  const [lines, setLines] = useState<{ catalogItemId: string; quantityMilli: number; unitPriceMinor: number; taxRateBps: number }[]>([]);
   const [operationId] = useState(() => newUuid());
   const busy = useRef(false);
   const posted = useRef<Awaited<ReturnType<typeof postPurchase>> | null>(null);
-  const postingItems = lines.map(line => ({ catalogItemId: line.productId, quantityMilli: parseMinorUnits(String(line.qty), 3), unitCostMinor: parseMinorUnits(String(line.unitCost)), taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === line.productId)?.taxRate ?? 0)) }));
+  const postingItems = lines.map(line => ({ catalogItemId: line.catalogItemId, quantityMilli: line.quantityMilli, unitCostMinor: line.unitPriceMinor, taxRateBps: line.taxRateBps }));
   const previewTotal = calculateInvoice({ lines: postingItems.map(item => ({ ...item, id: item.catalogItemId, unitPriceMinor: item.unitCostMinor })) }).totalMinor / 100;
   const items = lines.map((l) => {
-    const p = db.products.find((x) => x.id === l.productId)!;
+    const p = db.products.find((x) => x.id === l.catalogItemId)!;
     return {
       id: p.id,
       kind: 'product' as const,
@@ -909,8 +910,8 @@ export function PurchaseForm() {
       sku: p.sku,
       name: p.name,
       unit: db.units.find((u) => u.id === p.unitId)?.short ?? 'pcs',
-      qty: l.qty,
-      unitPrice: l.unitCost,
+      qty: l.quantityMilli / 1000,
+      unitPrice: l.unitPriceMinor / 100,
       discountPct: 0,
     };
   });
@@ -980,11 +981,9 @@ export function PurchaseForm() {
           try {
             const quantityMilli = parseMinorUnits(qty, 3); const unitCostMinor = parseMinorUnits(unitCost);
             if (!product || quantityMilli <= 0 || unitCostMinor < 0) throw new Error('Choose a product, positive quantity and non-negative unit cost.');
-            if (lines.some((line) => line.productId === product)) throw new Error('This product is already listed. Remove it before adding it again.');
-            // Validate the complete preview before adding a potentially oversized line.
-            const next = [...postingItems, { catalogItemId: product, quantityMilli, unitCostMinor, taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === product)?.taxRate ?? 0)) }];
-            calculateInvoice({ lines: next.map(item => ({ ...item, id: item.catalogItemId, unitPriceMinor: item.unitCostMinor })) });
-            setLines(old => [...old, { productId: product, qty: quantityMilli / 1000, unitCost: unitCostMinor / 100 }]);
+            const next = mergeCatalogSelection(lines, { catalogItemId: product, quantityMilli, unitPriceMinor: unitCostMinor, taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === product)?.taxRate ?? 0)) });
+            calculateInvoice({ lines: next.map(item => ({ ...item, id: item.catalogItemId })) });
+            setLines(next);
             setError('');
           } catch (cause) { setError(cause instanceof Error ? cause.message : 'Enter a valid quantity and unit cost.'); }
         }}
@@ -997,7 +996,7 @@ export function PurchaseForm() {
             variant="ghost"
             size="sm"
             onPress={() =>
-              setLines((old) => old.filter((l) => l.productId !== i.id))
+              setLines((old) => old.filter((l) => l.catalogItemId !== i.id))
             }
           />
         </View>

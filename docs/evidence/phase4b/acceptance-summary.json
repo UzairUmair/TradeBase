@@ -1,0 +1,116 @@
+{
+  "kind": "native_postgresql_financial_sync_slice",
+  "hosted": false,
+  "tls": false,
+  "migrationFence": 18,
+  "adapter": {
+    "confirmedOperations": 13,
+    "retainedIntegrityDiscrepancies": 1,
+    "persistedIdentityMappings": 57,
+    "lostResponseRetry": {
+      "postTransactions": 1,
+      "receiptReads": 2,
+      "sameOperationId": true,
+      "confirmedAfterRetry": true,
+      "attemptCount": 2
+    },
+    "covered": [
+      "business initialization",
+      "customer and supplier creation",
+      "catalog creation",
+      "owner contribution",
+      "inventory purchase and supplier payment",
+      "credit invoice and allocated customer payment",
+      "expense",
+      "restocked sales return",
+      "cash-sale compound with covered child",
+      "tampered effect retained for review",
+      "restart persistence",
+      "local and PostgreSQL report parity"
+    ]
+  },
+  "goldenReportMinorUnits": {
+    "closingCash": 8810000,
+    "revenue": 960000,
+    "expense": 790000,
+    "profit": 170000,
+    "assets": 16170000,
+    "liabilities": 6000000,
+    "equity": 10170000,
+    "inventoryValue": 7360000,
+    "debits": 23510000,
+    "credits": 23510000,
+    "stockQuantityMilli": 92000,
+    "receivables": 0,
+    "payables": 6000000
+  },
+  "loopbackHttp": {
+    "requests": 41,
+    "requestBodyBytes": 23478,
+    "requestHeaderBytes": 3927,
+    "responseBodyBytes": 172890,
+    "responseHeaderBytes": 7244,
+    "elapsedMilliseconds": 8456,
+    "transport": "HTTP over loopback with synthetic JWT claims",
+    "excludes": ["TLS", "hosted authentication", "mobile network conditions"]
+  },
+  "load": {
+    "confirmedCommands": 500,
+    "byType": {
+      "catalog.create": 100,
+      "invoice.post": 100,
+      "payment.post": 100,
+      "expense.post": 100,
+      "capital.contribute": 100
+    },
+    "elapsedMilliseconds": 270646,
+    "rpcCount": 1500,
+    "requestBodyBytes": 770184,
+    "requestHeaderBytes": 147300,
+    "responseBodyBytes": 5325276,
+    "responseHeaderBytes": 271500,
+    "serverAtLoadCheckpoint": {
+      "receipts": 512,
+      "documents": 205,
+      "payments": 103,
+      "journals": 409
+    },
+    "entireHarness": {
+      "rpcCount": 1541,
+      "requestBodyBytes": 793662,
+      "responseBodyBytes": 5498164,
+      "receiptsAfterTamperedCommand": 513
+    }
+  },
+  "cashSaleReportMinorUnits": {
+    "revenue": 1080000,
+    "expense": 870000,
+    "profit": 210000,
+    "assets": 16210000,
+    "liabilities": 6000000,
+    "equity": 10210000,
+    "inventoryValue": 7280000,
+    "closingCash": 8930000,
+    "debits": 23830000,
+    "credits": 23830000
+  },
+  "deviceFence": {
+    "preEnrollmentLegacyWrites": "passed",
+    "postEnrollmentLegacyFinancialAndMasterRpcDenial": "passed",
+    "postEnrollmentBusinessArchiveDenial": "passed",
+    "postEnrollmentDirectTableAndStorageWriteDenial": "passed",
+    "releaseAndTransferLegacyWriteDenial": "passed",
+    "versionedCommandRpcAcceptance": "passed",
+    "migrationDeployed": false
+  },
+  "notCovered": [
+    "duplicate product lines",
+    "refund workflow",
+    "100-invoice and 500-command stress run",
+    "hosted rollout",
+    "TLS and hosted traffic",
+    "fresh-device complete financial hydration"
+  ],
+  "independentFinancialReview": "docs/evidence/phase4b/financial-review.md",
+  "independentSecurityReview": "docs/evidence/phase4b/security-review.md"
+}

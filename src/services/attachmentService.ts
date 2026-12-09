@@ -1,9 +1,12 @@
 import { inReadTransaction, inWriteTransaction, type Database } from '@/database/client';
 import { newUuid } from '@/database/ids';
+import { assertBusinessWritable } from '@/repositories/operationRepository';
 import { assertAccountAccess, captureAccountAccess } from './accountAccessEpoch';
 import { deliverFile } from './fileTransport';
 import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
-import { ATTACHMENT_ENTITIES, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_TOTAL_BYTES, attachmentHash, attachmentName, attachmentType, verifyAttachment, type AttachmentEntity, type AttachmentRecord } from './attachmentValidation';
+import { ATTACHMENT_ENTITIES, attachmentHash, attachmentName, attachmentType, verifyAttachment, type AttachmentEntity, type AttachmentRecord } from './attachmentValidation';
+import { captureAttachmentUpload, fitsAttachmentQuota } from '@/sync/attachments';
+import { markCommandChanged } from '@/sync/events';
 
 export async function assertAttachmentEntity(db: Database, businessId: string, entityType: AttachmentEntity, entityId: string): Promise<void> {
   if (!Object.hasOwn(ATTACHMENT_ENTITIES, entityType)) throw new Error('Unsupported attachment entity.');
@@ -27,22 +30,25 @@ export async function addAttachment(businessId: string, entityType: AttachmentEn
   const type = attachmentType(file.bytes); const name = attachmentName(file.name, type.extension);
   const sha256 = await attachmentHash(file.bytes); const id = newUuid();
   return inWriteTransaction(async db => {
+    await assertBusinessWritable(db, businessId);
     await assertAttachmentEntity(db, businessId, entityType, entityId);
-    const rows = await attachmentRows(db);
-    const unique = new Map(rows.map(row => [row.storage_key,row.size_bytes]));
-    const total = Array.from(unique.values()).reduce((sum,size) => sum+size,0) + (unique.has(sha256) ? 0 : file.bytes.length);
-    if (rows.length >= MAX_ATTACHMENT_COUNT || total > MAX_ATTACHMENT_TOTAL_BYTES) throw new Error('Workspace attachment limit reached (1000 records / 64 MiB).');
+    if (!await fitsAttachmentQuota(db, id, sha256, file.bytes.length)) throw new Error('Workspace attachment limit reached (1000 records / 64 MiB).');
     await storeAttachmentBytes(sha256, file.bytes);
-    await db.runAsync('INSERT INTO attachments(id,business_id,entity_type,entity_id,name,mime_type,size_bytes,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)', id,businessId,entityType,entityId,name,type.mime,file.bytes.length,sha256,sha256,new Date().toISOString());
+    const createdAt = new Date().toISOString();
+    await db.runAsync('INSERT INTO attachments(id,business_id,entity_type,entity_id,name,mime_type,size_bytes,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)', id,businessId,entityType,entityId,name,type.mime,file.bytes.length,sha256,sha256,createdAt);
+    await captureAttachmentUpload(db, { id, business_id: businessId, entity_type: entityType, entity_id: entityId, name, mime_type: type.mime,
+      size_bytes: file.bytes.length, sha256, storage_key: sha256, created_at: createdAt, archived_at: null });
     return id;
   });
 }
 /** Archive metadata only: immutable bytes remain available to historical/recovery backups. */
 export async function archiveAttachment(businessId: string, id: string): Promise<void> {
   await inWriteTransaction(async db => {
+    await assertBusinessWritable(db, businessId);
     const row = await db.getFirstAsync<AttachmentRecord>('SELECT * FROM attachments WHERE business_id=? AND id=?', businessId,id);
     if (!row) throw new Error('Attachment does not belong to this business.');
     await db.runAsync('UPDATE attachments SET archived_at=? WHERE business_id=? AND id=?',new Date().toISOString(),businessId,id);
+    markCommandChanged(db);
   });
 }
 export async function openAttachment(businessId: string, id: string): Promise<void> {

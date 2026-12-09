@@ -1,9 +1,9 @@
 # Phase 4 automatic synchronization foundation
 
-December 8, 2026. Implemented local foundation on `feature/sync-foundation`, based
-on Phase 3F `6dbf4ad`. **Hosted financial delivery and full Phase 4 acceptance remain
-disabled.** This is an executable foundation, not a completed cross-device sync
-release. See [completion matrix](PHASE4_COMPLETION_REPORT.md) and
+December 8, 2026. Phase 4B engineering is partially implemented on
+`feature/sync-foundation`, based on Phase 3F `6dbf4ad`. **Hosted financial delivery
+and full Phase 4 acceptance remain disabled.** This is not a completed cross-device
+sync release. See [completion matrix](PHASE4_COMPLETION_REPORT.md) and
 [test evidence](PHASE4_SYNC_TEST_REPORT.md).
 
 ## Architecture decision
@@ -35,16 +35,17 @@ flowchart LR
   Compare --> Confirm[Durable local confirmation]
 ```
 
-The gate currently returns **zero eligible businesses**. Neither public environment
-flags nor connectivity can bypass this. The running app performs local status
-queries without sending financial commands, refreshing tokens for sync, or polling
-the cloud. Installing the foundation does not migrate existing history.
+The runtime gate returns **zero eligible businesses**. Neither public environment
+flags nor connectivity can bypass this. `createProductionDelivery` is an explicit
+adapter factory; it does not enroll businesses, register a device, or activate hosted
+delivery. Installing the foundation does not migrate existing history.
 
 ## Durable local boundary
 
-Additive migration 7 creates `sync_outbox`, installation identity and a reserved
-business-state/cursor table. Installation identity is a local storage identifier;
-it is **not** server-issued billing-device authorization. Outbox identity includes
+Additive migrations 7–9 create `sync_outbox`, immutable operation evidence, prepared
+request storage, cloud identity mappings, reconciliation records, device authority,
+download state and private attachment transfer intents. Installation identity alone
+is **not** server-issued billing-device authorization. Outbox identity includes
 project origin, canonical account UUID, business, original operation UUID, payload
 version, exact canonical JSON, SHA-256, parent/predecessor, local result and sequence.
 SQLite triggers reject immutable-envelope edits, deletion, result changes and
@@ -90,27 +91,59 @@ Retry-After), honoring a larger valid Retry-After. Permanent validation/integrit
 failures require review; authorization failures require reauthorization. There is
 no automatic destructive rollback, last-write-wins merge or regenerated UUID.
 
-The allowlisted transport can call only the financial command RPC and a bounded
-operation-receipt lookup. An uncertain retry queries its original receipt before
-reposting. HTTP success alone is insufficient: actor, command, exact mapped payload
-and original ID must match, and the adapter must compare authoritative effects.
-No production adapter implements that comparison yet. Direct journals, balances,
-stock tables and complete database uploads are never the transport path.
+The production adapter calls only the versioned financial command RPC and bounded
+receipt lookup. It persists immutable prepared requests, reads an uncertain
+operation's original receipt before retrying, compares actor/command/payload/ID and
+authoritative effects, then commits mappings and confirmation together. The expanded
+synthetic acceptance passed 15 operations through file-backed SQLite, the worker and
+adapter to isolated PostgreSQL, including response loss after server commit. It
+persisted 67 mappings, asserted baseline financial totals and local/PostgreSQL report
+parity, and covered duplicate purchase/invoice lines, cash-sale descendants and a
+restocked return. Historical customer-refund and purchase-return compatibility also
+passes; ordinary refund/purchase-return creation is excluded from the initial release.
+Direct journals, balances, stock
+tables and complete database uploads are never the transport path.
 
-The runtime wakes on launch, account state, foreground, committed operations,
+The device/feed migration adds session-bound device registration, generation,
+transfer/release, feed revisions and bounded frozen snapshots. Follow-up migration
+018 adds a transaction-scoped context for the versioned command RPC and blocks
+legacy financial/master RPCs, business archival, direct authenticated table writes,
+and Storage-object writes after a business registers a device. Isolated SQL tests
+verify pre-enrollment compatibility, denial after activation/release/transfer, and
+versioned command success. Migrations 018–020 are local only. They have not been deployed;
+device possession proof, offline expiry, second-party migration review and native
+acceptance remain open.
+
+The runtime wakes on launch, account state, foreground, committed operations and attachment intents,
 connectivity and explicit status checks. Scheduler tests cover coalescing and retry
 deadlines. Since all scopes are gated, the integrated runtime schedules no delivery
 retry timer. Native background execution is not installed; foreground/restart
 recovery works in the local harness but OS scheduling is unaccepted.
 
+Attachment capture, explicit download enrollment and deliberate retry publish the
+existing after-commit event. Rollback discards that event. The same scheduler owns
+attachment transfer lifetime; the runtime supplies a disabled policy and denied
+transport until gateway and scope acceptance. An accepted transfer pass returns its
+next backoff deadline or requests another bounded batch, then becomes idle. Offline,
+unmapped and Wi-Fi-blocked work waits for a new event. Foreground/connection loss and
+account changes stop the old instance; durable intent remains available to a new one.
+Local tests exercise restart, interruption, five-file batch draining and zero idle
+polling. Each HTTP request and JSON/byte response-body read is bounded to 25 seconds.
+Stop/timeout signals abort and settles even if the transport ignores cancellation;
+late response/body completions cannot progress or confirm the abandoned attempt.
+No hosted gateway or native background acceptance follows from these tests.
+
 ## User-visible and restore boundaries
 
-The header uses SQLite outbox counts scoped to the active business, replacing the
-simulated dataset queue. English/Urdu details explicitly state that cloud delivery
-is disabled and older history has not been uploaded. No empty queue can claim all
-data synchronized without accepted scope and completed initial recovery.
-Backup navigation remains available because automatic delivery is not active.
-Encrypted portable export remains the existing implementation.
+The ordinary synchronization page and manual actions are hidden. Passive English and
+Urdu save status remains, and encrypted recovery stays under Advanced settings.
+Messages explicitly state that cloud delivery is disabled and older history has not
+been uploaded. No empty queue can claim all data synchronized without accepted scope
+and completed initial recovery.
+Encrypted portable export remains the existing implementation. The download service
+stages server rows and applies only a narrow recovery projection; it never marks a
+fresh device writable. Full document, payment/allocation, stock and expense
+projection, plus authoritative document sequences, remain incomplete.
 
 Backup preview/restore requires exact preservation of every existing outbox row,
 including intent, retry/rejection/uncertainty evidence and confirmed receipts.
@@ -122,22 +155,18 @@ does not grant a new device permission to bill.
 
 ## Engineering required before any hosted pilot
 
-1. Implement and audit stable local/cloud ID mappings for seeded masters, document
-   children, snapshots, numbering and all supported command variants. Add adapter
-   and authoritative financial reconciliation tests.
-2. Implement server-enforced single billing-device enrollment, entitlements,
-   revocation/transfer and local offline expiry. A client-only gate is insufficient.
-3. Implement a monotonic server change feed, bounded incremental client batches,
-   tombstones, atomic effect/cursor commits, retention/gap recovery and initial
-   snapshot handoff. The reserved cursor column is not this implementation.
-4. Implement authorized fresh-device hydration and explicit rejection/correction
-   reconciliation without opening an empty writable substitute. Existing
-   accountCoordinator already refuses unavailable local history.
-5. Connect separate private attachment transfers only after gateway and entity-ID
-   mapping acceptance. Current attachment capture/transfer modules are not an
-   automatic financial-sync attachment pipeline.
-6. Resolve Phase 3F Auth revocation/recovery, hosted migration-history/parity and
-   legacy Storage revocation issues, then accept one specific synthetic pilot.
-7. Measure real requests/bytes/latency/quotas and execute Android/iOS interruption,
-   offline, background, recovery and encryption acceptance. No local mock pass
-   substitutes for those results.
+1. Obtain accepted second-party review and rollout clearance for migrations 018–020
+   before any hosted rollout.
+2. Complete adapter coverage for supported initial-release commands, including
+   ordinary payments, transfers and controlled corrections. Preserve historical
+   refund/purchase-return compatibility and exact ledger/stock/allocation assertions;
+   their ordinary creation surfaces are excluded from the initial release.
+3. Implement complete fresh-device financial hydration and document sequence
+   authority. Keep restored businesses read-only until full reconciliation passes.
+4. Replace the scheduler's disabled attachment policy only after acknowledged entity
+   mappings, private gateway authorization and scoped acceptance are verified.
+5. Resolve Phase 3F Auth recovery, hosted migration-history/parity and legacy Storage
+   revocation issues. Keep hosted delivery disabled until a named synthetic pilot is
+   explicitly accepted after security review.
+6. Complete Android/iOS interruption, offline, background, recovery and encryption
+   acceptance; measure hosted traffic separately from loopback JSON body counts.

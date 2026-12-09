@@ -43,6 +43,7 @@ const { postRefund } = require('@/services/refundService');
 const { getFinancialReport } = require('@/services/reportService');
 const { createOutboxStore, LEASE_MS } = require('../store');
 const { SyncWorker } = require('../worker');
+const { createProductionAdapter } = require('../productionAdapter');
 const { SyncFailure } = require('../types');
 const { subscribeCommittedCommands } = require('../events');
 const projectUrl = 'https://outbox-synthetic.supabase.co';
@@ -87,6 +88,39 @@ test('local posting, immutable intent/hash and result commit together; restart r
   await expect(recordOwnerContribution({ ...input, amountMinor: 13000 })).rejects.toThrow('different command inputs');
   await expect(db.inWriteTransaction(tx => tx.runAsync("UPDATE sync_outbox SET payload_json='{}' WHERE operation_id=?", operationId))).rejects.toThrow('immutable');
   await expect(db.inWriteTransaction(tx => tx.runAsync('DELETE FROM sync_outbox WHERE operation_id=?', operationId))).rejects.toThrow('retained');
+});
+
+test('immutable posting evidence freezes master snapshots before later edits', async () => {
+  const s = await scenario(); const operationId = uuid();
+  const id = await createOrUpdateParty(s.businessId, 'customer', { name: 'Original customer' }, undefined, operationId);
+  await createOrUpdateParty(s.businessId, 'customer', { name: 'Updated customer' }, id);
+  const saved = await read(tx => tx.getFirstAsync('SELECT evidence_json FROM sync_operation_evidence WHERE operation_id=?', operationId));
+  expect(JSON.parse(saved.evidence_json).tables.customers[0].name).toBe('Original customer');
+  await expect(db.inWriteTransaction(tx => tx.runAsync("UPDATE sync_operation_evidence SET evidence_json='{}' WHERE operation_id=?", operationId))).rejects.toThrow('immutable');
+});
+
+test('authoritative identity mappings and acknowledgement commit atomically and reject reassignment', async () => {
+  const s = await scenario(); const row = await store.claim(Date.now(), uuid(), [s.businessId]);
+  const mappings = [{ entityType: 'business', localId: s.businessId, cloudId: uuid(), operationId: row.operationId, role: 'business' }];
+  await store.awaiting(row);
+  const ack = { ...receipt(row), receiptVersion: 1, serverRevision: '1', entityMappings: mappings };
+  await store.confirm(row, ack, Date.now());
+  expect(await read(tx => tx.getFirstAsync('SELECT cloud_entity_id FROM sync_entity_mappings WHERE local_entity_id=?', s.businessId))).toEqual({ cloud_entity_id: mappings[0].cloudId });
+  await db.detachAccountDatabase(); await db.openAccountDatabase(projectUrl, accountId);
+  const { persistEntityMappings } = require('../identity');
+  await db.inWriteTransaction(tx => persistEntityMappings(tx, row, mappings, new Date().toISOString()));
+  await expect(db.inWriteTransaction(tx => persistEntityMappings(tx, row, [{ ...mappings[0], cloudId: uuid() }], new Date().toISOString()))).rejects.toMatchObject({ code: 'integrity' });
+  expect((await rowFor(row.operationId)).status).toBe('confirmed');
+});
+
+test('failed mapping write rolls back the receipt and every earlier mapping', async () => {
+  const s = await scenario(); const row = await store.claim(Date.now(), uuid(), [s.businessId]);
+  await store.awaiting(row);
+  const cloudId = uuid();
+  const mappings = [1,2].map(n => ({ entityType: 'business', localId: uuid(), cloudId, operationId: row.operationId, role: `role:${n}` }));
+  await expect(store.confirm(row, { ...receipt(row), receiptVersion: 1, serverRevision: '1', entityMappings: mappings }, Date.now())).rejects.toThrow();
+  expect((await rowFor(row.operationId)).status).toBe('awaiting_confirmation');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_entity_mappings'))).toEqual([]);
 });
 
 test('failed intent capture or failed posting rolls back ALL local effects and emits no commit event', async () => {
@@ -192,7 +226,7 @@ test('additive upgrade preserves existing completed operations without inventing
     for (const migration of migrations.filter(m => m.version < 7)) native.exec(migration.sql);
     native.exec("INSERT INTO businesses(id,name,currency_code,created_at,updated_at) VALUES('old','Existing history','PKR','now','now'); INSERT INTO operations(id,business_id,operation_type,state,result_json,created_at,completed_at) VALUES('historic','old','test','completed','{}','now','now')");
     const before = native.prepare('SELECT * FROM operations').all();
-    native.exec(migrations.find(m => m.version === 7).sql);
+    for (const migration of migrations.filter(m => m.version >= 7)) native.exec(migration.sql);
     expect(native.prepare('SELECT * FROM operations').all()).toEqual(before);
     expect(native.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get().n).toBe(0);
     native.exec("INSERT INTO operations(id,business_id,operation_type,state,created_at) VALUES('omitted','old','test','started','now'); UPDATE operations SET state='completed',result_json='{}' WHERE id='omitted'");
@@ -272,4 +306,28 @@ test('golden fixture remains exact locally with every operation captured before 
   await db.detachAccountDatabase(); await db.openAccountDatabase(projectUrl, accountId);
   expect(await getFinancialReport(s.businessId, '2026-12-01', '2026-12-31')).toEqual(before);
   expect((await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_outbox'))).n).toBe(counts.queue);
+});
+
+test('historical duplicate purchase lines retain the posted catalog price when evidence arrives out of order', async () => {
+  const scenarioData = await scenario();
+  const { businessId, transactionDate, unitId } = scenarioData;
+  const supplierId = await createOrUpdateParty(businessId, 'supplier', { name: 'Historical supplier' });
+  const catalogItemId = await createOrUpdateCatalogItem(businessId, { itemType: 'product', name: 'Historical item', unitId, tracksInventory: true });
+  while (await confirmOne()) { /* Drain the business and master prerequisites. */ }
+  const operationId = uuid();
+  await postPurchase({ businessId, transactionDate, supplierId, operationId, items: [
+    { catalogItemId, quantityMilli: 1000, unitCostMinor: 800 },
+    { catalogItemId, quantityMilli: 1000, unitCostMinor: 1200 },
+  ] });
+  const stored = await read(tx => tx.getFirstAsync('SELECT evidence_json FROM sync_operation_evidence WHERE operation_id=?', operationId));
+  const evidence = JSON.parse(stored.evidence_json);
+  evidence.tables.purchase_items.sort((left, right) => right.unit_cost_minor - left.unit_cost_minor);
+  const adapter = createProductionAdapter({ scope, assertCurrent() {}, device: async () => ({ deviceId: uuid(), deviceGeneration: 1 }),
+    evidence: async () => evidence, descendants: async () => [], resolve: async (_row, _type, id) => id,
+    loadPrepared: async () => null, savePrepared: async (_row, prepared) => prepared });
+  const row = await store.claim(Date.now(), uuid(), [businessId]);
+  const prepared = await adapter.prepare(row);
+  expect(prepared.payload.items.map(line => line.unit_price_minor)).toEqual([800, 1200]);
+  const local = await read(tx => tx.getFirstAsync('SELECT purchase_price_minor FROM catalog_items WHERE id=?', catalogItemId));
+  expect(prepared.expectedEffects).toContainEqual({ role: `purchase_price:${catalogItemId}`, values: local });
 });

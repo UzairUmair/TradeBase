@@ -14,6 +14,8 @@ import { toast } from '@/stores/uiStore';
 import { spacing } from '@/theme';
 import { newUuid } from '@/database/ids';
 import { priceDocumentEntry } from '@/domain/money/documentEntry';
+import { parseMinorUnits } from '@/domain/money';
+import { mergeCatalogSelection } from '@/domain/money/catalogSelection';
 import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { postInvoice } from '@/services/invoiceService';
@@ -109,7 +111,16 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
   try { priced = priceDocumentEntry({ items, discount, tax }); } catch { /* Input errors are shown on save. */ }
   const total = priced ? priced.totals.totalMinor / 100 : NaN;
   const catalog = [...db.products.map(p => ({ id: p.id, name: p.name, sku: p.sku, price: p.retailPrice, status: p.status, kind: 'product' as const })), ...db.services.map(s => ({ id: s.id, name: s.name, sku: s.code, price: s.rate, status: s.status, kind: 'service' as const }))];
-  const add = (id: string) => { const p = catalog.find(p => p.id === id); if(!p) return; setItems(old => old.some(i => i.refId === id) ? old.map(i => i.refId === id ? { ...i, qty: i.qty + 1 } : i) : [...old, { id: newId('line'), kind: p.kind, refId: p.id, name: p.name, sku: p.sku, qty: 1, unitPrice: p.price, discountPct: 0 }]); };
+  const add = (id: string) => {
+    const p = catalog.find(p => p.id === id); if (!p) return;
+    try {
+      const selection = (item: LineItem) => ({ ...item, catalogItemId: item.refId, quantityMilli: parseMinorUnits(String(item.qty), 3), unitPriceMinor: parseMinorUnits(String(item.unitPrice)), discount: { kind: 'percentage' as const, value: parseMinorUnits(String(item.discountPct)) } });
+      const next = mergeCatalogSelection(items.map(selection), selection({ id: newId('line'), kind: p.kind, refId: p.id, name: p.name, sku: p.sku, qty: 1, unitPrice: p.price, discountPct: 0 }));
+      const updated = next.map(item => ({ ...item, qty: item.quantityMilli / 1000 }));
+      priceDocumentEntry({ items: updated, discount, tax });
+      setItems(updated); setError('');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not add item.'); }
+  };
   const save = async () => {
     if(busy.current) return;
     if (db.business.id !== formBusinessId) { setError('The active business changed. Reopen this form before saving.'); return; }

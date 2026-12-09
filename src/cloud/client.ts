@@ -578,6 +578,34 @@ export class CloudAuthClient {
     // Fetch resolves at headers. Keep abort linked while the bounded worker reads
     // the body; its attempt signal is always aborted when the attempt settles.
   }
+  /** Fixed versioned RPC boundary; never accepts a caller-controlled REST path. */
+  async requestSyncRpc(scope: CloudAccountScope, rpc: 'sync_post_command' | 'sync_command_receipt' | 'register_sync_device' | 'transfer_sync_device' | 'sync_changes' | 'sync_snapshot', input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    const account = { ...scope };
+    this.assertAccount(account);
+    if (!['sync_post_command','sync_command_receipt','register_sync_device','transfer_sync_device','sync_changes','sync_snapshot'].includes(rpc) || signal.aborted) throw new Error('Invalid synchronization RPC.');
+    const body = canonicalJson(input);
+    if (utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
+    if (this.session!.expires <= Date.now() + 30000) await this.refresh();
+    this.assertAccount(account);
+    if (signal.aborted) throw new Error('Synchronization cancelled.');
+    const config = this.requireConfig();
+    const controller = new AbortController();
+    const release = () => { this.activeRequests.delete(controller); signal.removeEventListener('abort', abort); };
+    const abort = () => { controller.abort(); release(); };
+    signal.addEventListener('abort', abort, { once: true });
+    this.activeRequests.add(controller);
+    try {
+      const response = await this.transport(`${config.url}/rest/v1/rpc/${rpc}`, {
+        method: 'POST', body, signal: controller.signal,
+        headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
+        credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      });
+      this.assertAccount(account);
+      if (signal.aborted) throw new Error('Synchronization cancelled.');
+      return response;
+    } catch { release(); this.assertAccount(account); throw new AuthError(0); }
+    // The bounded caller aborts in finally after consuming response bytes.
+  }
   async requestAuthorized(scope: CloudAccountScope, path: string, init: RequestInit): Promise<Response> {
     const account = { ...scope };
     this.assertAccount(account);

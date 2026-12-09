@@ -10,6 +10,8 @@ import { createOutboxStore } from './store';
 import { EMPTY_SUMMARY, synchronizationState, useSyncStatus } from './status';
 import { SyncFailure, type OutboxSummary } from './types';
 import { SyncWorker } from './worker';
+import { AutomaticAttachmentSync } from './attachments';
+import { TransferError, type AuthorizedRequest } from '@/cloud/attachments/types';
 
 /** No environment switch can bypass unimplemented device/adapter/security gates. */
 export const HOSTED_SYNC_ACCEPTED = false;
@@ -23,8 +25,10 @@ export function startAutomaticSync(): () => void {
   let connected: boolean | null = null;
   let active = AppState.currentState === 'active';
   let worker: SyncWorker | null = null;
+  let attachments: AutomaticAttachmentSync | null = null;
   let workspaceGeneration: number | null = null;
-  const reset = () => { worker?.stop(); worker = null; workspaceGeneration = null; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
+  const canTransfer = () => active && connected !== false;
+  const reset = () => { worker?.stop(); worker = null; attachments?.stop(); attachments = null; workspaceGeneration = null; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
   const scheduler = new SyncScheduler(async () => {
     const account = getAccountScope();
     const session = useAccountSessionStore.getState();
@@ -40,7 +44,21 @@ export function startAutomaticSync(): () => void {
         assertCurrent: () => { if (getAccountScope()?.generation !== account.generation) throw new Error('Account changed.'); },
       }, { now: Date.now, random: Math.random, leaseId: randomUUID });
     }
-    if (active && connected !== false) await worker!.run();
+    if (!attachments) {
+      // Same scheduler/lifetime as financial delivery. Gateway acceptance and
+      // acknowledged entity mappings are still required before replacing this policy.
+      const denied = () => { throw new TransferError('permission'); };
+      const request: AuthorizedRequest = Object.assign(async () => denied(), { assertCurrent: denied });
+      attachments = new AutomaticAttachmentSync({ scope: { accountId: account.userId, projectUrl: account.projectUrl }, request,
+        policy: { attachmentsAccepted: false, assertCurrent: denied, eligibleScopes: async () => [],
+          resolveEntity: async () => null, network: async () => ({ online: connected === true, wifi: false }) } });
+    }
+    let attachmentRetry: number | null = null;
+    if (canTransfer()) {
+      await worker!.run();
+      if (stopped || getAccountScope()?.generation !== account.generation) return null;
+      if (canTransfer() && attachments) attachmentRetry = await attachments.run();
+    }
     const businessId = useAppStore.getState().activeBusinessId;
     const summary = await inReadTransaction(db => db.getFirstAsync<OutboxSummary>(`SELECT
       COUNT(*) FILTER(WHERE status<>'confirmed' AND parent_operation_id IS NULL) AS pending,
@@ -52,16 +70,16 @@ export function startAutomaticSync(): () => void {
     if (stopped || getAccountScope()?.generation !== account.generation || useAppStore.getState().activeBusinessId !== businessId) return null;
     useSyncStatus.setState({ businessId, summary: summary!, state: synchronizationState(summary!, connected, HOSTED_SYNC_ACCEPTED, false), connected, accepted: HOSTED_SYNC_ACCEPTED });
     // Gated scopes never create retry polling or authentication traffic.
-    return null;
+    return HOSTED_SYNC_ACCEPTED ? attachmentRetry : null;
   }, () => { if (!stopped) useSyncStatus.setState({ state: 'local' }); });
   const network = (state: Network.NetworkState) => {
     connected = state.isConnected === false || state.isInternetReachable === false ? false : state.isConnected === true ? true : null;
     useSyncStatus.setState({ connected });
-    if (connected === false) worker?.stop();
+    if (connected === false) { worker?.stop(); attachments?.stop(); attachments = null; }
     // Still refresh local durable status when offline. The worker itself performs no HTTP.
     scheduler.conditions(active, true);
   };
-  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) worker?.stop(); scheduler.conditions(active, true); });
+  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) { worker?.stop(); attachments?.stop(); attachments = null; } scheduler.conditions(active, true); });
   const net = Network.addNetworkStateListener(network);
   void Network.getNetworkStateAsync().then(state => { if (!stopped) network(state); }).catch(() => undefined);
   const commit = subscribeCommittedCommands(() => scheduler.trigger());

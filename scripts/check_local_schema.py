@@ -18,7 +18,7 @@ def migration_sql() -> str:
     if not matches:
         raise RuntimeError("Could not find SQL migrations")
     # The production registry appends these separately maintained contracts.
-    for filename in ("attachmentMigration.ts", "catalogVariantsSchema.ts", "syncMigration.ts"):
+    for filename in ("attachmentMigration.ts", "catalogVariantsSchema.ts", "syncMigration.ts", "syncIdentityMigration.ts", "attachmentSyncMigration.ts", "stockMovementIdentityMigration.ts", "purchaseReturnLineCostMigration.ts"):
         contract = (MIGRATIONS.parent / filename).read_text(encoding="utf-8")
         sql = re.search(r"sql: `([\s\S]*?)`", contract)
         if not sql:

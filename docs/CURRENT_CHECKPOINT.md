@@ -1,12 +1,122 @@
 # Current development checkpoint
 
-## Phase 4 local foundation — December 8, 2026
+## Codex handover — December 9, 2026
+
+The inherited worktree contained 48 tracked changes and 32 untracked files,
+with no staged edits. Both `feature/sync-foundation` and its GitHub branch
+pointed to `e43b566` at handover. The inherited application baseline
+reproduced 538 passing tests across 43 suites. TypeScript, Expo lint, web
+export, six SQLite schema checks, 12 Node revocation checks, and Git
+whitespace checks passed.
+
+Independent review and local regression work addressed these cases:
+
+- Migration 021 selects the receipt line protocol from the immutable prepared
+  bindings. The adapter also handles the legacy cash-sale child identity and
+  the additive null column in already-issued v1 effects. Earlier migrations
+  and sealed receipts remain part of the upgrade path.
+- Purchase preparation derives line order from the original captured input.
+  Unordered SQLite evidence cannot change the catalog price selected by a
+  historical duplicate-line purchase.
+- Incremental staging rejects cursor advancement past the last returned
+  revision and cannot mix feed rows into an unfinished materialized snapshot.
+  Switching into a partially recovered business and posting to it are gated
+  across restart.
+- Attachment downloads reserve workspace capacity before transport. The
+  reservation survives restart, and manual additions share the quota.
+
+The expanded application regression passed 547 tests across 44 suites. The
+final recovery and attachment entry-point checks passed 66 tests across four
+targeted suites. TypeScript, Expo lint and the web export passed after those
+entry-point changes.
+
+The disposable PostgreSQL 17.12 run passed 30 SQL suites through migration
+021. This included 14 historical, three production synchronization, and 13
+post-upgrade suites. The SQLite-to-PostgreSQL harness confirmed 15
+operations and retained 67 identity mappings after restart. Financial reports
+matched, response loss recovered using the original operation ID with one
+post, and the deliberate receipt discrepancy stayed in review. The loopback
+run used 47 RPCs over 10.36 seconds, with 27,705 request-body bytes and
+222,020 response-body bytes. Gitleaks 8.30.1 found zero staged-source leaks.
+Export detections matched Firebase and Supabase public client configuration.
+
+The production runtime still reports local saving. Draft PR #6 targets
+`feature/supabase-readiness`. Hosted migration reconciliation and authorized
+pilot acceptance are required before activation. The private attachment path
+also needs device-authorized metadata reservation and finalization under
+the existing write fence. Receipt reads need a byte limit enforced during
+consumption before low-memory mobile acceptance.
+
+The next financial implementation is owner deposit and withdrawal delivery
+from the app's `owner.adjust` entry point. Extend the existing command
+executor and adapter to reconcile the posting journal and cash attribution,
+then add both operations to the isolated parity harness. Follow with the
+offline numbering authority and complete feed projection and recovery.
+
+| Release gate | Handover status |
+| --- | --- |
+| Local database | Locally verified with SQLite schema and posting tests |
+| Essential command coverage | Incomplete across account, stock, opening and lifecycle commands |
+| Document numbering | Incomplete. Local sequences work and cloud authority is pending |
+| Financial reconciliation | Locally verified for the existing receipt adapter subset |
+| Device authorization | Implemented in the migration and adapter. Hosted and native transfer are pending |
+| Incremental downloads | Locally verified for transactional staging and cursor checks. Live projection is incomplete |
+| Cloud recovery | Incomplete. The supported projection stays gated and read-only |
+| Attachments | Locally verified scheduling and quota enforcement. Private hosted transfer is incomplete |
+| Authentication | Existing hosted Firebase email sign-up and login evidence applies to Phase 3E. Genuine Google and password recovery acceptance are pending |
+| Hosted security | Blocked pending administrative access, migration reconciliation and authorized pilot |
+| Automatic synchronization | Incomplete. Runtime hosted delivery is disabled |
+| Network optimization | Incomplete. Available measurements use loopback only |
+| User experience | Implemented local saving status. Hosted saving, native accessibility and responsive acceptance are pending |
+| Native encryption | Incomplete |
+| Android | Blocked for installed-app acceptance on this host. No Android SDK or device was available |
+| iOS | Blocked for installed-app acceptance. No Xcode or iOS device was available |
+| Release | Incomplete |
+
+Public plan limits checked December 9. Supabase Free lists a 500 MB database,
+1 GB file storage, 5 GB egress, and 5 GB cached egress. Expo Free lists 15
+Android and 15 iOS builds. Firebase offers the Spark plan without a payment
+method. Current project quota usage was unavailable in this handover.
+Public store enrollment costs US$25 once for Google Play and US$99 per
+membership year for Apple's Developer Program.
+[Supabase pricing](https://supabase.com/pricing) ·
+[Expo pricing](https://expo.dev/pricing) ·
+[Firebase pricing](https://firebase.google.com/pricing) ·
+[Google Play registration](https://support.google.com/googleplay/android-developer/answer/6112435) ·
+[Apple Developer enrollment](https://developer.apple.com/programs/enroll/).
+
+## Phase 4C engineering checkpoint — December 9, 2026
+
+### Initial-release creation scope
+
+Ordinary creation of customer refunds, supplier purchase returns, and opening-advance
+refunds is intentionally excluded from the initial release. The existing service,
+historical data, correction/receipt formats, outbox commands and adapter compatibility
+remain intact; no records or pending operations were rewritten or removed. The refund
+creation route is removed, purchase returns are absent from the creation form
+and navigation, and opening advances can only be applied to an existing invoice or
+purchase. Supported sales returns remain available, including reducing outstanding
+balances and producing correctly accounted customer credit.
+
+Repeated compatible product/service selections in sales and purchases now consolidate
+at entry by quantity. Same-item selections with incompatible price, discount, tax or
+warehouse configuration fail clearly; variants remain independent. This changes only
+new form entry, not stored lines, historical receipts or sync identity semantics.
+
+December 9 validation: **538 tests / 43 suites**, TypeScript, Expo lint, production web export and Git
+whitespace checks passed. A separate essential-scope SQLite fixture checks merged
+purchase/invoice lines, an unpaid sales return, paid sales-return credit, balanced
+reports and persistence after restart without a refund or purchase return. Historical
+golden fixtures retain their original financial constants. No fresh browser/native
+or hosted acceptance is claimed for these entry changes.
 
 Current branch: `feature/sync-foundation`, based on Phase 3F `6dbf4ad`. Prior
-draft PRs #1–#5 remain preserved. The SQLite outbox, atomic posting/master capture,
-bounded worker, controlled transport boundary, event scheduler and durable
-English/Urdu status are implemented. All hosted financial sync eligibility is
-empty. This is not completed automatic cross-device sync.
+draft PRs #1–#5 remain preserved. The SQLite outbox, frozen posting evidence,
+prepared requests, stable mappings, bounded worker, production adapter, device/feed
+SQL, download staging, attachment transfer module and passive English/Urdu save
+status are implemented. Hosted financial sync eligibility is empty, and full
+fresh-device recovery is read-only/incomplete. This is not completed automatic
+cross-device sync.
 
 Published [draft PR #6](https://github.com/UzairUmair/TradeBase/pull/6), targeting
 `feature/supabase-readiness`. Implementation commits: `4a901d5`, `2b0060b`,
@@ -18,15 +128,71 @@ Read [Phase 4 A–O status](PHASE4_COMPLETION_REPORT.md),
 [architecture](AUTOMATIC_SYNC_ARCHITECTURE.md),
 [coverage](PHASE4_COMMAND_COVERAGE.md) and
 [local test/performance evidence](PHASE4_SYNC_TEST_REPORT.md).
-Next engineering: production command/child-ID mapping and reconciliation, server
-billing-device enrollment/transfer, monotonic incremental downloads and authorized
-fresh-device hydration. Preserve unfinished local/archive/attachment/backup-version
-coverage and hosted Auth/history/gateway/native blockers as separate open items.
+The latest synthetic harness passed through file-backed SQLite, the worker,
+production adapter and isolated native PostgreSQL: 15 operations confirmed, 67
+mappings persisted, and one intentionally tampered effect retained for review after
+restart. Duplicate catalog lines in purchases and invoices received distinct line
+identities. Sales and purchase returns bind each returned row to its original document
+line; purchase-return costs are retained and applied sequentially for repeated catalog
+items. A restocked sales return, customer refund from returned credit, cash-sale
+descendants and exact local/PostgreSQL report parity also passed. A lost post response
+recovered by querying the original operation ID without reposting the financial
+command. The latest 47-request loopback run measured 27,705 request-body, 4,517
+request-header, 221,944 response-body and 8,336 response-header bytes over 8.0
+seconds. The separate
+500-command synthetic load remains 1,500 RPCs over 270.6 seconds. These are neither
+TLS nor hosted/mobile measurements.
 
-Final implementation validation: **499 tests / 41 suites**, TypeScript, Expo lint,
-production web export, six Python SQLite schema checks and whitespace checks pass.
-The browser smoke check verified only signed-out deep-link protection. No hosted,
-Android or iOS synchronization acceptance is claimed.
+Independent security review found authenticated legacy financial and master writes
+bypassed device-generation checks. A second-party review then found and fixed
+membership/ownership mutation bypasses, a Storage read-policy regression, enrollment
+serialization, and helper ACL exposure in local migration 018. Updated isolated
+PostgreSQL suites, historical/post-upgrade suites, lint and typecheck passed. The
+review and limits are recorded in
+[the device-fence review](evidence/phase4c/device-fence-review.md). Migrations 018–020
+have not been deployed, so the hosted pilot remains ineligible. See also the initial
+[security review](evidence/phase4b/security-review.md) and
+[financial review](evidence/phase4b/financial-review.md).
+
+The December 9 review corrections are now in the dirty local checkpoint: pending
+device registrations no longer fence legacy writes until owner approval advances the
+business generation; invoice and purchase-return moving-average allocation uses the
+same client-line order locally and on the server; and the local return-cost migration
+backfills only unambiguous historical stock matches, retaining unknown values as NULL.
+Duplicate-purchase receipt replay now preserves the original receipt and newer catalog
+price instead of reapplying the old purchase's last-line price. Added SQLite tests
+cover fractional invoice cost ordering and conservative historical return-cost
+backfill. The isolated PostgreSQL harness passed all 14 historical, 3 production-sync,
+and 13 post-upgrade suites with migrations 015–020; all 30 checks passed. The repeat
+purchase retry also preserves its immutable receipt and current catalog price. See
+[review-correction validation evidence](evidence/phase4c/review-corrections-validation.json).
+No hosted migration or traffic was used.
+
+The ignored `.env.local` and generated web bundle were scanned without printing
+credential values. The two Gitleaks bundle hits map only to `EXPO_PUBLIC_*` client
+configuration; no privileged variable names were present. These are public client
+settings, not proof of hosted synchronization acceptance.
+
+Attachment intents now wake the existing scheduler after commit; rollback discards
+the wakeup. Its attachment worker remains disabled by policy and a denied transport.
+Accepted local test policies exercise bounded batch continuation, durable backoff,
+idle without polling and interruption/restart. HTTP/body reads have 25-second
+bounds; stop settles even for an abort-ignoring transport, and late completions
+cannot progress or confirm. Runtime account/foreground/connection
+transitions stop the old instance. Gateway acceptance and verified entity mappings
+are still required before delivery can be enabled.
+
+Next engineering: implement full financial recovery and document sequence authority;
+complete the accepted attachment mapping/gateway policy; and reconcile hosted/Auth/gateway/native blockers. Preserve the
+disabled hosted gate.
+
+Phase 4C validation before the December 9 scope edits: **526 tests / 43 suites**, TypeScript, Expo lint, six Python
+SQLite schema checks through migration 11, isolated SQL historical/production/post-upgrade
+suites, and the updated duplicate-return production adapter harness pass. Earlier web export and 12 Node
+revocation tests remain valid for their unchanged code. The browser smoke check
+verified only signed-out deep-link protection. The Supabase dashboard requested
+login; no hosted operation occurred. No Android or iOS synchronization acceptance is
+claimed.
 
 The remaining sections preserve the Phase 3F publication and recovery evidence.
 

@@ -66,7 +66,7 @@ export class SyncWorker {
           const failure = error instanceof SyncFailure ? error : new SyncFailure('network');
           const transient = ['network', 'server', 'rate_limited'].includes(failure.code);
           await this.store.fail(row, transient ? 'retry_scheduled' : failure.code === 'authorization' ? 'authorization_required' : 'requires_review', failure.code,
-            transient ? this.options.now() + retryDelay(row.attemptCount, this.options.random(), failure.retryAfterMs) : 0);
+            transient ? this.options.now() + retryDelay(row.attemptCount, this.options.random(), failure.retryAfterMs) : 0, failure.discrepancy);
           paused.add(row.businessId);
           if (failure.code === 'authorization') break;
         }

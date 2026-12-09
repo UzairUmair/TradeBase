@@ -1,4 +1,4 @@
-import { router, type Href } from 'expo-router';
+import { router } from 'expo-router';
 import type { LucideIcon } from 'lucide-react-native';
 import {
   ArrowLeft,
@@ -8,16 +8,12 @@ import {
   ChevronDown,
   ChevronsUpDown,
   CircleCheck,
-  CloudAlert,
   CloudOff,
   HardDriveDownload,
   Menu,
-  RefreshCw,
   Search,
-  TriangleAlert,
-  UploadCloud,
 } from 'lucide-react-native';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   KeyboardAvoidingView,
@@ -29,16 +25,6 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import Animated, {
-  FadeIn,
-  FadeOut,
-  cancelAnimation,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Logo, LogoMark } from '@/components/brand/Logo';
@@ -65,10 +51,10 @@ const SYNC: Record<SyncState, { icon: LucideIcon; fg: ColorToken; bg: string; sh
   synced: { icon: CircleCheck, fg: 'success', bg: colors.successBg, short: 'sync.syncedShort', long: 'sync.synced' },
   saving: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.savingShort', long: 'sync.saving' },
   offline: { icon: CloudOff, fg: 'warning', bg: colors.warningBg, short: 'sync.offlineShort', long: 'sync.offline' },
-  pending: { icon: UploadCloud, fg: 'warning', bg: colors.warningBg, short: 'sync.pendingShort', long: 'sync.pending' },
-  syncing: { icon: RefreshCw, fg: 'info', bg: colors.infoBg, short: 'sync.syncingShort', long: 'sync.syncing' },
-  failed: { icon: CloudAlert, fg: 'danger', bg: colors.dangerBg, short: 'sync.failedShort', long: 'sync.failed' },
-  conflicts: { icon: TriangleAlert, fg: 'warning', bg: colors.warningBg, short: 'sync.conflictsShort', long: 'sync.conflicts' },
+  pending: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
+  syncing: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
+  failed: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
+  conflicts: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
 };
 
 /** Durable parent commands belonging to the currently displayed business. */
@@ -79,84 +65,57 @@ export function usePendingCount(): number {
 
 function useDurableSyncState(): SyncState {
   const businessId = useAppStore(s => s.activeBusinessId);
-  return useSyncStatus(s => s.businessId === businessId ? s.state : 'local');
+  return useSyncStatus(s => {
+    if (s.businessId !== businessId) return 'local';
+    if (s.connected === false) return 'offline';
+    if (!s.accepted && s.state !== 'saving') return 'local';
+    return s.state;
+  });
 }
 
 export function syncMeta(state: SyncState) {
   return SYNC[state];
 }
 
-/** Compact indicator backed by the SQLite outbox, with explicit activation limits. */
-export function SyncStatusIndicator({ showLabel = false, onPress }: { showLabel?: boolean; onPress?: () => void }) {
+/** Passive storage status; it never opens synchronization controls. */
+export function SyncStatusIndicator({ showLabel = false }: { showLabel?: boolean }) {
   const { t } = useTranslation();
   const state = useDurableSyncState();
-  const pending = usePendingCount();
-  const reduced = useReducedMotion();
   const meta = SYNC[state];
   const Icon = meta.icon;
-  const spin = useSharedValue(0);
-  useEffect(() => {
-    if (state === 'syncing' && !reduced) {
-      spin.value = 0;
-      spin.value = withRepeat(withTiming(1, { duration: 1100 }), -1, false);
-    } else {
-      cancelAnimation(spin);
-      spin.value = 0;
-    }
-  }, [state, reduced, spin]);
-  const rotate = useAnimatedStyle(() => ({ transform: [{ rotate: `${spin.value * 360}deg` }] }));
-  const label = t(meta.short, { count: pending });
+  const label = t(meta.short);
   return (
-    <PressableScale
-      onPress={onPress ?? (() => router.push('/settings/synchronization' as Href))}
-      hitSlop={8}
+    <View
+      accessible
       accessibilityLabel={`${t('sync.statusLabel')}: ${t(meta.long)}`}
       style={[styles.sync, { backgroundColor: meta.bg }, !showLabel && styles.syncIconOnly]}>
-      <Animated.View style={rotate}>
-        <Icon size={16} color={colors[meta.fg]} strokeWidth={2.2} />
-      </Animated.View>
+      <Icon size={16} color={colors[meta.fg]} strokeWidth={2.2} />
       {showLabel ? (
         <AppText variant="captionMedium" weight="semibold" color={meta.fg} numberOfLines={1}>
           {label}
         </AppText>
-      ) : pending > 0 ? (
-        <AppText variant="captionMedium" weight="semibold" tabular color={meta.fg}>
-          {pending}
-        </AppText>
       ) : null}
-    </PressableScale>
+    </View>
   );
 }
 
-/** Calm amber strip shown under the header while offline, pending or failed. */
+/** Passive reminder that work stays on this device while offline. */
 export function OfflineBanner() {
   const { t } = useTranslation();
   const state = useDurableSyncState();
-  const pending = usePendingCount();
-  if (state !== 'offline' && state !== 'failed' && state !== 'pending') return null;
-  const failed = state === 'failed';
-  const Icon = failed ? CloudAlert : state === 'offline' ? CloudOff : UploadCloud;
-  const text =
-    state === 'offline' ? t('sync.offlineBanner') : failed ? t('sync.failedBanner') : t('sync.pendingBanner', { count: pending });
+  if (state !== 'offline') return null;
+  const text = t('sync.offlineBanner');
   return (
-    <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(160)}>
-      <PressableScale
-        pressedScale={1}
-        onPress={() => router.push('/settings/synchronization' as Href)}
-        accessibilityRole="alert"
-        accessibilityLabel={text}
-        style={[styles.offline, failed && { backgroundColor: colors.dangerBg, borderBottomColor: colors.dangerBorder }]}>
-        <Icon size={16} color={failed ? colors.danger : colors.warning} strokeWidth={2.2} />
-        <AppText variant="label" color="textPrimary" style={{ flex: 1 }}>
-          {text}
-        </AppText>
-        {pending > 0 && state === 'offline' ? (
-          <AppText variant="captionMedium" weight="semibold" tabular color="warning">
-            {t('sync.pendingShort', { count: pending })}
-          </AppText>
-        ) : null}
-      </PressableScale>
-    </Animated.View>
+    <View
+      accessible
+      accessibilityRole="alert"
+      accessibilityLabel={text}
+      style={styles.offline}>
+      <CloudOff size={16} color={colors.warning} strokeWidth={2.2} />
+      <AppText variant="label" color="textPrimary" style={{ flex: 1 }}>
+        {text}
+      </AppText>
+    </View>
   );
 }
 

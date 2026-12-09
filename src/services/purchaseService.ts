@@ -33,7 +33,6 @@ function validDate(value: string): boolean {
 
 export async function postPurchase(input: PurchaseInput): Promise<PostedPurchase> {
   if (!input.items.length) throw new DomainError('INVALID_ALLOCATION', 'A purchase needs at least one item.');
-  if (new Set(input.items.map((line) => line.catalogItemId)).size !== input.items.length) throw new Error('Combine duplicate catalog items before posting.');
   if (!validDate(input.transactionDate) || (input.dueDate && !validDate(input.dueDate))) throw new DomainError('INVALID_MONEY', 'Enter valid purchase and due dates.');
   if (input.dueDate && input.dueDate < input.transactionDate) throw new Error('Due date cannot precede the purchase date.');
   return inWriteTransaction(async (tx) => {

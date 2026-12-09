@@ -2,6 +2,7 @@ import type { DatabaseTransaction } from '@/database/client';
 import { DomainError } from '@/domain/errors';
 import { captureCommand, type CapturedCommand } from '@/sync/capture';
 import { markCommandChanged } from '@/sync/events';
+import { capturePostingEvidence } from '@/sync/evidence';
 
 export interface CompletedOperation {
   state: 'started' | 'completed' | 'failed';
@@ -9,6 +10,11 @@ export interface CompletedOperation {
   entityType: string | null;
   entityId: string | null;
   resultJson: string | null;
+}
+
+export async function assertBusinessWritable(tx: DatabaseTransaction, businessId: string): Promise<void> {
+  const recovery = await tx.getFirstAsync('SELECT state FROM sync_business_state WHERE business_id=?', businessId);
+  if (recovery) throw new DomainError('WORKSPACE_RECOVERY_REQUIRED', 'Finish restoring and verifying this business before using it on this device.');
 }
 
 export async function beginOperation(
@@ -31,6 +37,7 @@ export async function beginOperation(
     if (found.state === 'started') {
       throw new DomainError('DUPLICATE_OPERATION', 'This operation is already in progress.');
     }
+    await assertBusinessWritable(tx, input.businessId);
     await tx.runAsync(
       `UPDATE operations SET state='started', result_json=NULL, completed_at=NULL
        WHERE business_id=? AND id=?`,
@@ -39,6 +46,7 @@ export async function beginOperation(
     );
     return null;
   }
+  await assertBusinessWritable(tx, input.businessId);
   await tx.runAsync(
     `INSERT INTO operations (id, business_id, operation_type, state, created_at)
      VALUES (?, ?, ?, 'started', ?)`,
@@ -55,6 +63,7 @@ export async function completeOperation(
   tx: DatabaseTransaction,
   input: { businessId: string; operationId: string; entityType: string; entityId: string; result?: unknown; now: string },
 ): Promise<void> {
+  await capturePostingEvidence(tx, input);
   const result = await tx.runAsync(
     `UPDATE operations
        SET state='completed', entity_type=?, entity_id=?, result_json=?, completed_at=?

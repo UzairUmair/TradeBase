@@ -6,6 +6,7 @@ import { useSyncStatus } from '../status';
 import * as Network from 'expo-network';
 import { AppState } from 'react-native';
 import { getAccountScope, inReadTransaction } from '@/database/client';
+import { markCommandChanged, publishCommittedCommands } from '../events';
 
 jest.mock('expo-network', () => ({ getNetworkStateAsync: jest.fn().mockResolvedValue({ isConnected: true, isInternetReachable: true }), addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })) }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'synthetic-lease' }));
@@ -64,4 +65,18 @@ test('a late summary after account switch cannot repopulate another account stat
   useAccountSessionStore.setState({ user: { id: 'other' }, phase: 'checking_credentials' });
   finish(summary); await jest.advanceTimersByTimeAsync(0);
   expect(useSyncStatus.getState()).toMatchObject({ businessId: '', summary: { pending: 0 } });
+});
+
+test('attachment-only commits wake the gated runtime without HTTP or retry polling', async () => {
+  const http = jest.spyOn(globalThis, 'fetch');
+  try {
+    stop = startAutomaticSync(); await jest.advanceTimersByTimeAsync(350);
+    const calls = (inReadTransaction as jest.Mock).mock.calls.length;
+    const tx = {}; markCommandChanged(tx); publishCommittedCommands(tx);
+    await jest.advanceTimersByTimeAsync(350);
+    expect(inReadTransaction).toHaveBeenCalledTimes(calls + 1);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(inReadTransaction).toHaveBeenCalledTimes(calls + 1);
+    expect(http).not.toHaveBeenCalled();
+  } finally { http.mockRestore(); }
 });

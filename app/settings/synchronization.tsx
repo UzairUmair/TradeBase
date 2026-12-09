@@ -1,8 +1,5 @@
-import { AppHeader, ScreenContainer } from '@/components/ui';
-import { SynchronizationPanel } from '@/components/settings/SynchronizationPanel';
-import { useTranslation } from 'react-i18next';
+import { Redirect } from 'expo-router';
 
 export default function SynchronizationScreen() {
-  const { t } = useTranslation();
-  return <ScreenContainer header={<AppHeader title={t('sync.detailsTitle')} />}><SynchronizationPanel /></ScreenContainer>;
+  return <Redirect href="/settings" />;
 }

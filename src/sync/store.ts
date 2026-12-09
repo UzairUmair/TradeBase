@@ -1,6 +1,7 @@
 import { inWriteTransaction, requireAccountScope, type DatabaseTransaction } from '@/database/client';
 import { canonicalJson, utf8Bytes } from './canonical';
 import { SyncFailure, type OutboxCommand, type OutboxStore, type OutboxSummary, type SyncScope } from './types';
+import { persistEntityMappings } from './identity';
 
 export const MAX_COMMAND_BYTES = 256 * 1024;
 export const LEASE_MS = 120_000;
@@ -45,13 +46,20 @@ export function createOutboxStore(requestedScope: SyncScope): OutboxStore {
       if (receipt.accountId !== scope.accountId || receipt.projectUrl !== scope.projectUrl || receipt.operationId !== row.operationId || receipt.businessId !== row.businessId || receipt.payloadHash !== row.payloadHash || !receipt.commitReference || receipt.result === undefined) throw new SyncFailure('integrity');
       const children = await db.getAllAsync<{ id: string }>(`WITH RECURSIVE children(id) AS (SELECT operation_id FROM sync_outbox WHERE parent_operation_id=? UNION ALL SELECT o.operation_id FROM sync_outbox o JOIN children c ON o.parent_operation_id=c.id) SELECT id FROM children ORDER BY id`, row.operationId);
       if (canonicalJson(children.map(child => child.id)) !== canonicalJson([...receipt.coveredOperationIds].sort())) throw new SyncFailure('integrity');
+      if (receipt.entityMappings) {
+        if (![1, 2].includes(receipt.receiptVersion ?? 1) || !receipt.serverRevision) throw new SyncFailure('integrity');
+        const permitted = new Set([row.operationId, ...children.map(child => child.id)]);
+        if (receipt.entityMappings.some(mapping => !permitted.has(mapping.operationId))) throw new SyncFailure('integrity');
+        await persistEntityMappings(db, row, receipt.entityMappings, new Date(now).toISOString());
+      }
       const encoded = canonicalJson(receipt);
       updated((await db.runAsync(`UPDATE sync_outbox SET status='confirmed',server_acknowledged_at=?,server_commit_reference=?,server_receipt_json=?,lease_id=NULL,lease_expires_at=NULL,last_error_code=NULL
         WHERE operation_id=? AND lease_id=? AND status='awaiting_confirmation'`, new Date(now).toISOString(), receipt.commitReference, encoded, row.operationId, row.leaseId)).changes);
       for (const child of children) updated((await db.runAsync(`UPDATE sync_outbox SET status='confirmed',server_acknowledged_at=?,server_commit_reference=?,server_receipt_json=? WHERE operation_id=? AND status='covered_by_parent'`, new Date(now).toISOString(), receipt.commitReference, encoded, child.id)).changes);
     }),
-    fail: (row, status, code, nextRetryAt) => write(async db => {
+    fail: (row, status, code, nextRetryAt, discrepancy) => write(async db => {
       updated((await db.runAsync(`UPDATE sync_outbox SET status=?,last_error_code=?,next_retry_at=?,lease_id=NULL,lease_expires_at=NULL WHERE operation_id=? AND lease_id=? AND status IN ('uploading','awaiting_confirmation')`, status, code, nextRetryAt, row.operationId, row.leaseId)).changes);
+      if (status === 'requires_review' && discrepancy !== undefined) await db.runAsync(`INSERT OR IGNORE INTO sync_reconciliation_issues(operation_id,business_id,code,details_json,recorded_at) VALUES (?,?,?,?,?)`, row.operationId, row.businessId, code, canonicalJson(discrepancy), new Date().toISOString());
     }),
     summary: () => write(async db => {
       const result = await db.getFirstAsync<OutboxSummary>(`SELECT

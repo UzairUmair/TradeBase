@@ -53,6 +53,20 @@ test('sync attempt cancellation still aborts transport after response headers ar
   expect(httpSignal.aborted).toBe(true);
 });
 
+test('versioned sync RPC is allowlisted, exact-account scoped and cancellable after headers', async () => {
+  const f = fixture(); await f.login(); f.fetcher.mockClear();
+  const scope = f.client.captureAccount(); const attempt = new AbortController();
+  await expect(f.client.requestSyncRpc(scope, 'arbitrary_write' as never, {}, attempt.signal)).rejects.toThrow('Invalid');
+  await expect(f.client.requestSyncRpc({ ...scope, userId: 'other' }, 'sync_post_command', {}, attempt.signal)).rejects.toThrow('account changed');
+  await expect(f.client.requestSyncRpc(scope, 'sync_post_command', { amount: 1.2 }, attempt.signal)).rejects.toThrow('safe integers');
+  expect(f.fetcher).not.toHaveBeenCalled();
+  f.fetcher.mockResolvedValue(reply({}));
+  await f.client.requestSyncRpc(scope, 'sync_command_receipt', { business_id: 'synthetic' }, attempt.signal);
+  expect(f.fetcher.mock.calls[0][0]).toBe(`${config.enabled && config.url}/rest/v1/rpc/sync_command_receipt`);
+  const httpSignal = f.fetcher.mock.calls[0][1]!.signal!;
+  expect(httpSignal.aborted).toBe(false); attempt.abort(); expect(httpSignal.aborted).toBe(true);
+});
+
 test('default browser transport invokes fetch without binding it to the client', async () => {
   const original = globalThis.fetch;
   const receivers: unknown[] = [];

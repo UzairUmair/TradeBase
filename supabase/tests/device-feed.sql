@@ -67,7 +67,22 @@ insert into public.attachment_metadata(business_id,id,entity_type,entity_id,acto
 insert into storage.objects(bucket_id,name,owner_id,metadata)
   values('tradebase-attachments',
     'b1600000-0000-4000-8000-000000000001/customers/f1600000-0000-4000-8000-000000000001/f1600000-0000-4000-8000-000000000011',
-    auth.uid(),'{}');
+     auth.uid(),'{}');
+-- A member can nominate a device, but cannot fence business writes or approve it.
+select pg_temp.sync_actor('a1600000-0000-4000-8000-000000000003','e1600000-0000-4000-8000-000000000003');
+insert into sync_test_values values('pendingMember',public.register_sync_device(
+  'b1600000-0000-4000-8000-000000000001',gen_random_uuid(),'Pending member phone'));
+select pg_temp.assert_true(app_private.sync_device_write_allowed('b1600000-0000-4000-8000-000000000001'),
+  'Pending registration activated direct-write fence');
+insert into sync_test_values values('pendingLegacyWrite',public.create_master(
+  'b1600000-0000-4000-8000-000000000001','categories',gen_random_uuid(),
+  '{"name":"Pending registration legacy write","kind":"customer"}'));
+do $$ declare d uuid; frontier bigint; begin
+  select (value->>'deviceId')::uuid,(value->>'frontier')::bigint into d,frontier from sync_test_values where key='pendingMember';
+  perform pg_temp.expect_error(format('select public.approve_sync_device_transfer(%L,%L,0,%s)',
+    'b1600000-0000-4000-8000-000000000001',d,frontier),'42501');
+end $$;
+select pg_temp.sync_actor('a1600000-0000-4000-8000-000000000001','e1600000-0000-4000-8000-000000000001');
 insert into sync_test_values values
   ('device1',public.register_sync_device('b1600000-0000-4000-8000-000000000001','d1600000-0000-4000-8000-000000000001','Owner phone')),
   ('device2',public.register_sync_device('b1600000-0000-4000-8000-000000000001','d1600000-0000-4000-8000-000000000002','Replacement'));
@@ -86,7 +101,7 @@ do $$ declare b uuid:='b1600000-0000-4000-8000-000000000001'; d uuid; frontier b
   perform pg_temp.assert_true(r->>'generation'='1' and (r->>'active')::boolean,'Owner initial activation failed');
   insert into sync_test_values values('activation',r);
 end $$;
--- After device registration, legacy RPCs and direct table writes are fenced.
+-- After owner approval, legacy RPCs and direct table writes are fenced.
 select pg_temp.expect_error($q$select public.post_command('b1600000-0000-4000-8000-000000000001',
   gen_random_uuid(),'setup','{}')$q$,'42501');
 select pg_temp.expect_error($q$insert into public.customers(id,business_id,name) values

@@ -33,7 +33,6 @@ export async function postInvoiceInTransaction(tx: DatabaseTransaction, input: I
     const started = await startPosting<PostedInvoice>(tx, input, 'invoice.post', now);
     if (started.saved) return started.saved;
     if (!input.items.length) throw new Error('An invoice requires at least one item.');
-    if (new Set(input.items.map((line) => line.catalogItemId)).size !== input.items.length) throw new Error('Combine duplicate catalog items before posting.');
     if (input.dueDate) { assertDate(input.dueDate); if (input.dueDate < input.transactionDate) throw new Error('Due date cannot precede the invoice date.'); }
     if (!input.customerId && !input.cashAccountId) throw new Error('Choose a customer for a credit invoice or a cash account for a walk-in sale.');
     if (input.customerId && !await tx.getFirstAsync('SELECT id FROM customers WHERE business_id=? AND id=? AND archived_at IS NULL', input.businessId, input.customerId)) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'Customer is unavailable in this business.');
@@ -42,7 +41,8 @@ export async function postInvoiceInTransaction(tx: DatabaseTransaction, input: I
     for (const line of input.items) {
       const catalog = await tx.getFirstAsync<{ name: string; sku: string; itemType: 'product' | 'service'; tracksInventory: number; taxRateBps: number }>('SELECT name,sku,item_type AS itemType,tracks_inventory AS tracksInventory,tax_rate_bps AS taxRateBps FROM catalog_items WHERE business_id=? AND id=? AND archived_at IS NULL', input.businessId, line.catalogItemId);
       if (!catalog) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'Invoice item is unavailable in this business.');
-      items.push({ ...line, ...catalog, id: line.catalogItemId, rowId: newUuid(), taxRateBps: line.taxRateBps ?? catalog.taxRateBps });
+      const rowId = newUuid();
+      items.push({ ...line, ...catalog, id: rowId, rowId, allocationKey: `${line.catalogItemId}:${rowId}`, taxRateBps: line.taxRateBps ?? catalog.taxRateBps });
     }
     const totals = calculateInvoice({ lines: items, invoiceDiscountMinor: input.invoiceDiscountMinor, shipping: { amountMinor: input.shippingMinor ?? 0 }, additionalCharges: [{ amountMinor: input.chargesMinor ?? 0 }] });
     if (totals.totalMinor <= 0) throw new Error('Invoice total must be greater than zero.');
@@ -51,7 +51,11 @@ export async function postInvoiceInTransaction(tx: DatabaseTransaction, input: I
     await tx.runAsync(`INSERT INTO invoices (id,business_id,invoice_number,customer_id,warehouse_id,operation_id,currency_code,transaction_date,due_date,state,subtotal_minor,item_discount_minor,document_discount_minor,tax_minor,shipping_minor,charges_minor,total_minor,notes,terms,finalized_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'finalized',?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.businessId, number, input.customerId, warehouseId, input.operationId, started.currencyCode, input.transactionDate, input.dueDate ?? input.transactionDate, totals.grossMinor, totals.itemDiscountMinor, totals.invoiceDiscountMinor, totals.taxMinor, totals.shippingMinor, totals.additionalChargesMinor, totals.totalMinor, input.notes?.trim() ?? '', input.terms?.trim() ?? '', now, now, now);
     let costMinor = 0;
     const journalLines: JournalLine[] = [{ accountKey: 'accounts_receivable', debitMinor: totals.totalMinor, creditMinor: 0, ...(input.customerId ? { partyType: 'customer' as const, partyId: input.customerId } : {}) }];
-    for (let index = 0; index < items.length; index++) {
+    // Match the server's bytewise client-line order without separating each
+    // priced result from its original line.
+    const postingOrder = items.map((item, index) => ({ id: item.rowId, index }))
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    for (const { index } of postingOrder) {
       const item = items[index]!;
       const line = totals.lines[index]!;
       let cost = 0;

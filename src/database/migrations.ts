@@ -6,6 +6,10 @@
 import { attachmentMigration } from './attachmentMigration';
 import { catalogVariantsMigration } from './catalogVariantsSchema';
 import { syncMigration } from './syncMigration';
+import { syncIdentityMigration } from './syncIdentityMigration';
+import { attachmentSyncMigration } from './attachmentSyncMigration';
+import { stockMovementIdentityMigration } from './stockMovementIdentityMigration';
+import { purchaseReturnLineCostMigration } from './purchaseReturnLineCostMigration';
 
 export interface Migration {
   version: number;
@@ -917,4 +921,8 @@ export const migrations: readonly Migration[] = [
   attachmentMigration,
   catalogVariantsMigration,
   syncMigration,
+  syncIdentityMigration,
+  attachmentSyncMigration,
+  stockMovementIdentityMigration,
+  purchaseReturnLineCostMigration,
 ];

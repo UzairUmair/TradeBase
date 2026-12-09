@@ -27,7 +27,7 @@ test('hung eligibility and hung body/reconciliation are bounded, and stopping se
   const second = fixture(); second.delivery.reconcile.mockImplementation(() => new Promise(() => {}));
   const work = second.worker.run(); await jest.advanceTimersByTimeAsync(101); await work;
   expect(second.store.confirm).not.toHaveBeenCalled();
-  expect(second.store.fail).toHaveBeenCalledWith(second.row, 'retry_scheduled', 'network', 1500);
+  expect(second.store.fail).toHaveBeenCalledWith(second.row, 'retry_scheduled', 'network', 1500, undefined);
   const third = fixture(); third.delivery.eligibleBusinesses.mockImplementation(() => new Promise(() => {}));
   const stopped = expect(third.worker.run()).rejects.toMatchObject({ code: 'network' });
   third.worker.stop(); await stopped;
@@ -46,10 +46,10 @@ test('integrity errors stop before HTTP and Retry-After overrides exponential ba
   const f = fixture(); f.row.payloadHash = '0'.repeat(64);
   await f.worker.run();
   expect(f.delivery.upload).not.toHaveBeenCalled();
-  expect(f.store.fail).toHaveBeenCalledWith(f.row, 'requires_review', 'integrity', 0);
+  expect(f.store.fail).toHaveBeenCalledWith(f.row, 'requires_review', 'integrity', 0, undefined);
   const limited = fixture(); limited.delivery.upload.mockRejectedValue(new SyncFailure('rate_limited', 60_000));
   await limited.worker.run();
-  expect(limited.store.fail).toHaveBeenCalledWith(limited.row, 'retry_scheduled', 'rate_limited', 61_000);
+  expect(limited.store.fail).toHaveBeenCalledWith(limited.row, 'retry_scheduled', 'rate_limited', 61_000, undefined);
   expect(retryDelay(100, 1)).toBe(300_000);
 });
 

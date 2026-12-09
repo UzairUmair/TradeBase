@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Switch, View } from "react-native";
-import { router } from "expo-router";
+import { Redirect, router } from "expo-router";
 import {
   AppButton,
   AppText,
@@ -15,7 +15,6 @@ import { useAppStore } from "@/stores/appStore";
 import { useBusiness, useBusinesses, useDataActions } from "@/hooks/useData";
 import { toast } from "@/stores/uiStore";
 import { BackupPanel } from './BackupPanel';
-import { SynchronizationPanel } from './SynchronizationPanel';
 import { SecurityPanel } from './SecurityPanel';
 import { BusinessSetupScreen } from './BusinessSetupScreen';
 import { PartyManagementPanel } from './PartyManagementPanel';
@@ -31,9 +30,7 @@ const pageAliases: Record<string, string> = {
 };
 const deferred: Record<string, { title: string; message: string }> = {
   inventory: { title: 'Inventory preferences', message: 'Negative stock is blocked. Inventory settings are not editable here. Manage units and categories from Products.' },
-  queue: { title: 'Cloud upload queue', message: 'Cloud synchronization is not configured. There are no queued uploads. Use local backup export to keep a copy.' },
   settings: { title: 'Backup settings', message: 'Backups are manual exports of the whole workspace. Automatic backups are not configured.' },
-  'sync-settings': { title: 'Cloud sync settings', message: 'Cloud synchronization is not configured. No records are uploaded.' },
   employees: { title: 'Employees', message: 'Employee accounts and shared access are not available. This is a local workspace.' },
   invite: { title: 'Invite employees', message: 'Invitations are not available. This workspace has no cloud account or shared users.' },
   permissions: { title: 'Permissions', message: 'Role-based access permissions are not available. App lock protects access to this device workspace.' },
@@ -56,10 +53,9 @@ const titles: Record<string, string> = {
   help: "Help & support",
   about: "About",
   design: "Design system",
-  backup: "Backup & sync",
+  backup: "Data export & recovery",
   history: "Local backup history",
   restore: "Restore local backup",
-  conflicts: "Cloud sync status",
   security: "Security",
   pin: "App lock",
   "setup-business": "Set up your business",
@@ -70,12 +66,14 @@ const titles: Record<string, string> = {
 export function SettingsScreen({ page }: { page: string }) {
   const businessId = useAppStore(state => state.activeBusinessId);
   const resolved = pageAliases[page] ?? page;
+  if (['synchronization', 'queue', 'sync-settings', 'conflicts'].includes(resolved)) return <Redirect href="/settings" />;
   if (resolved === 'business') return <BusinessSetupScreen key={businessId} edit />;
   return <SettingsContent key={`${businessId}-${resolved}`} page={resolved} />;
 }
 
 function SettingsContent({ page }: { page: string }) {
   const { t } = useTranslation('financeV2');
+  const { t: common } = useTranslation();
   const app = useAppStore();
   const business = useBusiness();
   const businesses = useBusinesses();
@@ -132,7 +130,7 @@ function SettingsContent({ page }: { page: string }) {
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save business profile"); }
   };
   return (
-    <ScreenContainer header={<AppHeader title={page === 'index' ? t('settings.title') : page === 'appearance' ? t('settings.experience') : titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
+    <ScreenContainer header={<AppHeader title={page === 'index' ? t('settings.title') : page === 'appearance' ? t('settings.experience') : ['backup', 'history', 'restore'].includes(page) ? common(`recovery.${page}Title`) : titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
       <Card tone="mint">
         <AppText variant="caption">
           {t('settings.storage')}
@@ -270,13 +268,7 @@ function SettingsContent({ page }: { page: string }) {
           </AppText>
         </>
       )}
-      {["backup", "history", "restore", "conflicts"].includes(page) && (
-        <>
-          <SynchronizationPanel />
-          {['backup', 'history', 'restore'].includes(page) && <BackupPanel page={page}/>}
-          {page === "conflicts" && <AppText>Conflict resolution requires future cloud synchronization and is unavailable in local-only mode.</AppText>}
-        </>
-      )}
+      {['backup', 'history', 'restore'].includes(page) && <BackupPanel page={page}/>}
       {page === "businesses" && (
         <>
           <AppText>Businesses are stored locally on this device and kept separate from one another.</AppText>

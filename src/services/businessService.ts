@@ -1,7 +1,7 @@
 import { newUuid } from '@/database/ids';
 import { inReadTransaction, inWriteTransaction } from '@/database/client';
 import { DomainError } from '@/domain/errors';
-import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import { appendAudit, assertBusinessWritable, beginOperation, completeOperation } from '@/repositories/operationRepository';
 
 export interface CreateBusinessInput {
   /** Internal canonical initialization: use only for an explicitly created, confirmed business. */
@@ -247,12 +247,13 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch): 
 
 export async function archiveBusiness(businessId: string): Promise<void> {
   await inWriteTransaction(async (tx) => {
-    const count = await tx.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM businesses WHERE archived_at IS NULL');
+    await assertBusinessWritable(tx, businessId);
+    const count = await tx.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM businesses b WHERE archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM sync_business_state s WHERE s.business_id=b.id)');
     if ((count?.count ?? 0) <= 1) throw new DomainError('INVALID_ALLOCATION', 'The last local business cannot be archived.');
     const now = new Date().toISOString();
     const result = await tx.runAsync('UPDATE businesses SET archived_at=?,updated_at=?,version=version+1 WHERE id=? AND archived_at IS NULL', now, now, businessId);
     if (result.changes !== 1) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
-    await tx.runAsync('UPDATE local_profiles SET active_business_id=(SELECT id FROM businesses WHERE archived_at IS NULL ORDER BY created_at LIMIT 1),updated_at=?', now);
+    await tx.runAsync('UPDATE local_profiles SET active_business_id=(SELECT id FROM businesses b WHERE archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM sync_business_state s WHERE s.business_id=b.id) ORDER BY created_at LIMIT 1),updated_at=?', now);
   });
 }
 
@@ -272,6 +273,7 @@ export async function switchBusiness(businessId: string): Promise<void> {
       'SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId,
     );
     if (!business) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The selected business is not available on this device.');
+    await assertBusinessWritable(tx, businessId);
     const profile = await tx.getFirstAsync<{ id: string }>('SELECT id FROM local_profiles LIMIT 1');
     if (profile) await tx.runAsync('UPDATE local_profiles SET active_business_id=?,updated_at=? WHERE id=?', businessId, now, profile.id);
     else await tx.runAsync('INSERT INTO local_profiles (id,active_business_id,created_at,updated_at) VALUES (?,?,?,?)', newUuid(), businessId, now, now);
