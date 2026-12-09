@@ -179,6 +179,30 @@ test('portable backup cannot introduce or rewind document-number authority', asy
   }
 });
 
+test('portable backup must retain the write restriction for a partially recovered business', async () => {
+  const business = await createBusiness({ name: 'Partial cloud recovery fixture' });
+  const bytes = await createBackup();
+  const sqlite = require('expo-sqlite');
+  const source = await sqlite.deserializeDatabaseAsync(bytes);
+  const scope = ['https://fixture.invalid', 'fixture-account', business.id];
+  try {
+    await source.runAsync(`INSERT INTO sync_recovery_state
+      (project_url,account_id,business_id,state,snapshot_id,snapshot_cursor,schema_version,manifest_json,updated_at)
+      VALUES(?,?,?,'verifying','fixture','1',1,'{"projection":{"status":"projected"}}','2026-12-09')`, ...scope);
+    await expect(previewBackup(await source.serializeAsync())).rejects.toThrow('missing the write restriction');
+    await source.runAsync(`INSERT INTO sync_business_state(business_id,account_id,project_url,state,reason,download_cursor,updated_at)
+      VALUES(?,?,?,'gated','Recovery not complete','1','2026-12-09')`, business.id, scope[1], scope[0]);
+    const gated = await source.serializeAsync();
+    await expect(previewBackup(gated)).resolves.toMatchObject({ schemaVersion: CURRENT_SCHEMA_VERSION });
+    const current = await sqlite.deserializeDatabaseAsync(gated);
+    try {
+      await source.runAsync('DELETE FROM sync_business_state WHERE business_id=?', business.id);
+      const { assertSyncHistoryPreserved } = require('@/sync/restorePolicy');
+      await expect(assertSyncHistoryPreserved(current, source)).rejects.toThrow('discard synchronization history');
+    } finally { await current.closeAsync(); }
+  } finally { await source.closeAsync(); }
+});
+
 test('future schema versions and failed accounting integrity checks never replace live data', async () => {
   const before = await listBusinesses();
   const sqlite = require('expo-sqlite');

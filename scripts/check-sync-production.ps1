@@ -36,7 +36,7 @@ try {
     Write-Output "PASS historical: $syncTest"
   }
   foreach ($syncMigration in $syncMigrations | Where-Object { $_.Name -ge '202612080015' }) { Invoke-SyncSql $syncMigration.FullName }
-  foreach ($syncTest in @('sync-command-receipts.sql','device-feed.sql','supported-session-revocation.sql','sync-lookup-updates.sql','sync-catalog-updates.sql','sync-warehouse-lifecycle.sql','sync-catalog-lifecycle.sql','sync-business-profile.sql','sync-document-number-reservations.sql','sync-document-numbering-api.sql')) {
+  foreach ($syncTest in @('sync-command-receipts.sql','device-feed.sql','supported-session-revocation.sql','sync-lookup-updates.sql','sync-catalog-updates.sql','sync-warehouse-lifecycle.sql','sync-catalog-lifecycle.sql','sync-business-profile.sql','sync-document-number-reservations.sql','sync-document-numbering-api.sql','sync-accounting-period-history.sql')) {
     Invoke-SyncSql (Join-Path $syncRepo "supabase/tests/$syncTest")
     $syncResults += @{ suite=$syncTest; phase='production-sync'; result='passed' }
     Write-Output "PASS production: $syncTest"

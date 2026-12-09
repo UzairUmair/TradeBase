@@ -604,7 +604,8 @@ test('opening inventory, fractional stock changes and warehouse transfers reconc
   await sync();
   expect(await status(closeInput.operationId)).toMatchObject({ status: 'confirmed' });
   const closed = JSON.parse(query(`select to_jsonb(a) from public.accounting_periods a where business_id=${cloudBusiness}`));
-  expect(closed).toMatchObject({ status: 'closed', reason: closeInput.reason });
+  expect(closed).toMatchObject({ status: 'closed', reason: closeInput.reason, created_at: expect.any(String),
+    closed_at: expect.any(String), reopened_at: null });
   await expect(postStockChange({ ...added, operationId: lockedId, transactionDate: lockedDate })).rejects.toThrow(/closed/i);
   await expect(callRpc('sync_post_command', {
     ...rejectedArgs, operation_id: lockedId,
@@ -626,7 +627,8 @@ test('opening inventory, fractional stock changes and warehouse transfers reconc
   await sync();
   expect(await status(reopenId)).toMatchObject({ status: 'confirmed' });
   const reopened = JSON.parse(query(`select to_jsonb(a) from public.accounting_periods a where business_id=${cloudBusiness}`));
-  expect(reopened).toMatchObject({ id: closed.id, status: 'reopened' });
+  expect(reopened).toMatchObject({ id: closed.id, status: 'reopened', created_at: closed.created_at,
+    closed_at: closed.closed_at, reopened_at: expect.any(String) });
   const original = await callRpc('sync_command_receipt', { business_id: business.id, operation_id: closeInput.operationId,
     device_id: registered.deviceId, device_generation: 1 }, signal);
   expect(original.effects).toContainEqual({ role: 'period', values: {

@@ -48,5 +48,9 @@ updates and lifecycle, category and catalog lifecycle, and shared business profi
 Migration 040 synchronizes standalone document preferences. It stores a shared
 purchase prefix and applies it to new reservations and server allocations.
 Existing ranges and issued numbers retain their recorded prefixes.
+
+Migration 041 records server event times for accounting periods. Existing
+periods with unknown event times are preserved and require reconciliation
+before full recovery. The existing period receipt effects remain compatible.
 The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.

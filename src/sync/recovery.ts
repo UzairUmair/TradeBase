@@ -76,7 +76,7 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     rows.push(row); grouped.set(record.table_name, rows);
   }
   const rows = (table: string) => grouped.get(table) ?? [];
-  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'journal_entries', 'journal_lines', ...EVIDENCE_TABLES]);
+  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'journal_entries', 'journal_lines', 'accounting_periods', ...EVIDENCE_TABLES]);
   for (const [table, records] of grouped) if (records.length && !supported.has(table)) unsupported(`unsupported_projection:${table}`);
   if (rows('businesses').length !== 1) unsupported('single_business_required');
   const business = rows('businesses')[0];
@@ -97,6 +97,12 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   if (preferencesValue !== undefined) {
     const preferences = jsonObject(preferencesValue);
     for (const [source, target] of [['prefix', 'invoice_prefix'], ['notes', 'invoice_notes'], ['terms', 'terms']]) if (preferences[source] !== undefined) businessRow[target] = text(preferences, source);
+  }
+  const defaultTax = settings.find(row => row.key === 'default_tax_rate_bps');
+  if (defaultTax) {
+    const rate = integer(defaultTax, 'value_json');
+    if (rate > 10_000) unsupported('invalid_default_tax_rate');
+    businessRow.default_tax_rate_bps = rate;
   }
   const plan: Insert[] = [{ table: 'businesses', row: businessRow, keys: ['id'] }];
   const add = (table: string, row: Record<string, Value>, keys = ['id']) => plan.push({ table, row, keys });
@@ -176,6 +182,27 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     if (key === 'purchase_prefix' && (typeof row.value_json !== 'string' || !/^[A-Z0-9-]{1,12}$/.test(row.value_json))) unsupported('invalid_purchase_prefix');
     add('business_settings', { business_id: scope.businessId, key, value_json: canonicalJson(row.value_json), updated_at: timestamp(row, 'updated_at') }, ['business_id', 'key']);
   }
+  const periods = rows('accounting_periods').map(row => {
+    if (row.created_at == null || row.updated_at == null || row.closed_at == null) unsupported('accounting_period_history_required');
+    const status = text(row, 'status');
+    const startDate = date(row, 'start_date'), endDate = date(row, 'end_date');
+    const createdAt = timestamp(row, 'created_at'), updatedAt = timestamp(row, 'updated_at');
+    const closedAt = timestamp(row, 'closed_at');
+    const reopenedAt = row.reopened_at === null ? null : timestamp(row, 'reopened_at');
+    const actor = id(row, 'actor_user_id');
+    if (endDate < startDate || !['closed', 'reopened'].includes(status) || (status === 'reopened') !== (reopenedAt !== null) ||
+      Date.parse(createdAt) > Date.parse(closedAt) || Date.parse(updatedAt) < Date.parse(closedAt) ||
+      (reopenedAt !== null && (Date.parse(reopenedAt) < Date.parse(closedAt) || Date.parse(reopenedAt) > Date.parse(updatedAt)))) {
+      unsupported('invalid_accounting_period');
+    }
+    return { id: id(row), business_id: scope.businessId, start_date: startDate, end_date: endDate, status,
+      authority_name: actor, reason: text(row, 'reason', false),
+      closed_at: closedAt, reopened_at: reopenedAt, created_at: createdAt, updated_at: updatedAt };
+  }).sort((a, b) => a.start_date.localeCompare(b.start_date));
+  for (const [index, period] of periods.entries()) {
+    if (index > 0 && periods[index - 1]!.end_date >= period.start_date) unsupported('overlapping_accounting_periods');
+    add('accounting_periods', period);
+  }
   return plan;
 }
 
@@ -237,13 +264,17 @@ export function createBusinessRecovery(requestedScope: DownloadScope) {
         const blockers = await verifyPlan(tx, plan, scope.businessId);
         return save(tx, manifest, [...blockers, ...FULL_PROJECTION_BLOCKERS], blockers.length === 0, plan.length);
       }
-      for (const insert of plan) {
+      const insertPlanned = async (insert: Insert) => {
         const columns = Object.keys(insert.row);
         await tx.runAsync(`INSERT INTO ${insert.table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...columns.map(key => insert.row[key]));
-      }
+      };
+      for (const insert of plan) if (insert.table !== 'accounting_periods') await insertPlanned(insert);
       // Lines are inserted while the parent is a draft. Normal production balance
       // and immutability triggers validate the transition; none are disabled.
       for (const insert of plan.filter(item => item.table === 'journal_entries')) await tx.runAsync("UPDATE journal_entries SET state='posted',posted_at=? WHERE business_id=? AND id=? AND state='draft'", insert.row.created_at, scope.businessId, insert.row.id);
+      // Import exact locks after historical journals have passed posting
+      // triggers. Both are written within the same transaction.
+      for (const insert of plan) if (insert.table === 'accounting_periods') await insertPlanned(insert);
       const blockers = await verifyPlan(tx, plan, scope.businessId);
       if (blockers.length) unsupported(blockers[0]); // rolls back the ENTIRE projection
       await tx.runAsync(`INSERT INTO sync_business_state(business_id,account_id,project_url,state,reason,download_cursor,updated_at) VALUES(?,?,?,'gated',?,?,?)

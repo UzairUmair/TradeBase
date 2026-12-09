@@ -1,5 +1,25 @@
 # Current development checkpoint
 
+## Accounting period recovery
+
+Migration 041 records server event times on accounting period transitions
+and retains the existing period receipt effects. The SQLite snapshot
+projection imports known server period boundaries, status, reason and actor
+after it posts the historical journals inside the same transaction. The
+projection keeps the recovered business read-only. A period with unknown
+historical timestamps stays staged for reconciliation.
+
+Portable backup preview and restore now require preservation of the write
+restriction for partially recovered businesses. The fixture verified that a
+backup missing the restriction is rejected. Standalone document preferences
+were published at `9772d7d`.
+
+Through 041, 574 Jest tests in 48 suites, 38 isolated PostgreSQL suites and
+seven SQLite-to-PostgreSQL scenarios passed. The server fixture verified
+close, reopen and re-close feed timestamps and immutable receipt replay.
+TypeScript, Expo lint and web export passed. Full financial projection,
+incremental application and writable recovery remain pending.
+
 ## Standalone document preferences
 
 SQLite captures the previous and saved shared preferences in the same

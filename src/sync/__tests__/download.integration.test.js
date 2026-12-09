@@ -119,16 +119,51 @@ test('pinned high-water mark is stable across pages and incomplete snapshots can
 test('fresh capital hydration populates REAL financial tables and reports without creating upload intent', async () => {
   const fixture = capitalSnapshot();
   fixture.changes.push(['business_settings', { id: uuid(), business_id: scope.businessId, key: 'purchase_prefix', value_json: 'BUY', updated_at: now }]);
+  fixture.changes.push(['business_settings', { id: uuid(), business_id: scope.businessId, key: 'default_tax_rate_bps', value_json: 125, updated_at: now }]);
   await createDownloadStore(scope).applyPage(page(fixture.changes));
   const recovery = createBusinessRecovery(scope);
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
   expect(await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).toMatchObject({ debitMinor: 12000, creditMinor: 12000, assetsMinor: 12000, equityMinor: 12000, closingCashMinor: 12000, profitMinor: 0 });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
   expect(await read(tx => tx.getFirstAsync("SELECT value_json FROM business_settings WHERE business_id=? AND key='purchase_prefix'", scope.businessId))).toMatchObject({ value_json: '"BUY"' });
+  expect(await read(tx => tx.getFirstAsync('SELECT default_tax_rate_bps FROM businesses WHERE id=?', scope.businessId))).toMatchObject({ default_tax_rate_bps: 125 });
   expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_recovery_state'))).toMatchObject({ state: 'verifying' });
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
   expect(await recovery.verifyReady()).toMatchObject({ ready: false, projected: true, blockers: expect.arrayContaining(['full_financial_document_projection_required', 'server_document_sequences_required']) });
   await expect(db.inWriteTransaction(tx => tx.runAsync('UPDATE journal_lines SET debit_minor=1 WHERE journal_entry_id=?', fixture.journalId))).rejects.toThrow('posted journal');
+});
+
+test('recovery imports closed and reopened periods after their historical postings', async () => {
+  const fixture = capitalSnapshot();
+  const closed = { id: uuid(), business_id: scope.businessId, actor_user_id: scope.accountId,
+    start_date: '2026-12-01', end_date: '2026-12-31', status: 'closed', reason: 'December reconciled',
+    created_at: '2027-01-01T10:00:00.000Z', closed_at: '2027-01-01T10:00:00.000Z',
+    updated_at: '2027-01-01T10:00:00.000Z', reopened_at: null };
+  const reopened = { ...closed, id: uuid(), start_date: '2026-11-01', end_date: '2026-11-30',
+    status: 'reopened', reason: 'November reopened', reopened_at: '2027-01-02T10:00:00.000Z', updated_at: '2027-01-02T10:00:00.000Z' };
+  await createDownloadStore(scope).applyPage(page([...fixture.changes, ['accounting_periods', closed], ['accounting_periods', reopened]]));
+  const recovery = createBusinessRecovery(scope);
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
+  expect(await read(tx => tx.getAllAsync('SELECT status,authority_name,closed_at,reopened_at FROM accounting_periods ORDER BY start_date')))
+    .toEqual([
+      { status: 'reopened', authority_name: scope.accountId, closed_at: reopened.closed_at, reopened_at: reopened.reopened_at },
+      { status: 'closed', authority_name: scope.accountId, closed_at: closed.closed_at, reopened_at: null },
+    ]);
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM journal_entries'))).toMatchObject({ state: 'posted' });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await recovery.verifyReady()).toMatchObject({ writable: false, projected: true });
+});
+
+test('a legacy period with unknown closure history stays staged', async () => {
+  const fixture = capitalSnapshot();
+  const legacy = { id: uuid(), business_id: scope.businessId, actor_user_id: scope.accountId,
+    start_date: '2026-12-01', end_date: '2026-12-31', status: 'closed', reason: 'Legacy lock',
+    created_at: null, closed_at: null, updated_at: null, reopened_at: null };
+  await createDownloadStore(scope).applyPage(page([...fixture.changes, ['accounting_periods', legacy]]));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({
+    projected: false, writable: false, blockers: ['accounting_period_history_required'],
+  });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM businesses'))).toEqual([]);
 });
 
 test('financial document shapes and unsupported operations remain staged and cannot become writable', async () => {
