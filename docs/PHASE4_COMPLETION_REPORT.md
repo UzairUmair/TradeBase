@@ -1,10 +1,9 @@
 # Phase 4 A–O completion report
 
-December 9, 2026. **Phase 4B engineering is partially implemented and the first
-synthetic command slice passed against isolated native PostgreSQL; complete Phase 4
-and hosted pilot are not accepted.** Hosted delivery remains disabled. No hosted
-financial command, migration, email, paid infrastructure or destructive cleanup was
-executed.
+The [current checkpoint](CURRENT_CHECKPOINT.md) records the published
+financial-account baseline and subsequent stock and opening-entry validation.
+The original Phase 4 evidence below provides the historical comparison.
+Hosted delivery remains disabled.
 
 | Area | Implemented result | Remaining work / evidence |
 | --- | --- | --- |
@@ -14,15 +13,15 @@ executed.
 | D — Identity and isolation | Project/account/business/generation binding, late-response denial, no email-based identity | Physical offline/revocation acceptance remains open |
 | E — Command capture | Financial/master hooks, compound children, canonical input, immutable posting-time evidence | Full command/edge matrix remains unsupported outside the adapter slice |
 | F — Worker | Single flight, SQLite leases, 20 operations/256 KiB payload bound, timeout/cancel, durable attempts | Hosted runtime eligibility intentionally empty; no native background task |
-| G — Delivery and acknowledgment | Versioned command/receipt RPCs; exact effect comparison; 15 golden-slice confirmations and 67 mappings; purchase, invoice and historical return lines reconciled with distinct IDs; historical customer-refund compatibility; retained response-loss and tampered-effect evidence | Remaining supported-command coverage and TLS/hosted traffic remain open; ordinary refund/purchase-return creation excluded |
+| G — Delivery and acknowledgment | Versioned command and receipt RPCs with exact effect comparison. The migration 024 fixture confirmed 19 operations and retained 76 mappings. Separate inventory and opening fixtures passed through 027 | Remaining command coverage and hosted traffic evidence are open. Ordinary refund and purchase-return creation are excluded |
 | H — Dependencies/conflicts | Conservative per-business sequence, child coverage, durable discrepancy records | Full correction/reconciliation UI and cross-device conflict workflow unfinished |
 | I — Billing device | Server registration, one active generation, transfer and release/feed routines; locally reviewed migrations 018 and 020 fence legacy writes only after owner-approved enrollment; isolated pre-enrollment/legacy-denial/versioned-write tests pass | Migrations are not deployed; device proof, offline expiry, native acceptance and hosted authorization remain open |
 | J — Incremental downloads | Commit-ordered revisions, materialized bounded snapshots, scope/cursor validation and atomic shadow staging | Shadow rows do not hydrate the full local financial engine or confer write authority |
 | K — Recovery | Strict staged snapshot and narrow master/capital projection; recovery always remains read-only | Invoices, purchases, items, payments, allocations, stock, expenses, document sequence authority and ready state unfinished |
 | L — Attachments | Durable intent and after-commit wakeups; existing runtime scheduler owns a disabled attachment worker; accepted local policies test bounded batches, retry deadlines, idle, interruption and HTTP/body timeout/cancel | Accepted entity mapping/gateway policy and hosted/native traffic remain open |
 | M — UX/localization | Passive save status; no ordinary synchronization page or manual sync action; encrypted recovery under Advanced | Authenticated UI and native device acceptance open; hosted delivery messaging remains explicit |
-| N — Validation/performance | 538 Jest tests / 43 suites, TypeScript, lint; 30 isolated historical/production/post-upgrade PostgreSQL suites through migration 020; measured loopback golden and prior 500-command runs | No TLS/hosted/native acceptance |
-| O — Delivery/gates | Work remains uncommitted on the feature branch; no merge, default push or hosted change | Eight gates and owner tasks below; migrations 018–020 need accepted rollout before hosted device-fence claims |
+| N — Validation/performance | 556 Jest tests across 46 suites, TypeScript, lint, web export and 30 isolated PostgreSQL suites through migration 027. The earlier optimized 500-command run used 1,000 loopback RPCs | Hosted and installed-device acceptance are open |
+| O — Delivery/gates | Existing feature branch and draft PR #6 | Hosted history reconciliation, security acceptance and specific pilot approval remain open |
 
 ## Eight acceptance gates
 

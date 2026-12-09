@@ -1,3 +1,4 @@
+import { multiplyPriceByQuantity } from '@/domain/money';
 import { canonicalJson, utf8Bytes } from './canonical';
 import { SyncFailure, type OutboxCommand, type SyncReceipt, type SyncScope } from './types';
 import type { SyncDelivery } from './worker';
@@ -42,6 +43,7 @@ export interface ProductionAdapterOptions {
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const inventoryCommands = ['opening_stock', 'stock_adjust', 'stock_reconcile', 'stock_transfer'];
 function fail(code: 'integrity' | 'unsupported' | 'authorization' = 'integrity'): never { throw new SyncFailure(code); }
 function object(value: unknown): Row { if (!value || typeof value !== 'object' || Array.isArray(value)) fail(); return value as Row; }
 function text(value: unknown): string { if (typeof value !== 'string') fail(); return value; }
@@ -190,6 +192,55 @@ export class ProductionAdapter implements SyncDelivery {
       if (account.id !== accountId || account.business_id !== row.businessId || account.name !== prepared.payload.name ||
         account.account_type !== prepared.payload.account_type || account.ledger_key !== 'cash' || account.archived_at !== null) fail();
     }
+    if (prepared.command === 'warehouse_create') {
+      const result = object(receipt.result);
+      const warehouse = identities.find(identity => identity.role === 'warehouse');
+      if (!warehouse || result.id !== warehouse.serverId || result.business_id !== row.businessId ||
+        receipt.records.length !== 1 || !same(receipt.records[0], { table: 'warehouses', row: result }) ||
+        !same(pick(result, ['name', 'address', 'city', 'is_default']), prepared.payload) || result.archived_at !== null) fail();
+    }
+    if (prepared.command === 'catalog_variant_create') {
+      const result = object(receipt.result), item = object(result.catalog), link = object(result.link);
+      if (item.business_id !== row.businessId || link.business_id !== row.businessId ||
+        item.id !== identities.find(identity => identity.role === 'entity')?.serverId ||
+        link.id !== identities.find(identity => identity.role === 'variant')?.serverId ||
+        link.child_catalog_item_id !== item.id || link.parent_catalog_item_id !== prepared.payload.parent_catalog_item_id ||
+        link.label !== prepared.payload.label || !same(receipt.records, [
+          { table: 'catalog_items', row: item }, { table: 'catalog_variant_links', row: link },
+        ])) fail();
+    }
+    if (inventoryCommands.includes(prepared.command)) {
+      const result = object(receipt.result);
+      const expected = ordered(prepared.expectedEffects.filter(effect => effect.role.startsWith('stock:')));
+      const records = receipt.records.map(object);
+      const moves = records.filter(record => record.table === 'stock_movements').map(record => object(record.row));
+      if (result.operation_id !== row.operationId || result.command !== prepared.command || moves.length !== expected.length ||
+        result.total_minor !== Math.abs(integer(expected[0]?.values.value_delta_minor, Number.MIN_SAFE_INTEGER))) fail();
+      const journals = records.filter(record => record.table === 'journal_entries').map(record => object(record.row));
+      const journalId = identities.find(identity => identity.role === 'journal')?.serverId ?? null;
+      if (result.journal_id !== journalId || journals.length !== (journalId ? 1 : 0)) fail();
+      if (journalId) {
+        const journal = journals[0]!;
+        if (journal.id !== journalId || journal.business_id !== row.businessId || journal.operation_id !== row.operationId ||
+          journal.state !== 'posted' || journal.transaction_date !== prepared.payload.transaction_date || journal.source_type !== prepared.command) fail();
+      }
+      const actual = moves.map(move => {
+        const role = `stock:${uuid(move.catalog_item_id)}:${uuid(move.warehouse_id)}`;
+        const identity = identities.find(item => item.role === role);
+        if (move.business_id !== row.businessId || move.operation_id !== row.operationId || identity?.serverId !== move.id) fail();
+        return { role, values: pick(move, ['catalog_item_id', 'warehouse_id', 'transaction_date', 'quantity_delta_milli', 'value_delta_minor']) };
+      });
+      if (!same(ordered(actual), expected)) fail();
+      if (prepared.payload.expected_positions !== undefined) {
+        const positions = records.filter(record => record.table === 'stock_balances').map(record => {
+          const balance = object(record.row);
+          if (balance.business_id !== row.businessId) fail();
+          return { role: `stock:${uuid(balance.catalog_item_id)}:${uuid(balance.warehouse_id)}`,
+            values: pick(balance, ['catalog_item_id', 'warehouse_id', 'quantity_milli', 'inventory_value_minor']) };
+        });
+        if (!same(ordered(positions), prepared.payload.expected_positions)) fail();
+      }
+    }
     if (prepared.command === 'account_transfer') {
       const result = object(receipt.result);
       const journalId = identities.find(identity => identity.role === 'journal')?.serverId;
@@ -201,6 +252,38 @@ export class ProductionAdapter implements SyncDelivery {
       const journal = object(journals[0]!.row);
       if (journal.id !== journalId || journal.operation_id !== row.operationId || journal.business_id !== row.businessId ||
         journal.source_type !== 'account_transfer' || journal.state !== 'posted' || journal.transaction_date !== prepared.payload.transaction_date) fail();
+    }
+    if (['opening','opening_account','opening_settlement','advance_application'].includes(prepared.command)) {
+      const result = object(receipt.result);
+      const isCashOpening = prepared.command === 'opening_account';
+      const isPartyOpening = prepared.command === 'opening';
+      const role = isCashOpening ? 'opening' : isPartyOpening ? 'document' : 'payment';
+      const table = isCashOpening ? 'operations' : isPartyOpening ? 'financial_documents' : 'payments';
+      const sourceId = identities.find(identity => identity.role === role)?.serverId;
+      const journalId = identities.find(identity => identity.role === 'journal')?.serverId ?? null;
+      const records = receipt.records.map(object);
+      const sources = records.filter(record => record.table === table);
+      const journals = records.filter(record => record.table === 'journal_entries');
+      if (!sourceId || sources.length !== 1 || journals.length !== (journalId === null ? 0 : 1) ||
+        result.id !== sourceId || result.operation_id !== row.operationId || result.command !== prepared.command ||
+        result.journal_id !== journalId || result.total_minor !== Math.abs(integer(prepared.payload.amount_minor, Number.MIN_SAFE_INTEGER))) fail();
+      const source = object(sources[0]!.row);
+      if (source.id !== sourceId || source.business_id !== row.businessId) fail();
+      if (isCashOpening) {
+        if (sourceId !== row.operationId || source.command !== prepared.command ||
+          !same(source.payload, prepared.payload) || !same(source.result, result)) fail();
+      } else {
+        if (source.operation_id !== row.operationId || source.kind !== prepared.command || source.party_id !== prepared.payload.party_id ||
+          source.party_type !== prepared.payload.party_type || source.transaction_date !== prepared.payload.transaction_date) fail();
+        if (isPartyOpening ? source.total_minor !== prepared.payload.amount_minor || source.state !== 'posted' :
+          source.amount_minor !== prepared.payload.amount_minor || source.opening_id !== prepared.payload.opening_id ||
+          source.financial_account_id !== (prepared.payload.financial_account_id ?? null)) fail();
+      }
+      if (journalId !== null) {
+        const journal = object(journals[0]!.row);
+        if (journal.id !== journalId || journal.operation_id !== row.operationId || journal.business_id !== row.businessId ||
+          journal.source_type !== prepared.command || journal.state !== 'posted' || journal.transaction_date !== prepared.payload.transaction_date) fail();
+      }
     }
     const mappings = prepared.bindings.map(binding => {
       const identity = identities.find(item => item.role === binding.role && item.entityType === binding.entityType);
@@ -277,6 +360,44 @@ export class ProductionAdapter implements SyncDelivery {
       add('settings',{ business_profile: profile, invoice_preferences: preferences, default_tax_rate_bps: b.default_tax_rate_bps,
         negative_stock_allowed: false, default_payment_method: 'cash', default_warehouse_id: '@default_warehouse', default_financial_account_id: '@default_financial_account' });
       command = 'business_init'; payload = { name: account.name, warehouse: wh, units, categories, profile, preferences, default_tax_rate_bps: b.default_tax_rate_bps };
+    } else if (row.commandType === 'warehouse.create') {
+      const warehouse = one('warehouses', result.id);
+      const name = text(input.name).trim();
+      if (!name || name !== warehouse.name || result.number !== name || result.totalMinor !== 0 ||
+        warehouse.business_id !== row.businessId || warehouse.archived_at !== null || flag(warehouse.is_default) || evidence.descendants.length) fail();
+      payload = { ...pick(warehouse, ['name', 'address', 'city']), is_default: false };
+      command = 'warehouse_create';
+      bind('warehouse', 'warehouse', uuid(warehouse.id));
+      add('warehouse', { ...payload, archived_at: null });
+    } else if (row.commandType === 'category.create' || row.commandType === 'unit.create') {
+      const category = row.commandType === 'category.create';
+      const kind = category ? 'category' : 'unit';
+      const masterRow = one(category ? 'categories' : 'units', result.id);
+      const inputFields = object(input.input);
+      if (masterRow.business_id !== row.businessId || masterRow.archived_at != null || evidence.descendants.length ||
+        masterRow.name !== text(inputFields.name).trim() ||
+        (category ? masterRow.kind !== inputFields.kind : masterRow.short_name !== text(inputFields.shortName).trim())) fail();
+      command = category ? 'category_create' : 'unit_create';
+      payload = pick(masterRow, category ? ['name', 'kind'] : ['name', 'short_name']);
+      bind('entity', kind, uuid(masterRow.id));
+      add('entity', { ...payload, archived_at: null });
+    } else if (row.commandType === 'product_variant.create') {
+      const item = one('catalog_items', result.id);
+      const links = rows('catalog_variant_links');
+      const link = links[0];
+      const label = text(object(input.input).label).trim();
+      const parent = await ref('catalog_item', input.parentId);
+      if (!link || links.length !== 1 || link.business_id !== row.businessId || item.business_id !== row.businessId ||
+        link.child_catalog_item_id !== item.id || link.parent_catalog_item_id !== input.parentId || link.label !== label ||
+        item.item_type !== 'product' || evidence.descendants.length) fail();
+      const value = await master('catalog_item', item);
+      const { archived_at: _, ...fields } = value;
+      command = 'catalog_variant_create';
+      payload = { catalog: fields, parent_catalog_item_id: parent, label };
+      bind('entity', 'catalog_item', uuid(item.id));
+      bind('variant', 'catalog_variant_link', uuid(item.id));
+      add('entity', value);
+      add('variant', { parent_catalog_item_id: parent, child_catalog_item_id: '@entity', label });
     } else if (['customer.create','supplier.create','catalog.create'].includes(row.commandType)) {
       const kind = row.commandType === 'catalog.create' ? 'catalog_item' : row.commandType.split('.')[0]!;
       const source = one(kind === 'catalog_item' ? 'catalog_items' : `${kind}s`,result.id);
@@ -302,6 +423,7 @@ export class ProductionAdapter implements SyncDelivery {
     } else {
       const date = text(input.transactionDate);
       payload = { transaction_date: date };
+      const openingStock = row.commandType === 'opening.post' && input.entityType === 'inventory';
       const docKind = row.commandType === 'purchase.post' ? 'purchase' : row.commandType === 'invoice.post' ? 'invoice' : row.commandType === 'expense.post' ? 'expense' : row.commandType === 'sales_return.post' ? 'sales_return' : row.commandType === 'purchase_return.post' ? 'purchase_return' : null;
       let document: Row | null = null;
       let items: Row[] = [];
@@ -397,8 +519,79 @@ export class ProductionAdapter implements SyncDelivery {
           add('document',{...blankDocument('purchase_return',date,document.total_minor),party_type:'supplier',party_id:await ref('supplier',document.supplier_id),warehouse_id:await ref('warehouse',originalDoc.warehouse_id),original_id:originalId});
         }
         bind('document',docKind,document.id);
+      } else if (openingStock || ['stock.adjust', 'stock.reconcile', 'stock.transfer'].includes(row.commandType)) {
+        const transfer = row.commandType === 'stock.transfer';
+        const moves = own('stock_movements');
+        if (moves.length !== (transfer ? 2 : 1)) fail('unsupported');
+        const source = transfer ? moves.find(move => move.movement_type === 'transfer_out') : moves[0];
+        const destination = transfer ? moves.find(move => move.movement_type === 'transfer_in') : undefined;
+        if (!source || (transfer && !destination)) fail();
+        const delta = integer(source.quantity_delta_milli, Number.MIN_SAFE_INTEGER);
+        const value = integer(source.value_delta_minor, Number.MIN_SAFE_INTEGER);
+        const requested = integer(input.quantityMilli, row.commandType === 'stock.adjust' ? Number.MIN_SAFE_INTEGER : 0);
+        const catalog = openingStock ? input.entityId : input.catalogItemId;
+        const note = text(openingStock ? input.reason : input.note).trim();
+        if (!note || !delta || Math.abs(value) !== result.totalMinor || Math.sign(delta) * value < 0 ||
+          (!openingStock && row.commandType !== `stock.${input.mode}`) || (input.warehouseId && input.warehouseId !== source.warehouse_id)) fail();
+        for (const move of moves) {
+          if (move.business_id !== row.businessId || move.transaction_date !== date || move.source_id !== result.id ||
+            move.source_type !== (openingStock ? 'opening' : 'stock') || move.catalog_item_id !== catalog) fail();
+        }
+        if (openingStock && (source.movement_type !== 'opening' || requested <= 0 || delta !== requested || input.amountMinor !== value)) fail();
+        if (row.commandType === 'stock.adjust' && (delta !== requested || source.movement_type !== (delta > 0 ? 'adjustment_in' : 'adjustment_out'))) fail();
+        if (row.commandType === 'stock.reconcile' && source.movement_type !== 'reconciliation') fail();
+        command = openingStock ? 'opening_stock' : row.commandType.replace('.', '_');
+        payload = { ...payload, catalog_item_id: await ref('catalog_item', catalog), warehouse_id: await ref('warehouse', source.warehouse_id),
+          quantity_milli: requested, reason: note };
+        if (destination) {
+          if (delta !== -requested || destination.warehouse_id === source.warehouse_id || destination.quantity_delta_milli !== -delta ||
+            destination.value_delta_minor !== -value || (input.destinationWarehouseId && input.destinationWarehouseId !== destination.warehouse_id)) fail();
+          payload.destination_warehouse_id = await ref('warehouse', destination.warehouse_id);
+          if (payload.destination_warehouse_id === payload.warehouse_id) fail();
+        } else if (delta > 0) {
+          const cost = integer(input.unitCostMinor ?? source.unit_cost_snapshot_minor);
+          if ((openingStock && source.unit_cost_snapshot_minor !== cost) || multiplyPriceByQuantity(cost, delta) !== value) fail();
+          payload.unit_cost_minor = cost;
+        }
+        if (command === 'stock_adjust' && input.reason !== undefined) payload.adjustment_kind = text(input.reason);
       } else if (row.commandType === 'capital.contribute') {
         command = 'owner_contribution'; payload = {...payload,financial_account_id:await ref('financial_account',input.financialAccountId),amount_minor:input.amountMinor};
+      } else if (row.commandType === 'opening.post' && input.entityType !== 'inventory') {
+        const type = text(input.entityType);
+        const id = uuid(result.id);
+        const reason = text(input.reason).trim();
+        const amount = integer(input.amountMinor, type === 'account' ? 0 : Number.MIN_SAFE_INTEGER);
+        if (!reason || result.totalMinor !== Math.abs(amount) || (amount === 0) !== (result.journalId === null)) fail();
+        if (Object.hasOwn(evidence.tables, 'opening_balances')) {
+          const opening = one('opening_balances', id);
+          if (rows('opening_balances').length !== 1 || opening.business_id !== row.businessId || opening.operation_id !== row.operationId ||
+            opening.entity_type !== type || opening.entity_id !== input.entityId || opening.warehouse_id !== '' || opening.quantity_milli !== 0 ||
+            opening.amount_minor !== amount || opening.reason !== reason || opening.transaction_date !== date || opening.journal_id !== result.journalId) fail();
+        }
+        if (type === 'account') {
+          command = 'opening_account';
+          payload = { ...payload, financial_account_id: await ref('financial_account', input.entityId), amount_minor: amount, reason };
+          bind('opening','opening',id);
+          add('opening',payload);
+        } else if (type === 'customer' || type === 'supplier') {
+          command = 'opening';
+          const party = await ref(type, input.entityId);
+          payload = { ...payload, party_type: type, party_id: party, amount_minor: amount, reason };
+          bind('document','opening',id);
+          add('document',{ ...blankDocument('opening',date,amount), party_type: type, party_id: party });
+        } else fail('unsupported');
+      } else if (row.commandType === `opening.settle:${input.openingBalanceId}`) {
+        command = 'opening_settlement';
+        if (result.openingBalanceId !== input.openingBalanceId) fail();
+        const reason = text(input.reason).trim();
+        if (!reason) fail();
+        payload = { ...payload, opening_id: await ref('opening', input.openingBalanceId), reason };
+      } else if (row.commandType === `payment.allocate:${input.paymentId}`) {
+        const journal = own('journal_entries')[0];
+        // An ordinary allocation has a different parent and no new payment.
+        if (journal?.source_type !== 'opening_advance_application') fail('unsupported');
+        command = 'advance_application';
+        payload = { ...payload, opening_id: await ref('opening', input.paymentId) };
       } else if (row.commandType === 'owner.adjust') {
         if (input.kind !== 'deposit' && input.kind !== 'withdrawal') fail('unsupported');
         command = input.kind === 'deposit' ? 'owner_contribution' : 'owner_withdrawal';
@@ -431,7 +624,8 @@ export class ProductionAdapter implements SyncDelivery {
         if (!input.partyId) fail('unsupported');
       } else fail('unsupported');
 
-      const paymentId = row.commandType === 'payment.post' || row.commandType === 'refund.post' ? result.id : result.paymentId;
+      const openingPayment = command === 'opening_settlement' || command === 'advance_application';
+      const paymentId = row.commandType === 'payment.post' || row.commandType === 'refund.post' || openingPayment ? result.id : result.paymentId;
       if (paymentId) {
         const payment = one('payments',paymentId);
         const child = evidence.descendants.find(value => object(value.result).id === paymentId);
@@ -439,11 +633,15 @@ export class ProductionAdapter implements SyncDelivery {
         if (payment.operation_id !== paymentOperation) fail();
         // Cash-sale generated note is represented by the compound operation.
         noText(payment,['method_reference']);
-        if (command !== 'cash_sale') noText(payment,['note']);
-        if (payment.payment_method !== (command === 'refund' ? 'other' : 'cash')) fail('unsupported');
+        if (command !== 'cash_sale' && !openingPayment) noText(payment,['note']);
+        if (payment.payment_method !== (command === 'refund' || command === 'advance_application' ? 'other' : 'cash')) fail('unsupported');
+        if (openingPayment && (payment.business_id !== row.businessId || payment.amount_minor !== result.totalMinor ||
+          payment.transaction_date !== date || payment.direction !== (payment.party_type === 'customer' ? 'in' : 'out'))) fail();
+        if (command === 'opening_settlement' && (payment.financial_account_id !== input.financialAccountId ||
+          payment.amount_minor !== input.amountMinor || payment.party_type !== result.partyType || payment.party_id !== result.partyId)) fail();
         if (command === 'refund' && (payment.party_type !== input.partyType || payment.direction !== (input.partyType === 'customer' ? 'out' : 'in'))) fail();
         const party = await nullableRef(text(payment.party_type),payment.party_id);
-        const account = await ref('financial_account',payment.financial_account_id);
+        const account = command === 'advance_application' ? null : await ref('financial_account',payment.financial_account_id);
         const allocations = rows('payment_allocations').filter(allocation => allocation.payment_id === paymentId);
         const wireAllocations: Row[] = [];
         for (const allocation of allocations) {
@@ -456,15 +654,28 @@ export class ProductionAdapter implements SyncDelivery {
           wireAllocations.push({document_id:cloudDoc,amount_minor:allocation.amount_minor});
         }
         bind('payment','payment',payment.id,paymentOperation);
-        add('payment',{kind:command === 'refund' ? 'refund' : payment.direction === 'in' ? 'receipt' : 'supplier_payment',party_type:party ? payment.party_type : null,
-          party_id:party,financial_account_id:account,opening_id:null,transaction_date:payment.transaction_date,amount_minor:payment.amount_minor});
-        if (command !== 'cash_sale') payload = {...payload,party_type:payment.party_type,party_id:party,financial_account_id:account,
+        add('payment',{kind:command === 'refund' || openingPayment ? command : payment.direction === 'in' ? 'receipt' : 'supplier_payment',party_type:party ? payment.party_type : null,
+          party_id:party,financial_account_id:account,opening_id:openingPayment ? payload.opening_id : null,transaction_date:payment.transaction_date,amount_minor:payment.amount_minor});
+        if (command !== 'cash_sale') payload = {...payload,party_type:payment.party_type,party_id:party,...(account === null ? {} : { financial_account_id: account }),
           amount_minor:payment.amount_minor,allocations:wireAllocations,...(command === 'refund' ? {opening_id:null} : {})};
       }
       if (command !== 'cash_sale' && evidence.descendants.length) fail('unsupported');
       const operationIds = [row.operationId,...coveredOperationIds];
       const journals = rows('journal_entries').filter(journal => operationIds.includes(text(journal.operation_id)));
-      if (journals.length !== (command === 'cash_sale' ? 2 : 1)) fail('unsupported');
+      const inventoryPosting = inventoryCommands.includes(command);
+      const isOpeningBalance = command === 'opening' || command === 'opening_account';
+      const needsNoJournal = (inventoryPosting && (command === 'stock_transfer' || result.totalMinor === 0)) ||
+        (isOpeningBalance && result.journalId === null);
+      const journalCount = command === 'cash_sale' ? 2 : needsNoJournal ? 0 : 1;
+      if (journals.length !== journalCount) fail('unsupported');
+      if ((isOpeningBalance || openingPayment) && journalCount === 1) {
+        const journal = journals[0]!;
+        const expectedSource = isOpeningBalance ? 'opening' : command === 'advance_application' ? 'opening_advance_application' : 'opening_settlement';
+        if (journal.id !== result.journalId || journal.business_id !== row.businessId || journal.source_id !== result.id ||
+          journal.source_type !== expectedSource || journal.transaction_date !== date) fail();
+      }
+      if (inventoryPosting && journals.some(journal => journal.source_id !== result.id || journal.transaction_date !== date ||
+        journal.source_type !== (openingStock ? 'opening' : 'stock') || (openingStock && journal.id !== result.journalId))) fail();
       if (command === 'account_transfer' && (journals[0]!.id !== result.journalId || journals[0]!.business_id !== row.businessId || journals[0]!.source_type !== command ||
         journals[0]!.source_id !== result.id || journals[0]!.transaction_date !== date)) fail();
       for (const journal of journals) {
@@ -476,7 +687,8 @@ export class ProductionAdapter implements SyncDelivery {
           const account = rows('financial_accounts').find(value => value.ledger_account_id === ledger.id);
           let key = text(ledger.system_key);
           if (account) key = 'cash';
-          else if (key === 'owner_capital' || (key === 'owner_drawings' && command === 'owner_withdrawal')) key = 'owner_equity';
+          else if (key === 'owner_capital' || (key === 'owner_drawings' && command === 'owner_withdrawal') ||
+            (key === 'opening_balance_equity' && (openingStock || isOpeningBalance))) key = 'owner_equity';
           else if (key === 'other_expense' && command === 'expense') key = 'expense';
           const party = line.party_id ? await ref(text(line.party_type),line.party_id) : null;
           const value = {account_key:key,party_type:line.party_type ?? null,party_id:party,financial_account_id:account ? await ref('financial_account',account.id) : null,
@@ -498,12 +710,29 @@ export class ProductionAdapter implements SyncDelivery {
       for (const movement of rows('stock_movements').filter(value => operationIds.includes(text(value.operation_id)))) {
         const catalog = await ref('catalog_item',movement.catalog_item_id); const warehouse = await ref('warehouse',movement.warehouse_id);
         const role = `stock:${catalog}:${warehouse}`; const key = `${role}:${text(movement.transaction_date)}`;
+        if (inventoryPosting) bind(role, 'stock_movement', uuid(movement.id));
         const current = stockEffects.get(key) ?? {role,values:{catalog_item_id:catalog,warehouse_id:warehouse,transaction_date:movement.transaction_date,quantity_delta_milli:0,value_delta_minor:0}};
         current.values.quantity_delta_milli = integer(current.values.quantity_delta_milli,Number.MIN_SAFE_INTEGER) + integer(movement.quantity_delta_milli,Number.MIN_SAFE_INTEGER);
         current.values.value_delta_minor = integer(current.values.value_delta_minor,Number.MIN_SAFE_INTEGER) + integer(movement.value_delta_minor,Number.MIN_SAFE_INTEGER);
         stockEffects.set(key,current);
       }
       for (const effect of stockEffects.values()) add(effect.role,effect.values);
+      if (inventoryPosting) {
+        payload.expected_movements = ordered([...stockEffects.values()]);
+        if (Object.hasOwn(evidence.tables, 'stock_balances')) {
+          const positions = await Promise.all(rows('stock_balances').map(async balance => {
+            if (balance.business_id !== row.businessId) fail();
+            const catalog = await ref('catalog_item', balance.catalog_item_id);
+            const warehouse = await ref('warehouse', balance.warehouse_id);
+            const role = `stock:${catalog}:${warehouse}`;
+            if (!stockEffects.has(`${role}:${date}`)) fail();
+            return { role, values: { catalog_item_id: catalog, warehouse_id: warehouse,
+              quantity_milli: integer(balance.quantity_milli), inventory_value_minor: integer(balance.inventory_value_minor) } };
+          }));
+          if (positions.length !== stockEffects.size) fail();
+          payload.expected_positions = ordered(positions);
+        }
+      }
       if (!docKind && row.commandType === 'capital.contribute' && !journals.some(journal => journal.id === result.id)) fail();
       // own() is intentionally evaluated to reject duplicate operation documents.
        if (docKind && own(docKind === 'invoice' ? 'invoices' : docKind === 'purchase' ? 'purchases' : docKind === 'expense' ? 'expenses' : docKind === 'sales_return' ? 'sales_returns' : 'purchase_returns').length !== 1) fail();

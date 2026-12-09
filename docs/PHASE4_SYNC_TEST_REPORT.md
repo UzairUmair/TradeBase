@@ -1,9 +1,11 @@
 # Phase 4 local validation and performance
 
 December 9, 2026. Branch `feature/sync-foundation` starts from `6dbf4ad`.
-Results apply to the current uncommitted Phase 4C source tree; hosted financial
-delivery is not activated. Independent financial and security reviews are retained
-under `docs/evidence/phase4b/`.
+The historical Phase 4C results below preserve the original test and
+network baselines. The current checkpoint records validation through
+migration 027, including the expanded inventory and opening fixtures.
+Hosted financial delivery remains gated. Independent financial and
+security reviews are retained under `docs/evidence/phase4b/`.
 
 ## Executed checks
 

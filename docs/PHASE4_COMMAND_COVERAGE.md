@@ -37,17 +37,16 @@ not certified as shared authoritative cloud reports by this change.
 
 ## Isolated adapter acceptance subset
 
-The loopback harness exercised synthetic business initialization, customer and
+The original loopback fixture exercised synthetic business initialization, customer and
 supplier creation, catalog creation, owner contribution, inventory purchase, supplier
 payment, credit invoice, allocated customer payment, expense, a restocked sales
 return, a cash-sale compound, historical customer refund and purchase return. It confirmed 15 outbox operations and 67 identity
 mappings, compared receipts/effects, retained a tampered-effect discrepancy, and
 recovered a lost response using the original operation ID. Local and PostgreSQL
 financial reports matched for the baseline slice and cash-sale follow-up.
-The additional load run confirmed 500 commands (100 each of catalog creation,
-invoice, payment, expense and capital contribution) across 1,500 loopback RPCs in
-about 270.6 seconds. It is a local PostgreSQL measurement, not a hosted or mobile
-performance result.
+The migration 024 checkpoint confirmed 19 operations with 76 persisted mappings.
+The optimized 500-command load used 1,000 loopback RPCs. See the current
+checkpoint for the stock and opening fixtures and the limits of the measurements.
 
 | Command family | Adapter state | Explicit limitations |
 | --- | --- | --- |
@@ -59,7 +58,9 @@ performance result.
 | Financial account creation and transfer | Exercised through `account.create` and `account.transfer` with migrations 023–024. A new bank account and the exact posted transfer journal reconcile | Transfer reversal and recovery projection remain pending |
 | Owner deposit and withdrawal | Exercised through `owner.adjust` against both the seeded cash account and a newly mapped bank account in isolated runs. Historical `capital.contribute` still exercised | Fresh-device notes and drawings projection are pending |
 | Sales returns and historical purchase returns | Exercised | Source-line identity compatibility retained; opening refund creation excluded from initial release |
-| Corrections, opening entries | Not established end-to-end | SQL or unit coverage does not establish adapter parity |
+| Stock and lookup creation | Opening inventory, increases, decreases, physical count, warehouse transfers, and separate variant stock through migrations 025 and 027 | Historical variant creates without frozen child and link evidence still require review. Zero-quantity opening inventory has no movement to deliver |
+| Opening balances and settlements | Migration 026 covers cash and bank balances, party debts and advances, cash settlements, and noncash advance application | Full fresh-device projection remains pending |
+| Corrections | Incomplete | Broader correction and reversal delivery remain pending |
 | Fresh-device recovery | Not supported as writable | Full documents, payments, inventory and sequence state are missing |
 
 Independent reviews are retained in [financial review](evidence/phase4b/financial-review.md)

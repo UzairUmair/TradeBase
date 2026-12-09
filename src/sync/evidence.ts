@@ -11,11 +11,11 @@ export interface OperationEvidence {
 
 const entityTables: Record<string, string> = {
   business: 'businesses', customer: 'customers', supplier: 'suppliers',
-  product: 'catalog_items', service: 'catalog_items', catalog: 'catalog_items', catalog_item: 'catalog_items',
+  product: 'catalog_items', service: 'catalog_items', catalog: 'catalog_items', catalog_item: 'catalog_items', product_variant: 'catalog_items',
   category: 'categories', unit: 'units', warehouse: 'warehouses',
   account: 'financial_accounts', financial_account: 'financial_accounts', account_transfer: 'account_transfers',
   invoice: 'invoices', purchase: 'purchases',
-  payment: 'payments', expense: 'expenses', sales_return: 'sales_returns',
+  payment: 'payments', opening: 'opening_balances', expense: 'expenses', sales_return: 'sales_returns',
   purchase_return: 'purchase_returns', quotation: 'quotations', journal: 'journal_entries',
 };
 
@@ -29,9 +29,15 @@ export async function capturePostingEvidence(tx: DatabaseTransaction, input: {
   };
   const table = entityTables[input.entityType];
   if (table) await read(table, table === 'businesses' ? 'id=?' : 'business_id=? AND id=?', ...(table === 'businesses' ? [input.entityId] : [input.businessId, input.entityId]));
+  if (input.entityType === 'product_variant') await read('catalog_variant_links', 'business_id=? AND child_catalog_item_id=?', input.businessId, input.entityId);
   await read('journal_entries', 'business_id=? AND operation_id=?', input.businessId, input.operationId);
   await read('journal_lines', 'business_id=? AND journal_entry_id IN (SELECT id FROM journal_entries WHERE business_id=? AND operation_id=?)', input.businessId, input.businessId, input.operationId);
   await read('stock_movements', 'business_id=? AND operation_id=?', input.businessId, input.operationId);
+  if (input.entityType === 'stock' || (input.entityType === 'opening' && tables.stock_movements!.length)) {
+    await read('stock_balances', `business_id=? AND EXISTS (SELECT 1 FROM stock_movements m
+      WHERE m.business_id=stock_balances.business_id AND m.catalog_item_id=stock_balances.catalog_item_id
+        AND m.warehouse_id=stock_balances.warehouse_id AND m.operation_id=?)`, input.businessId, input.operationId);
+  }
   // Journal reconciliation needs the posting-time ledger keys and cash links.
   // Reading today's chart could silently reinterpret a historical posting.
   await read('chart_of_accounts', 'business_id=? AND id IN (SELECT account_id FROM journal_lines WHERE business_id=? AND journal_entry_id IN (SELECT id FROM journal_entries WHERE business_id=? AND operation_id=?))', input.businessId, input.businessId, input.businessId, input.operationId);

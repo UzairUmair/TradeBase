@@ -27,7 +27,7 @@ const { SyncWorker } = require('../src/sync/worker');
 const { createOutboxStore } = require('../src/sync/store');
 const localDb = require('../src/database/client');
 const { createBusiness } = require('../src/services/businessService');
-const { createOrUpdateParty, createOrUpdateCatalogItem } = require('../src/services/masterDataService');
+const { createOrUpdateParty, createOrUpdateCatalogItem, createOrUpdateCategory, createOrUpdateUnit, createProductVariant } = require('../src/services/masterDataService');
 const { postPurchase } = require('../src/services/purchaseService');
 const { postInvoice } = require('../src/services/invoiceService');
 const { postPayment } = require('../src/services/paymentService');
@@ -35,10 +35,15 @@ const { postExpense } = require('../src/services/expenseService');
 const { postSalesReturn } = require('../src/services/salesReturnService');
 const { postRefund } = require('../src/services/refundService');
 const { postPurchaseReturn } = require('../src/services/purchaseReturnService');
+const { postOpeningBalance } = require('../src/services/openingBalanceService');
+const { settleOpeningBalance, consumeOpeningAdvance } = require('../src/services/openingSettlementService');
 const { recordOwnerContribution } = require('../src/services/capitalService');
 const { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } = require('../src/services/accountService');
 const { getFinancialReport } = require('../src/services/reportService');
 const { createProductionPersistence } = require('../src/sync/productionPersistence');
+const { postStockChange } = require('../src/services/stockService');
+const { createWarehouse } = require('../src/services/warehouseService');
+const { closeAccountingPeriod } = require('../src/services/accountingPeriodService');
 
 const pgPort = Number(process.env.TRADEBASE_SYNC_PG_PORT); const pgBin = process.env.TRADEBASE_SYNC_PG_BIN;
 const database = process.env.TRADEBASE_SYNC_PG_DB; const evidencePath = process.env.TRADEBASE_SYNC_EVIDENCE;
@@ -344,3 +349,387 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
       covered:['business initialization','device registration and local authority persistence','customer and supplier masters','product master','owner deposit and withdrawal','inventory purchase and supplier payment','credit invoice and customer payment','sales and purchase returns with duplicate catalog lines','customer refund from returned customer credit','expense','cash sale compound with covered child','lost post response recovery using the original operation ID','validated effects, retained discrepancy on tampered effect, immutable mappings','restart retention','exact local and PostgreSQL financial report totals including refund and supplier return'],
      load:loadEvidence,omitted:[loadEvidence?'':'100 invoice and 500 mixed load run (set TRADEBASE_SYNC_LOAD=1)','TLS and hosted network'].filter(Boolean)}; fs.writeFileSync(evidencePath,JSON.stringify(evidence,null,2)); process.stdout.write(`Financial sync evidence: ${JSON.stringify(evidence)}\n`);
 },process.env.TRADEBASE_SYNC_LOAD==='1'?600000:120000);
+
+test('opening inventory, fractional stock changes and warehouse transfers reconcile with PostgreSQL', async () => {
+  const stockWireStart = wire.length;
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  const business = await createBusiness({ name: 'Loopback stock parity' });
+  const base = { businessId: business.id, transactionDate: '2026-12-08' };
+  const cloudBusiness = sqlLiteral(business.id) + '::uuid';
+  // Create a separate business while reusing the synthetic authenticated fixture.
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${sqlLiteral(accountId)}::uuid,'sync-harness@example.invalid') on conflict do nothing;
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${sqlLiteral(accountId)}::uuid) on conflict do nothing;
+    insert into app_private.firebase_identities(project_id,subject,user_id) values('tradebase-5a52c','sync-harness-${accountId}',${sqlLiteral(accountId)}::uuid) on conflict do nothing;
+    insert into public.businesses(id,name,owner_user_id) values(${cloudBusiness},'Loopback stock parity',${sqlLiteral(accountId)}::uuid);
+    insert into public.business_members(business_id,user_id,role,active) values(${cloudBusiness},${sqlLiteral(accountId)}::uuid,'owner',true);`);
+  const signal = new AbortController().signal;
+  const registered = await callRpc('register_sync_device', {
+    p_business_id: business.id, p_registration_id: randomUUID(), p_label: 'stock integration fixture',
+  }, signal);
+  await callRpc('approve_sync_device_transfer', {
+    p_business_id: business.id, p_target_device_id: registered.deviceId,
+    p_expected_generation: Number(registered.generation), p_expected_frontier: Number(registered.frontier),
+  }, signal);
+  await localDb.inWriteTransaction(tx => tx.runAsync(`INSERT INTO sync_device_authority
+    (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active',?)`,
+  business.id, accountId, projectUrl, registered.deviceId, new Date().toISOString()));
+
+  const scope = { accountId, projectUrl };
+  const store = createOutboxStore(scope);
+  const adapter = createProductionAdapter({
+    scope, assertCurrent() {}, eligibleBusinesses: async () => [business.id], ...createProductionPersistence(), request: callRpc,
+  });
+  let now = Date.now();
+  const sync = () => new SyncWorker(store, adapter, { now: () => now, random: () => 0, leaseId: randomUUID }).run();
+  const status = id => read(tx => tx.getFirstAsync(
+    'SELECT status,attempt_count,last_error_code FROM sync_outbox WHERE business_id=? AND operation_id=?', business.id, id));
+  const mappings = () => read(tx => tx.getAllAsync(`SELECT entity_type,local_entity_id,cloud_entity_id,operation_id,child_role
+    FROM sync_entity_mappings WHERE business_id=? ORDER BY entity_type,local_entity_id`, business.id));
+  const findCloud = async (type, id) => {
+    const identity = (await mappings()).find(row => row.entity_type === type && row.local_entity_id === id);
+    expect(identity).toBeDefined();
+    return identity.cloud_entity_id;
+  };
+  const source = await read(tx => tx.getFirstAsync('SELECT id FROM warehouses WHERE business_id=? AND is_default=1', business.id));
+  const categoryOperationId = randomUUID();
+  const category = await createOrUpdateCategory(business.id, { name: 'Fixture inventory', kind: 'product' }, undefined, categoryOperationId);
+  const unitOperationId = randomUUID();
+  const unit = await createOrUpdateUnit(business.id, { name: 'Fixture pack unit', shortName: 'fpack' }, undefined, unitOperationId);
+  const destination = await createWarehouse({ ...base, operationId: randomUUID(), name: 'Back warehouse', address: 'Stock room', city: 'Lahore' });
+  const parentProduct = await createOrUpdateCatalogItem(business.id, {
+    itemType: 'product', name: 'Fractional stock fixture', categoryId: category, unitId: unit, tracksInventory: true,
+    purchasePriceMinor: 241, retailPriceMinor: 600,
+  });
+  const variantId = randomUUID();
+  const product = await createProductVariant(business.id, parentProduct, {
+    label: 'Small pack', sku: 'FIXTURE-SMALL-PACK', purchasePriceMinor: 137, retailPriceMinor: 400,
+  }, variantId);
+  const customer = await createOrUpdateParty(business.id, 'customer', { name: 'Stock fixture customer' });
+  now = Date.now();
+  await sync();
+  const stock = { ...base, catalogItemId: product, warehouseId: source.id };
+  const openingInput = {
+    ...base, operationId: randomUUID(), entityType: 'inventory', entityId: product, warehouseId: source.id,
+    quantityMilli: 2750, unitCostMinor: 137, amountMinor: 377, reason: 'Counted opening inventory',
+  };
+  const opening = await postOpeningBalance(openingInput);
+  expect(await postOpeningBalance(openingInput)).toEqual(opening);
+  now = Date.now();
+  loseNextPost = true;
+  await sync();
+  expect(await status(openingInput.operationId)).toMatchObject({ status: 'retry_scheduled', attempt_count: 1 });
+  now += 501;
+  await sync();
+  expect(await status(openingInput.operationId)).toMatchObject({ status: 'confirmed', attempt_count: 2 });
+  const openingWire = wire.slice(stockWireStart).filter(row => row.operationId === openingInput.operationId);
+  expect(openingWire.filter(row => row.rpc === 'sync_post_command')).toMatchObject([{ status: 'connection_lost' }]);
+  expect(openingWire.filter(row => row.rpc === 'sync_command_receipt')).toHaveLength(2);
+
+  const added = { ...stock, operationId: randomUUID(), mode: 'adjust', reason: 'found', quantityMilli: 750, unitCostMinor: 155, note: 'Found extra units' };
+  const removed = { ...stock, operationId: randomUUID(), mode: 'adjust', reason: 'damaged', quantityMilli: -625, note: 'Damaged units' };
+  const counted = { ...stock, operationId: randomUUID(), mode: 'reconcile', quantityMilli: 3125, note: 'Physical shelf recount' };
+  const transfer = { ...stock, operationId: randomUUID(), mode: 'transfer', destinationWarehouseId: destination.id, quantityMilli: 1125, note: 'Move to back warehouse' };
+  for (const [input, value] of [[added, 116], [removed, 88], [counted, 34], [transfer, 158]]) {
+    expect(await postStockChange(input)).toMatchObject({ totalMinor: value });
+  }
+  const saleId = randomUUID();
+  await postInvoice({ ...base, operationId: saleId, customerId: customer, warehouseId: destination.id,
+    items: [{ catalogItemId: product, quantityMilli: 375, unitPriceMinor: 400 }] });
+  now = Date.now();
+  await sync();
+  const stockOperationIds = [openingInput.operationId, added.operationId, removed.operationId, counted.operationId, transfer.operationId];
+  for (const id of [categoryOperationId, unitOperationId, variantId, ...stockOperationIds, saleId]) {
+    const state = await status(id);
+    if (state?.status !== 'confirmed') {
+      const issues = await read(tx => tx.getAllAsync('SELECT code,details_json FROM sync_reconciliation_issues WHERE operation_id=?', id));
+      throw new Error(`Stock operation did not reconcile: ${JSON.stringify({ id, state, issues, wire: wire.slice(stockWireStart) })}`);
+    }
+  }
+
+  const cloudProduct = await findCloud('catalog_item', product);
+  const cloudParentProduct = await findCloud('catalog_item', parentProduct);
+  const cloudCategory = await findCloud('category', category);
+  const cloudUnit = await findCloud('unit', unit);
+  const serverReferences = JSON.parse(query(`select jsonb_build_object('category',c.name,'unit',u.short_name,
+    'products',(select count(*) from public.catalog_items i where i.business_id=c.business_id and i.category_id=c.id and i.unit_id=u.id
+      and i.id in (${sqlLiteral(cloudProduct)}::uuid,${sqlLiteral(cloudParentProduct)}::uuid)))
+    from public.categories c join public.units u on u.business_id=c.business_id
+    where c.business_id=${cloudBusiness} and c.id=${sqlLiteral(cloudCategory)}::uuid and u.id=${sqlLiteral(cloudUnit)}::uuid`));
+  expect(serverReferences).toEqual({ category: 'Fixture inventory', unit: 'fpack', products: 2 });
+  expect(cloudParentProduct).not.toBe(cloudProduct);
+  const cloudVariantLink = await findCloud('catalog_variant_link', product);
+  expect(cloudVariantLink).not.toBe(cloudProduct);
+  const serverVariant = JSON.parse(query(`select jsonb_build_object('id',id,'parent',parent_catalog_item_id,'child',child_catalog_item_id,'label',label)
+    from public.catalog_variant_links where business_id=${cloudBusiness} and child_catalog_item_id=${sqlLiteral(cloudProduct)}::uuid`));
+  expect(serverVariant).toEqual({ id: cloudVariantLink, parent: cloudParentProduct, child: cloudProduct, label: 'Small pack' });
+  expect(query(`select count(*) from public.stock_movements where business_id=${cloudBusiness} and catalog_item_id=${sqlLiteral(cloudParentProduct)}::uuid`)).toBe('0');
+  const cloudSource = await findCloud('warehouse', source.id);
+  const cloudDestination = await findCloud('warehouse', destination.id);
+  expect(cloudSource).not.toBe(cloudDestination);
+  const cloudCustomer = await findCloud('customer', customer);
+  const localBalance = await getFinancialReport(business.id, '2026-12-01', '2026-12-31');
+  expect(localBalance).toMatchObject({
+    closingCashMinor: 0, inventoryValueMinor: 386, revenueMinor: 300, expenseMinor: 141,
+    profitMinor: 159, assetsMinor: 536, liabilitiesMinor: 0, equityMinor: 536, debitMinor: 818, creditMinor: 818,
+    partyBalances: [{ partyType: 'customer', partyId: customer, accountKey: 'accounts_receivable', balanceMinor: 150 }],
+  });
+
+  const serverPositions = JSON.parse(query(`select jsonb_object_agg(warehouse_id,jsonb_build_object('quantityMilli',quantity_milli,'valueMinor',inventory_value_minor))
+    from public.stock_balances where business_id=${cloudBusiness} and catalog_item_id=${sqlLiteral(cloudProduct)}::uuid`));
+  expect(serverPositions).toEqual({
+    [cloudSource]: { quantityMilli: 2000, valueMinor: 281 },
+    [cloudDestination]: { quantityMilli: 750, valueMinor: 105 },
+  });
+  expect(localBalance.stocks).toEqual(expect.arrayContaining([
+    { productId: product, warehouseId: source.id, ...serverPositions[cloudSource] },
+    { productId: product, warehouseId: destination.id, ...serverPositions[cloudDestination] },
+  ]));
+  expect(localBalance.stocks).toHaveLength(2);
+  const serverLedger = JSON.parse(query(`select jsonb_object_agg(account_key,jsonb_build_array(debit,credit)) from (
+    select l.account_key,sum(l.debit_minor) as debit,sum(l.credit_minor) as credit
+    from public.journal_entries j join public.journal_lines l on l.business_id=j.business_id and l.journal_entry_id=j.id
+    where j.business_id=${cloudBusiness} and j.state='posted' group by l.account_key
+  ) ledger`));
+  const localLedger = Object.fromEntries(localBalance.trialBalance.filter(row => row.debitMinor || row.creditMinor)
+    .map(row => [row.key === 'opening_balance_equity' ? 'owner_equity' : row.key, [row.debitMinor, row.creditMinor]]));
+  expect(serverLedger).toEqual(localLedger);
+  expect(query(`select party_id from public.journal_lines where business_id=${cloudBusiness} and account_key='accounts_receivable'`)).toBe(cloudCustomer);
+  expect(query(`select count(*) from public.journal_entries where business_id=${cloudBusiness} and operation_id=${sqlLiteral(transfer.operationId)}::uuid`)).toBe('0');
+
+  const serverMovements = JSON.parse(query(`select jsonb_object_agg(id,jsonb_build_object(
+    'operationId',operation_id,'warehouseId',warehouse_id,'catalogId',catalog_item_id,
+    'quantity',quantity_delta_milli,'value',value_delta_minor))
+    from public.stock_movements where business_id=${cloudBusiness}`));
+  const localMovements = await read(tx => tx.getAllAsync(`SELECT id,operation_id,warehouse_id,quantity_delta_milli,value_delta_minor
+    FROM stock_movements WHERE business_id=? AND catalog_item_id=? ORDER BY created_at,id`, business.id, product));
+  expect(localMovements).toHaveLength(7);
+  expect(Object.keys(serverMovements)).toHaveLength(7);
+  const movementMappings = (await mappings()).filter(row => row.entity_type === 'stock_movement' && stockOperationIds.includes(row.operation_id));
+  expect(movementMappings).toHaveLength(6);
+  for (const mapping of movementMappings) {
+    const local = localMovements.find(row => row.id === mapping.local_entity_id);
+    const warehouseId = local.warehouse_id === source.id ? cloudSource : cloudDestination;
+    expect(mapping.child_role).toBe(`stock:${cloudProduct}:${warehouseId}`);
+    expect(serverMovements[mapping.cloud_entity_id]).toEqual({
+      operationId: mapping.operation_id, warehouseId, catalogId: cloudProduct,
+      quantity: local.quantity_delta_milli, value: local.value_delta_minor,
+    });
+  }
+  const transferMoves = localMovements.filter(row => row.operation_id === transfer.operationId);
+  expect(transferMoves).toEqual(expect.arrayContaining([
+    expect.objectContaining({ warehouse_id: source.id, quantity_delta_milli: -1125, value_delta_minor: -158 }),
+    expect.objectContaining({ warehouse_id: destination.id, quantity_delta_milli: 1125, value_delta_minor: 158 }),
+  ]));
+
+  const preparedRow = await read(tx => tx.getFirstAsync(
+    'SELECT prepared_json FROM sync_prepared_commands WHERE business_id=? AND operation_id=?', business.id, openingInput.operationId));
+  const preparedOpening = JSON.parse(preparedRow.prepared_json);
+  const openingArgs = {
+    business_id: business.id, operation_id: openingInput.operationId,
+    command: preparedOpening.command, payload: preparedOpening.payload, envelope: preparedOpening.envelope,
+  };
+  const sealed = await callRpc('sync_command_receipt', {
+    business_id: business.id, operation_id: openingInput.operationId, device_id: registered.deviceId, device_generation: 1,
+  }, signal);
+  expect(await callRpc('sync_post_command', openingArgs, signal)).toEqual(sealed);
+  const duplicateOpeningId = randomUUID();
+  await expect(postOpeningBalance({ ...openingInput, operationId: duplicateOpeningId })).rejects.toThrow(/already/i);
+  await expect(callRpc('sync_post_command', {
+    ...openingArgs, operation_id: duplicateOpeningId,
+    envelope: { ...openingArgs.envelope, operationId: duplicateOpeningId, bindings: [] },
+  }, signal)).rejects.toThrow(/opening stock/i);
+
+  const insufficientId = randomUUID();
+  await expect(postStockChange({ ...removed, operationId: insufficientId, quantityMilli: -2001 })).rejects.toThrow(/available stock/i);
+  const adjustmentRow = await read(tx => tx.getFirstAsync(
+    'SELECT prepared_json FROM sync_prepared_commands WHERE business_id=? AND operation_id=?', business.id, removed.operationId));
+  const preparedAdjustment = JSON.parse(adjustmentRow.prepared_json);
+  const rejectedArgs = {
+    business_id: business.id, operation_id: insufficientId, command: preparedAdjustment.command,
+    payload: { ...preparedAdjustment.payload, quantity_milli: -2001 },
+    envelope: { ...preparedAdjustment.envelope, operationId: insufficientId, bindings: [] },
+  };
+  await expect(callRpc('sync_post_command', rejectedArgs, signal)).rejects.toThrow(/insufficient stock/i);
+  const stockConflictId = randomUUID();
+  await expect(callRpc('sync_post_command', {
+    ...rejectedArgs, operation_id: stockConflictId,
+    payload: {
+      ...preparedAdjustment.payload,
+      quantity_milli: -100,
+      expected_movements: preparedAdjustment.payload.expected_movements.map(effect => ({
+        ...effect, values: { ...effect.values, quantity_delta_milli: -100, value_delta_minor: -15 },
+      })),
+    },
+    envelope: { ...rejectedArgs.envelope, operationId: stockConflictId },
+  }, signal)).rejects.toThrow(/stock effects differ/i);
+  const stockPositionConflictId = randomUUID();
+  expect(preparedAdjustment.payload.expected_positions).toHaveLength(1);
+  await expect(callRpc('sync_post_command', {
+    ...rejectedArgs, operation_id: stockPositionConflictId,
+    payload: {
+      ...preparedAdjustment.payload,
+      quantity_milli: -100,
+      expected_movements: preparedAdjustment.payload.expected_movements.map(effect => ({
+        ...effect, values: { ...effect.values, quantity_delta_milli: -100, value_delta_minor: -14 },
+      })),
+      expected_positions: preparedAdjustment.payload.expected_positions.map(position => ({
+        ...position, values: { ...position.values, quantity_milli: 1900, inventory_value_minor: 268 },
+      })),
+    },
+    envelope: { ...rejectedArgs.envelope, operationId: stockPositionConflictId },
+  }, signal)).rejects.toThrow(/stock positions differ/i);
+
+  const lockedDate = '2026-12-09';
+  const lockedId = randomUUID();
+  await closeAccountingPeriod({ businessId: business.id, operationId: randomUUID(), startDate: lockedDate, endDate: lockedDate,
+    authorityName: 'Fixture owner', reason: 'Close stock fixture period', confirmation: `CLOSE ${lockedDate} ${lockedDate}` });
+  query(`insert into public.accounting_periods(business_id,start_date,end_date,status,reason,actor_user_id)
+    values(${cloudBusiness},'${lockedDate}','${lockedDate}','closed','Close stock fixture period',${sqlLiteral(accountId)}::uuid)`);
+  await expect(postStockChange({ ...added, operationId: lockedId, transactionDate: lockedDate })).rejects.toThrow(/closed/i);
+  await expect(callRpc('sync_post_command', {
+    ...rejectedArgs, operation_id: lockedId,
+    payload: { ...preparedAdjustment.payload, transaction_date: lockedDate, quantity_milli: -1 },
+    envelope: { ...rejectedArgs.envelope, operationId: lockedId },
+  }, signal)).rejects.toThrow(/closed/i);
+  const rejectedSql = [duplicateOpeningId, insufficientId, stockConflictId, stockPositionConflictId, lockedId]
+    .map(id => sqlLiteral(id) + '::uuid').join(',');
+  expect(query(`select count(*) from public.operations where business_id=${cloudBusiness} and id in (${rejectedSql})`)).toBe('0');
+  expect(query(`select count(*) from public.stock_movements where business_id=${cloudBusiness}`)).toBe('7');
+  expect(JSON.parse(query(`select jsonb_object_agg(warehouse_id,jsonb_build_object('quantityMilli',quantity_milli,'valueMinor',inventory_value_minor))
+    from public.stock_balances where business_id=${cloudBusiness} and catalog_item_id=${sqlLiteral(cloudProduct)}::uuid`))).toEqual(serverPositions);
+  for (const id of [duplicateOpeningId, insufficientId, lockedId]) expect(await status(id)).toBeNull();
+
+  const beforeReopen = await mappings();
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  expect(await mappings()).toEqual(beforeReopen);
+  expect(await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).toEqual(localBalance);
+  const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
+  evidence.stock = { stockOperations: stockOperationIds.length, stockMovementMappings: movementMappings.length,
+    ledgerDebitsMinor: localBalance.debitMinor, ledgerCreditsMinor: localBalance.creditMinor,
+    stockPositions: Object.values(serverPositions), confirmedAfterRestart: true, stockRejectedCases: 5,
+    lostPostRecovered: true, duplicateOpeningReplay: true, distinctVariantIdentity: true, mappedCatalogReferences: 2 };
+  fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
+  process.stdout.write(`Stock parity evidence: ${JSON.stringify(evidence.stock)}\n`);
+}, 120000);
+
+test('opening balances, debt settlements and noncash advance applications preserve financial parity', async () => {
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  const business = await createBusiness({ name: 'Loopback opening balances' });
+  const openingBusiness = sqlLiteral(business.id) + '::uuid';
+  const openingActor = sqlLiteral(accountId) + '::uuid';
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${openingActor},'sync-harness@example.invalid') on conflict do nothing;
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${openingActor}) on conflict do nothing;
+    insert into app_private.firebase_identities(project_id,subject,user_id)
+      values('tradebase-5a52c','sync-harness-${accountId}',${openingActor}) on conflict do nothing;
+    insert into public.businesses(id,name,owner_user_id) values(${openingBusiness},'Loopback opening balances',${openingActor});
+    insert into public.business_members(business_id,user_id,role,active) values(${openingBusiness},${openingActor},'owner',true);`);
+  const signal = new AbortController().signal;
+  const registered = await callRpc('register_sync_device', { p_business_id: business.id, p_registration_id: randomUUID(), p_label: 'Opening balance fixture' }, signal);
+  const deviceId = registered.deviceId;
+  await callRpc('approve_sync_device_transfer', { p_business_id: business.id, p_target_device_id: deviceId,
+    p_expected_generation: Number(registered.generation), p_expected_frontier: Number(registered.frontier) }, signal);
+  await localDb.inWriteTransaction(tx => tx.runAsync(`INSERT INTO sync_device_authority
+    (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active',?)`,
+    business.id, accountId, projectUrl, deviceId, new Date().toISOString()));
+  const scope = { accountId, projectUrl };
+  const store = createOutboxStore(scope);
+  const adapter = createProductionAdapter({ scope, assertCurrent() {}, eligibleBusinesses: async () => [business.id],
+    ...createProductionPersistence(), request: callRpc });
+  let now = Date.now();
+  const worker = () => new SyncWorker(store, adapter, { now: () => now, random: () => 0, leaseId: randomUUID, maxOperations: 20 });
+  const date = '2026-12-08';
+  const base = { businessId: business.id, transactionDate: date };
+  const cash = await read(tx => tx.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=? AND is_default=1', business.id));
+  const unit = await read(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', business.id));
+  const bank = await createFinancialAccount({ ...base, operationId: randomUUID(), name: 'Opening bank', type: 'bank' });
+  const wallet = await createFinancialAccount({ ...base, operationId: randomUUID(), name: 'Opening wallet', type: 'wallet' });
+  const customer = await createOrUpdateParty(business.id, 'customer', { name: 'Prior customer debtor' });
+  const supplier = await createOrUpdateParty(business.id, 'supplier', { name: 'Prior supplier creditor' });
+  const creditCustomer = await createOrUpdateParty(business.id, 'customer', { name: 'Opening customer advance' });
+  const creditSupplier = await createOrUpdateParty(business.id, 'supplier', { name: 'Opening supplier advance' });
+  const zeroCustomer = await createOrUpdateParty(business.id, 'customer', { name: 'Prior customer zero balance' });
+  const service = await createOrUpdateCatalogItem(business.id, { itemType: 'service', name: 'Opening fixture service', unitId: unit.id, tracksInventory: false });
+  const product = await createOrUpdateCatalogItem(business.id, { itemType: 'product', name: 'Opening fixture stock', unitId: unit.id, tracksInventory: true });
+  await worker().run();
+
+  const openingInput = (entityType, entityId, amountMinor, reason) => ({
+    ...base, operationId: randomUUID(), entityType, entityId, amountMinor, reason,
+  });
+  const cashInput = openingInput('account', cash.id, 1600, 'Opening cash count');
+  const cashOpening = await postOpeningBalance(cashInput);
+  const walletOpening = openingInput('account', wallet.id, 0, 'Empty opening wallet');
+  const zeroPartyOpening = openingInput('customer', zeroCustomer, 0, 'Zero historical debt');
+  await postOpeningBalance(openingInput('account', bank.id, 4000, 'Opening bank statement'));
+  expect((await postOpeningBalance(walletOpening)).journalId).toBeNull();
+  expect((await postOpeningBalance(zeroPartyOpening)).journalId).toBeNull();
+  const customerOpening = await postOpeningBalance(openingInput('customer', customer, 350, 'Opening receivable'));
+  const supplierOpening = await postOpeningBalance(openingInput('supplier', supplier, 200, 'Opening payable'));
+  const customerAdvance = await postOpeningBalance(openingInput('customer', creditCustomer, -120, 'Opening customer credit'));
+  const supplierAdvance = await postOpeningBalance(openingInput('supplier', creditSupplier, -80, 'Opening supplier credit'));
+  const settling = (openingBalanceId, financialAccountId, amountMinor, reason) => ({
+    ...base, operationId: randomUUID(), openingBalanceId, financialAccountId, amountMinor, reason,
+  });
+  const receiveOpening = settling(customerOpening.id, cash.id, 130, 'Historical receivable payment');
+  const payOpening = settling(supplierOpening.id, cash.id, 75, 'Historical payable payment');
+  await settleOpeningBalance(receiveOpening);
+  await settleOpeningBalance(payOpening);
+  const invoice = await postInvoice({ ...base, operationId: randomUUID(), customerId: creditCustomer,
+    items: [{ catalogItemId: service, quantityMilli: 1000, unitPriceMinor: 200 }] });
+  const purchase = await postPurchase({ ...base, operationId: randomUUID(), supplierId: creditSupplier,
+    items: [{ catalogItemId: product, quantityMilli: 1000, unitCostMinor: 100 }] });
+  const useCustomerCredit = { ...settling(customerAdvance.id, cash.id, 70, 'Use customer opening advance'), documentId: invoice.id };
+  const useSupplierCredit = { ...settling(supplierAdvance.id, bank.id, 30, 'Use supplier opening advance'), documentId: purchase.id };
+  await consumeOpeningAdvance(useCustomerCredit);
+  await consumeOpeningAdvance(useSupplierCredit);
+  expect(await postOpeningBalance(cashInput)).toEqual(cashOpening);
+  const queued = () => read(tx => tx.getAllAsync('SELECT operation_id,status,last_error_code FROM sync_outbox WHERE business_id=? ORDER BY local_sequence', business.id));
+  loseNextPost = true;
+  await worker().run();
+  expect((await queued()).find(row => row.operation_id === cashInput.operationId)).toMatchObject({ status: 'retry_scheduled' });
+  now += 501;
+  await worker().run();
+  const remaining = (await queued()).filter(row => row.status !== 'confirmed');
+  if (remaining.length) {
+    const issues = await read(tx => tx.getAllAsync('SELECT operation_id,code,details_json FROM sync_reconciliation_issues WHERE business_id=?', business.id));
+    throw new Error(`Opening balance delivery discrepancy: ${JSON.stringify({ remaining, issues, last: wire.slice(-5) })}`);
+  }
+  expect(wire.filter(entry => entry.operationId === cashInput.operationId && entry.rpc === 'sync_post_command')).toHaveLength(1);
+  const openingReceiptArgs = { business_id: business.id, operation_id: cashInput.operationId, device_id: deviceId, device_generation: 1 };
+  const receipt = await callRpc('sync_command_receipt', openingReceiptArgs, signal);
+  expect(await callRpc('sync_post_command', { business_id: business.id, operation_id: cashInput.operationId,
+    command: receipt.command, payload: receipt.payload, envelope: receipt.envelope }, signal)).toEqual(receipt);
+
+  const report = await getFinancialReport(business.id, '2026-12-01', '2026-12-31');
+  expect(report).toMatchObject({ closingCashMinor: 5655, inventoryValueMinor: 100, assetsMinor: 6155,
+    liabilitiesMinor: 245, equityMinor: 5910, profitMinor: 200, debitMinor: 6955, creditMinor: 6955 });
+  const ledger = JSON.parse(query(`select jsonb_object_agg(account_key,jsonb_build_object('debit',debit,'credit',credit))
+    from (select l.account_key,sum(l.debit_minor) debit,sum(l.credit_minor) credit from public.journal_lines l
+      join public.journal_entries j on j.business_id=l.business_id and j.id=l.journal_entry_id
+      where l.business_id=${openingBusiness} and j.state='posted' group by l.account_key) x`));
+  const localLedger = {};
+  for (const line of report.trialBalance.filter(line => line.debitMinor !== 0 || line.creditMinor !== 0)) {
+    const key = line.key === 'opening_balance_equity' ? 'owner_equity' : line.key === 'cash' || line.key.startsWith('financial_') ? 'cash' : line.key;
+    const balance = localLedger[key] ?? { debit: 0, credit: 0 };
+    localLedger[key] = { debit: balance.debit + line.debitMinor, credit: balance.credit + line.creditMinor };
+  }
+  expect(ledger).toEqual(localLedger);
+  expect(query(`select count(*) from public.journal_entries where business_id=${openingBusiness}`)).toBe('12');
+  expect(query(`select count(*) from public.payments where business_id=${openingBusiness} and opening_id is not null`)).toBe('4');
+  const zeroIds = [walletOpening.operationId, zeroPartyOpening.operationId].map(id => sqlLiteral(id) + '::uuid').join(',');
+  expect(query(`select count(*) from public.journal_entries where business_id=${openingBusiness} and operation_id in (${zeroIds})`)).toBe('0');
+  expect(query(`select count(*) from public.operations where business_id=${openingBusiness} and id in (${zeroIds})`)).toBe('2');
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  expect(await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).toEqual(report);
+  expect((await queued()).every(row => row.status === 'confirmed')).toBe(true);
+  const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
+  evidence.openingBalances = { openingEntries: 8, cashSettlements: 2, advanceApplications: 2, journalCount: 12,
+    reportParity: true, restartParity: true, lostResponseRecovered: true, exactReplay: true };
+  fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
+  process.stdout.write(`Opening balance parity evidence: ${JSON.stringify(evidence.openingBalances)}\n`);
+}, 120000);

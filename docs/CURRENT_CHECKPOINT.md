@@ -1,5 +1,37 @@
 # Current development checkpoint
 
+## Inventory and opening delivery
+
+The starting branch and remote matched `6c3688a`. Migrations 025–027
+extend the existing receipt executor to inventory, opening balances,
+warehouses, variants, categories and units. New stock captures freeze
+the resulting inventory positions. PostgreSQL computes movements using
+its own quantity and cost rules and rolls back when an expected movement
+or position differs. Older stock captures compare movements and journals.
+Historical variant creates that lack frozen product and link evidence and
+zero-quantity inventory openings remain queued for review.
+
+The three file-backed SQLite and isolated PostgreSQL integration fixtures
+passed. The stock fixture confirmed five inventory commands with six
+movement mappings. The two warehouse balances were 2,000 quantity milli
+at 281 minor units and 750 at 105. The fixture covered independent variant
+stock, mapped warehouse and lookup records, five rejected postings,
+immutable replay and restart. The opening fixture confirmed eight opening
+entries, two cash settlements and two advance applications. Its 12
+posted journals, full trial balance and financial report totals agreed.
+Both new fixtures recovered a lost response using the original operation ID.
+
+The financial receipt transport now enforces a 1 MiB decoded byte limit
+while reading. It cancels the stream on overflow or account/attempt changes.
+Eight focused tests cover bounded consumption. The application regression
+passed 556 tests across 46 suites. TypeScript, Expo lint, web export, six
+SQLite schema checks, and all 30 PostgreSQL suites through 027 passed.
+
+The next command work is mapped master updates and lifecycle operations.
+Authoritative numbering, incremental production projection, writable
+recovery, hosted attachment delivery, pilot authorization and native
+acceptance remain open. Hosted eligibility stays disabled.
+
 ## Codex handover — December 9, 2026
 
 The inherited worktree contained 48 tracked changes and 32 untracked files,

@@ -36,5 +36,7 @@ add command receipts, device and feed snapshots, supported session revocation,
 the device write fence, and versioned document line identities. Migrations
 020–021 preserve historical posting order and prepared receipt compatibility.
 Migrations 022–024 add receipt delivery for owner adjustments, financial-account
-creation, and account transfers. The hosted rollout remains gated pending
+creation, and account transfers. Migrations 025–027 add inventory postings,
+warehouse and variant creation, opening entries and settlement, and category
+and unit creation. The hosted rollout remains gated pending
 migration history reconciliation and pilot approval.
