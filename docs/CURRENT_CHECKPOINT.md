@@ -87,7 +87,16 @@ across the transfer. The exact debit and credit sides reconcile before local
 confirmation. The migration 024 suite passed all 30 isolated PostgreSQL suites.
 The loopback harness confirmed 19 operations and retained 76 mappings after
 restart. It used 41 RPCs and preserved lost-response recovery and discrepancy
-handling. The application suite passed 548 tests across 45 suites.
+handling. The application suite passed 548 tests across 45 suites. The transfer
+checkpoint was published as `c7722c1`.
+
+The corrected 500-command loopback load passed on the migration 023
+checkpoint. It issued 1,000 RPCs and transferred 667,984 request-body bytes and
+2,684,148 response-body bytes in 290.3 seconds. The previously recorded
+three-request path used 1,500 RPCs with the same command mix. The rerun
+followed an initial harness timeout and corrected the expected distinct line
+count for the extra invoices. The load evidence covers a disposable local
+database. Hosted and mobile traffic measurements remain pending.
 
 Continue with stock and opening-entry delivery. The next stock adapter should
 start from the existing `stockService` outbox inputs, frozen stock movements,
