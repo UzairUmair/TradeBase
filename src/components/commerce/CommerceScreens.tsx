@@ -16,6 +16,7 @@ import { newUuid } from '@/database/ids';
 import { priceDocumentEntry } from '@/domain/money/documentEntry';
 import { parseMinorUnits } from '@/domain/money';
 import { mergeCatalogSelection } from '@/domain/money/catalogSelection';
+import { DomainError } from '@/domain/errors';
 import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { postInvoice } from '@/services/invoiceService';
@@ -143,7 +144,13 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
       toast.success('Saved on this device');
       if (quotation) router.replace(`/quotations/${result.id}` as Href);
       else router.replace({ pathname: pos ? '/pos/receipt' : '/invoices/success', params: { id: result.id } } as Href);
-    } catch (cause) { setError(`${progress.current.document ? progress.current.paymentDone ? 'Saved on this device. Retry to reload. ' : 'Bill saved on this device. Payment still needs to be recorded; retry to finish. ' : ''}${cause instanceof PaymentPlanError ? t(`commerceV2:errors.${cause.code}`) : cause instanceof Error ? cause.message : 'Could not save document.'}`); }
+    } catch (cause) {
+      if (cause instanceof DomainError && cause.code === 'DOCUMENT_NUMBER_AUTHORITY_REQUIRED') {
+        setError(t('common:documentNumberUnavailable'));
+      } else {
+        setError(`${progress.current.document ? progress.current.paymentDone ? 'Saved on this device. Retry to reload. ' : 'Bill saved on this device. Payment still needs to be recorded; retry to finish. ' : ''}${cause instanceof PaymentPlanError ? t(`commerceV2:errors.${cause.code}`) : cause instanceof Error ? cause.message : 'Could not save document.'}`);
+      }
+    }
     finally { busy.current = false; setSaving(false); }
   };
   return <Page title={pos ? t('nav:items.pos') : quotation ? t('nav:create.newQuotation') : t('nav:create.newInvoice')} footer={<StickyFooter summary={<><AppText variant="caption">{t('commerceV2:total')}</AppText><AppText variant="bodyMedium">{Number.isFinite(total) ? money(total) : '—'}</AppText></>}><AppButton label={hasPosted ? t('commerceV2:retrySave') : t(quotation ? 'commerceV2:saveQuotation' : 'commerceV2:saveBill')} loading={saving} disabled={!items.length || quickItem} onPress={save} /></StickyFooter>}>

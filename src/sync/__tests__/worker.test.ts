@@ -57,6 +57,24 @@ test('repeated triggers share one flight and upload at most twenty commands per 
   const f = fixture(); f.store.claim.mockReset().mockResolvedValue(f.row);
   const a = f.worker.run(); expect(f.worker.run()).toBe(a); await a;
   expect(f.delivery.upload).toHaveBeenCalledTimes(20);
+  expect(f.worker.needsAnotherBatch()).toBe(true);
+});
+
+test('a transient reservation failure schedules a retry without polling full ranges', async () => {
+  const f = fixture();
+  let now = 1000;
+  const replenish = jest.fn().mockResolvedValueOnce(30_000).mockResolvedValue(undefined);
+  const worker = new SyncWorker(f.store, { ...f.delivery, replenishNumberReservations: replenish }, {
+    now: () => now, random: () => 0, leaseId: () => 'lease',
+  });
+  await worker.run();
+  expect(worker.nextNumberRetryDelay()).toBe(30_000);
+  await worker.run();
+  expect(replenish).toHaveBeenCalledTimes(1);
+  now += 30_000;
+  await worker.run();
+  expect(replenish).toHaveBeenCalledTimes(2);
+  expect(worker.nextNumberRetryDelay()).toBeNull();
 });
 
 test('scheduler coalesces commit bursts, pauses on background and resumes without polling', async () => {

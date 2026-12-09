@@ -14,11 +14,19 @@ export interface OperationEvidence {
 export interface ReceiptEffect { role: string; values: Row }
 export interface IdentityBinding { role: string; entityType: string; localId: string }
 export interface EntityMapping extends IdentityBinding { cloudId: string; operationId: string }
+export interface DocumentNumberClaim {
+  schemaVersion: 1;
+  reservationId: string;
+  numberValue: string;
+  documentNumber: string;
+  documentType: 'invoice' | 'purchase';
+}
 export interface PreparedSyncCommand {
   command: string; payload: Row; envelope: Row;
   expectedEffects: ReceiptEffect[];
   bindings: (IdentityBinding & { operationId: string })[];
   coveredOperationIds: string[];
+  numberClaim?: DocumentNumberClaim;
 }
 export interface ProductionReceipt extends SyncReceipt {
   receiptVersion: 1 | 2;
@@ -26,6 +34,7 @@ export interface ProductionReceipt extends SyncReceipt {
   entityMappings: EntityMapping[];
   /** Authoritative shadow records; accepting these does not hydrate local financial tables. */
   serverRecords: unknown[];
+  numberClaim?: DocumentNumberClaim;
 }
 export interface ProductionAdapterOptions {
   scope: SyncScope;
@@ -39,7 +48,7 @@ export interface ProductionAdapterOptions {
   /** Atomically insert or compare-and-return an identical existing request. Never overwrite. */
   savePrepared(row: OutboxCommand, prepared: PreparedSyncCommand): Promise<PreparedSyncCommand>;
   /** Authenticated, bounded JSON RPC. Map HTTP failures to SyncFailure; honor abort. */
-  request?(rpc: 'sync_post_command' | 'sync_command_receipt', args: Row, signal: AbortSignal): Promise<unknown>;
+  request?(rpc: 'sync_post_command' | 'sync_post_reserved_document_v1' | 'sync_command_receipt', args: Row, signal: AbortSignal): Promise<unknown>;
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -75,6 +84,28 @@ function ordered<T extends { role: string }>(rows: T[]): T[] {
   return [...rows].sort((a, b) => a.role < b.role ? -1 : a.role > b.role ? 1 : 0);
 }
 function noText(row: Row, keys: string[]): void { if (keys.some(key => row[key] !== undefined && row[key] !== null && row[key] !== '')) fail('unsupported'); }
+function numberedDocumentKind(command: string): DocumentNumberClaim['documentType'] | undefined {
+  if (command === 'invoice' || command === 'cash_sale') return 'invoice';
+  if (command === 'purchase') return 'purchase';
+}
+function numberClaimMatches(value: unknown, expected: DocumentNumberClaim): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const claim = value as Row;
+  return Object.keys(claim).length === 5 && claim.schemaVersion === expected.schemaVersion &&
+    claim.reservationId === expected.reservationId && claim.numberValue === expected.numberValue &&
+    claim.documentNumber === expected.documentNumber && claim.documentType === expected.documentType;
+}
+function checkNumberClaim(claim: DocumentNumberClaim, kind: unknown, localNumber: unknown): void {
+  if (!claim || Object.keys(claim).length !== 5 || claim.schemaVersion !== 1 ||
+    claim.documentType !== kind || claim.documentNumber !== localNumber) fail();
+  uuid(claim.reservationId);
+  const value = text(claim.numberValue);
+  const number = Number(value);
+  if (!/^[1-9][0-9]{0,15}$/.test(value) || !Number.isSafeInteger(number) || number >= Number.MAX_SAFE_INTEGER) fail();
+  const suffix = `-${value.padStart(6, '0')}`;
+  const display = text(claim.documentNumber);
+  if (!display.endsWith(suffix) || !/^[A-Z0-9-]{1,12}$/.test(display.slice(0, -suffix.length))) fail();
+}
 
 function purchaseItemsInPostingOrder(items: Row[], capturedItems: unknown): Row[] {
   if (!Array.isArray(capturedItems) || capturedItems.length !== items.length) return fail();
@@ -127,6 +158,14 @@ export class ProductionAdapter implements SyncDelivery {
     if (e.schemaVersion !== 1 || e.accountId !== row.accountId || e.businessId !== row.businessId || e.operationId !== row.operationId ||
       e.localCommandType !== row.commandType || e.payloadHash !== row.payloadHash || e.deviceId !== device.deviceId || e.deviceGeneration !== device.deviceGeneration) fail('authorization');
     if (!same(e.bindings, prepared.bindings.map(({ operationId: _, ...binding }) => binding))) fail();
+    if (prepared.numberClaim !== undefined) {
+      const kind = numberedDocumentKind(prepared.command);
+      const result = object(JSON.parse(row.localResultJson));
+      if (!kind || row.commandType !== `${kind}.post` ||
+        !prepared.bindings.some(binding => binding.role === 'document' && binding.entityType === kind &&
+          binding.operationId === row.operationId && binding.localId === result.id)) fail();
+      checkNumberClaim(prepared.numberClaim, kind, result.number);
+    }
     if (utf8Bytes(canonicalJson(prepared)) > 1024 * 1024) fail('unsupported');
   }
   async upload(row: OutboxCommand, signal: AbortSignal): Promise<unknown> {
@@ -145,8 +184,14 @@ export class ProductionAdapter implements SyncDelivery {
     if (existing !== null) return { prepared, receipt: existing };
     this.check(row, signal);
     // This RPC returns the receipt it sealed in the posting transaction.
-    const receipt = await request('sync_post_command', { business_id: row.businessId, operation_id: row.operationId,
-      command: prepared.command, payload: prepared.payload, envelope: prepared.envelope }, signal);
+    const args = { business_id: row.businessId, operation_id: row.operationId,
+      command: prepared.command, payload: prepared.payload, envelope: prepared.envelope };
+    const claim = prepared.numberClaim;
+    const receipt = claim
+      ? await request('sync_post_reserved_document_v1', {
+        ...args, reservation_id: claim.reservationId, number_value: claim.numberValue,
+      }, signal)
+      : await request('sync_post_command', args, signal);
     this.check(row, signal);
     if (receipt === null) fail();
     return { prepared, receipt };
@@ -200,6 +245,32 @@ export class ProductionAdapter implements SyncDelivery {
     const bindingKeySet = new Set(bindingKeys);
     if (identities.length !== prepared.bindings.length || new Set(identityKeys).size !== identities.length ||
       new Set(bindingKeys).size !== prepared.bindings.length || !identityKeys.every(key => bindingKeySet.has(key))) fail('integrity');
+    if (prepared.numberClaim) {
+      const claim = prepared.numberClaim;
+      if (!numberClaimMatches(receipt.numberClaim, claim)) {
+        throw new SyncFailure('integrity', 0, { field: 'document_number', reason: 'reservation_claim_mismatch' });
+      }
+      const result = object(receipt.result);
+      const documentId = identities.find(identity => identity.role === 'document')?.serverId;
+      const journalId = identities.find(identity => identity.role === 'journal')?.serverId;
+      const documentOperation = prepared.command === 'cash_sale' ? result.invoice_operation_id : row.operationId;
+      const records = receipt.records.map(object);
+      const documents = records.filter(record => record.table === 'financial_documents');
+      const document = documents.length === 1 ? object(documents[0]!.row) : null;
+      const journals = records.filter(record => record.table === 'journal_entries' && object(record.row).id === journalId);
+      const journal = journals.length === 1 ? object(journals[0]!.row) : null;
+      if (!documentId || result.id !== documentId || !journalId || result.journal_id !== journalId ||
+        result.operation_id !== row.operationId || result.command !== prepared.command ||
+        identities.find(identity => identity.role === 'operation')?.serverId !== row.operationId ||
+        (prepared.command === 'cash_sale' && (typeof documentOperation !== 'string' ||
+          !uuidPattern.test(documentOperation) || documentOperation === row.operationId)) ||
+        !document || document.id !== documentId || document.business_id !== row.businessId ||
+        document.operation_id !== documentOperation || document.kind !== claim.documentType ||
+        document.document_number !== claim.documentNumber || !journal ||
+        journal.operation_id !== documentOperation || journal.business_id !== row.businessId) {
+        throw new SyncFailure('integrity', 0, { field: 'document_number', reason: 'sealed_document_mismatch' });
+      }
+    } else if (receipt.numberClaim !== undefined) fail();
     if (prepared.command === 'account_create') {
       const result = object(receipt.result);
       const accountId = identities.find(identity => identity.role === 'account')?.serverId;
@@ -411,7 +482,8 @@ export class ProductionAdapter implements SyncDelivery {
     this.check(row, signal);
     return { accountId: row.accountId, projectUrl: row.projectUrl, businessId: row.businessId, operationId: row.operationId,
       payloadHash: row.payloadHash, commitReference: revision, result: receipt.result, coveredOperationIds: prepared.coveredOperationIds,
-      entityMappings: mappings, serverRevision: revision, receiptVersion: usesLineIdentityV2 ? 2 : 1, serverRecords: receipt.records };
+      entityMappings: mappings, serverRevision: revision, receiptVersion: usesLineIdentityV2 ? 2 : 1, serverRecords: receipt.records,
+      ...(prepared.numberClaim ? { numberClaim: prepared.numberClaim } : {}) };
   }
 
   private async build(row: OutboxCommand, evidence: OperationEvidence & { descendants: NonNullable<OperationEvidence['descendants']> }, device: { deviceId: string; deviceGeneration: number }): Promise<PreparedSyncCommand> {
@@ -454,6 +526,7 @@ export class ProductionAdapter implements SyncDelivery {
     };
     let command: string;
     let payload: Row;
+    let numberClaim: DocumentNumberClaim | undefined;
     const coveredOperationIds: string[] = [];
     if (row.commandType === 'business.update') {
       const before = one('master_before', row.businessId);
@@ -709,6 +782,17 @@ export class ProductionAdapter implements SyncDelivery {
         document = one(docKind === 'purchase' ? 'purchases' : docKind === 'invoice' ? 'invoices' : docKind === 'expense' ? 'expenses' : docKind === 'sales_return' ? 'sales_returns' : 'purchase_returns',result.id);
         if (document.operation_id !== row.operationId) fail();
         if (docKind === 'purchase' || docKind === 'invoice') {
+          const claims = evidence.tables.sync_document_number_claims ?? [];
+          if (claims.length > 1) fail();
+          const claim = claims[0];
+          if (claim) {
+            if (claim.business_id !== row.businessId || claim.operation_id !== row.operationId ||
+              claim.document_type !== docKind || claim.device_id !== device.deviceId ||
+              claim.device_generation !== device.deviceGeneration || claim.document_number !== document[`${docKind}_number`]) fail();
+            numberClaim = { schemaVersion: 1, reservationId: uuid(claim.reservation_id),
+              numberValue: String(integer(claim.number_value, 1)), documentNumber: text(claim.document_number), documentType: docKind };
+            checkNumberClaim(numberClaim, docKind, result.number);
+          }
           noText(document, docKind === 'purchase' ? ['notes','supplier_bill_no'] : ['notes','terms']);
           if (document.due_date && document.due_date !== date) fail('unsupported');
           if (docKind === 'purchase' && (integer(document.shipping_minor ?? 0) !== 0 || integer(document.charges_minor ?? 0) !== 0)) fail('unsupported');
@@ -1015,10 +1099,13 @@ export class ProductionAdapter implements SyncDelivery {
       // own() is intentionally evaluated to reject duplicate operation documents.
        if (docKind && own(docKind === 'invoice' ? 'invoices' : docKind === 'purchase' ? 'purchases' : docKind === 'expense' ? 'expenses' : docKind === 'sales_return' ? 'sales_returns' : 'purchase_returns').length !== 1) fail();
     }
+    if ((!numberClaim && evidence.tables.sync_document_number_claims?.length) ||
+      evidence.descendants.some(child => child.evidence.tables.sync_document_number_claims?.length)) fail();
     const sortedBindings = ordered(bindings);
     const envelope = {schemaVersion:1,accountId:row.accountId,businessId:row.businessId,operationId:row.operationId,
       localCommandType:row.commandType,payloadHash:row.payloadHash,...device,bindings:sortedBindings.map(({operationId:_,...binding}) => binding)};
-    return {command,payload,envelope,expectedEffects:ordered(effects),bindings:sortedBindings,coveredOperationIds:[...coveredOperationIds].sort()};
+    return {command,payload,envelope,expectedEffects:ordered(effects),bindings:sortedBindings,coveredOperationIds:[...coveredOperationIds].sort(),
+      ...(numberClaim ? { numberClaim } : {})};
   }
 }
 

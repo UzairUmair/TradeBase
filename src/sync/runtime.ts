@@ -8,18 +8,19 @@ import { subscribeCommittedCommands } from './events';
 import { SyncScheduler } from './scheduler';
 import { createOutboxStore } from './store';
 import { EMPTY_SUMMARY, synchronizationState, useSyncStatus } from './status';
-import { SyncFailure, type OutboxSummary } from './types';
+import { SyncFailure, type OutboxSummary, type SyncScope } from './types';
 import { SyncWorker } from './worker';
 import { AutomaticAttachmentSync } from './attachments';
 import { TransferError, type AuthorizedRequest } from '@/cloud/attachments/types';
 
 /** No environment switch can bypass unimplemented device/adapter/security gates. */
 export const HOSTED_SYNC_ACCEPTED = false;
+interface ApprovedSyncPilot extends SyncScope { businesses: readonly string[] }
 let stopRuntime: (() => void) | null = null;
 let wakeRuntime: (() => void) | null = null;
 export function requestAutomaticSyncCheck() { wakeRuntime?.(); }
 
-export function startAutomaticSync(): () => void {
+export function startAutomaticSync(pilot?: ApprovedSyncPilot): () => void {
   stopRuntime?.();
   let stopped = false;
   let connected: boolean | null = null;
@@ -34,15 +35,28 @@ export function startAutomaticSync(): () => void {
     const session = useAccountSessionStore.getState();
     if (!account || session.user?.id !== account.userId || !['ready','authorized_offline','business_selection','no_businesses'].includes(session.phase)) { reset(); return null; }
     if (workspaceGeneration !== account.generation) {
-      reset(); workspaceGeneration = account.generation;
-      // Accepted adapters and server-enforced billing-device registration are absent.
-      // An empty eligibility set prevents any cloud financial request in this release.
-      worker = new SyncWorker(createOutboxStore({ accountId: account.userId, projectUrl: account.projectUrl }), {
+      reset();
+      const scope = { accountId: account.userId, projectUrl: account.projectUrl };
+      const accepted = HOSTED_SYNC_ACCEPTED && pilot?.accountId === scope.accountId && pilot?.projectUrl === scope.projectUrl
+        ? [...pilot.businesses] : [];
+      const delivery = {
         eligibleBusinesses: async () => [],
         upload: async () => { throw new SyncFailure('unsupported'); },
         reconcile: async () => { throw new SyncFailure('unsupported'); },
         assertCurrent: () => { if (getAccountScope()?.generation !== account.generation) throw new Error('Account changed.'); },
-      }, { now: Date.now, random: Math.random, leaseId: randomUUID });
+      };
+      if (accepted.length) {
+        const [{ cloudAuth }, { createProductionDelivery }] = await Promise.all([import('@/cloud/runtime'), import('./productionDelivery')]);
+        if (stopped || getAccountScope()?.generation !== account.generation) return null;
+        const accountBinding = cloudAuth.captureAccount();
+        if (accountBinding.userId !== scope.accountId || accountBinding.url !== scope.projectUrl) return null;
+        worker = new SyncWorker(createOutboxStore(scope), createProductionDelivery({
+          auth: cloudAuth, account: accountBinding, acceptedBusinesses: accepted,
+        }), { now: Date.now, random: Math.random, leaseId: randomUUID });
+      } else {
+        worker = new SyncWorker(createOutboxStore(scope), delivery, { now: Date.now, random: Math.random, leaseId: randomUUID });
+      }
+      workspaceGeneration = account.generation;
     }
     if (!attachments) {
       // Same scheduler/lifetime as financial delivery. Gateway acceptance and
@@ -70,7 +84,11 @@ export function startAutomaticSync(): () => void {
     if (stopped || getAccountScope()?.generation !== account.generation || useAppStore.getState().activeBusinessId !== businessId) return null;
     useSyncStatus.setState({ businessId, summary: summary!, state: synchronizationState(summary!, connected, HOSTED_SYNC_ACCEPTED, false), connected, accepted: HOSTED_SYNC_ACCEPTED });
     // Gated scopes never create retry polling or authentication traffic.
-    return HOSTED_SYNC_ACCEPTED ? attachmentRetry : null;
+    if (!HOSTED_SYNC_ACCEPTED) return null;
+    if (worker?.needsAnotherBatch()) return 0;
+    const numberRetry = worker?.nextNumberRetryDelay() ?? null;
+    if (numberRetry === null) return attachmentRetry;
+    return attachmentRetry === null ? numberRetry : Math.min(attachmentRetry, numberRetry);
   }, () => { if (!stopped) useSyncStatus.setState({ state: 'local' }); });
   const network = (state: Network.NetworkState) => {
     connected = state.isConnected === false || state.isInternetReachable === false ? false : state.isConnected === true ? true : null;

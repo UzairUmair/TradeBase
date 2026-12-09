@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { Package, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { DomainError } from '@/domain/errors';
 import {
   AppButton,
   AppHeader,
@@ -879,6 +880,7 @@ export function PurchasesScreen({
   );
 }
 export function PurchaseForm() {
+  const { t } = useTranslation();
   const db = useData();
   const actions = useDataActions();
   const [supplier, setSupplier] = useState(db.suppliers[0]?.id ?? '');
@@ -926,7 +928,11 @@ export function PurchaseForm() {
       await actions.refresh();
       toast.success(`Purchase ${purchase.number} saved on this device`);
       router.replace(`/purchases/${purchase.id}` as Href);
-    } catch (cause) { setError(`${posted.current ? 'Saved on this device. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`); }
+    } catch (cause) {
+      setError(cause instanceof DomainError && cause.code === 'DOCUMENT_NUMBER_AUTHORITY_REQUIRED'
+        ? t('common:documentNumberUnavailable')
+        : `${posted.current ? 'Saved on this device. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`);
+    }
     finally { busy.current = false; setSaving(false); }
   };
   return (

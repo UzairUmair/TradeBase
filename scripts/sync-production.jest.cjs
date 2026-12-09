@@ -27,7 +27,7 @@ const { SyncWorker } = require('../src/sync/worker');
 const { SyncFailure } = require('../src/sync/types');
 const { createOutboxStore } = require('../src/sync/store');
 const localDb = require('../src/database/client');
-const { createBusiness } = require('../src/services/businessService');
+const { createBusiness, updateBusiness } = require('../src/services/businessService');
 const { createOrUpdateParty, createOrUpdateCatalogItem, createOrUpdateCategory, createOrUpdateUnit, createProductVariant } = require('../src/services/masterDataService');
 const { assignPartyCategory, removeParty, restoreArchivedParty } = require('../src/services/masterDataService');
 const { archiveCatalogItem, restoreCatalogItem, archiveCategory, restoreCategory } = require('../src/services/masterDataService');
@@ -54,6 +54,7 @@ const psql = path.join(pgBin,'psql.exe'); const password = process.env.PGPASSWOR
 const projectUrl = 'https://sync-harness.invalid';
 const accountId = randomUUID(); const sessionId = randomUUID(); const registrationId = randomUUID();
 let device; let businessId; let server; let serverPort; let loseNextPost = false; let tamperOperationId = null;
+let loseNextReservation = false; let tamperNumberOperationId = null;
 const wire = []; let sqlCalls = 0;
 const read = work => localDb.inReadTransaction(work);
 
@@ -79,8 +80,11 @@ function runAuthenticatedRpc(call) {
 function rpcSql(rpc,args) {
   if (rpc === 'sync_post_command') return `public.sync_post_command(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.operation_id)}::uuid,${sqlLiteral(args.command)},${jsonArg(args.payload)},${jsonArg(args.envelope)})`;
   if (rpc === 'sync_command_receipt') return `public.sync_command_receipt(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.operation_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)})`;
+  if (rpc === 'sync_post_reserved_document_v1') return `public.sync_post_reserved_document_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.operation_id)}::uuid,${sqlLiteral(args.command)},${jsonArg(args.payload)},${jsonArg(args.envelope)},${sqlLiteral(args.reservation_id)}::uuid,${sqlLiteral(args.number_value)}::bigint)`;
+  if (rpc === 'reserve_sync_document_numbers_v1') return `public.reserve_sync_document_numbers_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)},${sqlLiteral(args.request_id)}::uuid,${sqlLiteral(args.document_type)},${Number(args.batch_size)})`;
+  if (rpc === 'sync_document_numbering_status_v1') return `public.sync_document_numbering_status_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)})`;
   if (rpc === 'register_sync_device') return `public.register_sync_device(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_registration_id)}::uuid,${sqlLiteral(args.p_label)})`;
-  if (rpc === 'approve_sync_device_transfer') return `public.approve_sync_device_transfer(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_target_device_id)}::uuid,${Number(args.p_expected_generation)},${Number(args.p_expected_frontier)},null)`;
+  if (rpc === 'approve_sync_device_transfer') return `public.approve_sync_device_transfer(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_target_device_id)}::uuid,${Number(args.p_expected_generation)},${Number(args.p_expected_frontier)},${args.p_lost_confirmation ? sqlLiteral(args.p_lost_confirmation) : 'null'})`;
   throw new Error(`RPC is not exposed by this harness: ${rpc}`);
 }
 function callRpc(rpc,args,signal) {
@@ -121,13 +125,20 @@ beforeAll(async()=>{
         const lines=output.stdout.trim().split(/\r?\n/); let result;
         for(const line of lines.reverse()){try{result=JSON.parse(line);break;}catch{}}
         if(result===undefined) throw new Error(`RPC did not return JSON: ${output.stdout}`);
-        if(incoming.rpc==='sync_post_command'&&loseNextPost) { loseNextPost=false; req.socket.destroy(); return; }
+        if(['sync_post_command','sync_post_reserved_document_v1'].includes(incoming.rpc)&&loseNextPost) { loseNextPost=false; req.socket.destroy(); return; }
+        if(incoming.rpc==='reserve_sync_document_numbers_v1'&&loseNextReservation) { loseNextReservation=false; req.socket.destroy(); return; }
         if(incoming.args.operation_id===tamperOperationId&&result!==null) {
           const receipt=result.receipt??result; const entity=receipt.effects?.find(effect=>effect.role==='entity');
           if(!entity) throw new Error(`Receipt entity effect missing: ${JSON.stringify(result)}`);
           const field=Object.keys(entity.values).find(key=>typeof entity.values[key]==='string');
           if(!field) throw new Error(`Receipt entity has no string field: ${JSON.stringify(entity)}`);
           entity.values[field]+=' (tampered response)'; tamperOperationId=null;
+        }
+        if(incoming.args.operation_id===tamperNumberOperationId&&result!==null) {
+          const receipt=result.receipt??result;
+          const document=receipt.records?.find(record=>record.table==='financial_documents');
+          if(!document?.row.document_number) throw new Error('Receipt document number is missing.');
+          document.row.document_number='BAD-000001'; tamperNumberOperationId=null;
         }
         const bytes=Buffer.from(JSON.stringify(result)); res.writeHead(200,{'content-type':'application/json','content-length':bytes.length,'cache-control':'no-store'}); res.end(bytes);
       } catch(error) { res.writeHead(500,{'content-type':'application/json'}).end(JSON.stringify({error:String(error)})); }
@@ -943,6 +954,221 @@ test('offline customer and supplier edits preserve exact revisions and reject st
     lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true, lifecycleTransitions: 4, categoryAssignments: 4 };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
 }, 120000);
+
+test('offline number reservations survive restart and reconcile exact invoice and purchase numbers', async () => {
+  const { createDocumentNumberReservations } = require('../src/sync/documentNumberReservations');
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl,accountId);
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${sqlLiteral(accountId)}::uuid,'sync-harness@example.invalid') on conflict do nothing;
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${sqlLiteral(accountId)}::uuid) on conflict do nothing;
+    insert into app_private.firebase_identities(project_id,subject,user_id)
+      values('tradebase-5a52c','sync-harness-${accountId}',${sqlLiteral(accountId)}::uuid) on conflict do nothing;`);
+  const scope={accountId,projectUrl};
+  const signal=new AbortController().signal;
+  const businesses=[];
+  let online=true;
+  let autoReplenish=false;
+  const transport=(rpc,args,rpcSignal)=>{
+    if(!online) throw new SyncFailure('network');
+    return callRpc(rpc,args,rpcSignal);
+  };
+  let reservations=createDocumentNumberReservations(scope,transport);
+  const sync=async (now=Date.now(),maxOperations=20)=>{
+    const adapter=createProductionAdapter({scope,assertCurrent(){},eligibleBusinesses:async()=>businesses,...createProductionPersistence(),request:transport});
+    const delivery=Object.assign(adapter,{
+      async replenishNumberReservations(eligible,reservationSignal) {
+        if(!autoReplenish) return;
+        for(const businessId of eligible) await reservations.replenish(businessId,reservationSignal);
+      },
+    });
+    await new SyncWorker(createOutboxStore(scope),delivery,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations}).run();
+  };
+  const inCloud=id=>`${sqlLiteral(id)}::uuid`;
+  const status=id=>read(tx=>tx.getFirstAsync('SELECT status,attempt_count,last_error_code FROM sync_outbox WHERE operation_id=?',id));
+  const claim=id=>read(tx=>tx.getFirstAsync('SELECT * FROM sync_document_number_claims WHERE operation_id=?',id));
+  const seedBusiness=async name=>{
+    const business=await createBusiness({name});
+    const id=inCloud(business.id);
+    query(`insert into public.businesses(id,name,owner_user_id) values(${id},${sqlLiteral(name)},${inCloud(accountId)});
+      insert into public.business_members(business_id,user_id,role,active) values(${id},${inCloud(accountId)},'owner',true);`);
+    const registered=await callRpc('register_sync_device',{p_business_id:business.id,p_registration_id:randomUUID(),p_label:'Numbered fixture'},signal);
+    const approved=await callRpc('approve_sync_device_transfer',{p_business_id:business.id,p_target_device_id:registered.deviceId,
+      p_expected_generation:Number(registered.generation),p_expected_frontier:Number(registered.frontier)},signal);
+    await localDb.inWriteTransaction(tx=>tx.runAsync(`INSERT INTO sync_device_authority(business_id,account_id,project_url,device_id,generation,state,verified_at)
+      VALUES(?,?,?,?,?,'active',?)`,business.id,accountId,projectUrl,registered.deviceId,Number(approved.generation),new Date().toISOString()));
+    businesses.push(business.id);
+    const unit=await read(tx=>tx.getFirstAsync('SELECT id FROM units WHERE business_id=? ORDER BY id LIMIT 1',business.id));
+    const cash=await read(tx=>tx.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=? AND is_default=1',business.id));
+    const customer=await createOrUpdateParty(business.id,'customer',{name:'Numbering fixture customer'});
+    const supplier=await createOrUpdateParty(business.id,'supplier',{name:'Numbering fixture supplier'});
+    const service=await createOrUpdateCatalogItem(business.id,{itemType:'service',name:'Reserved service',unitId:unit.id,tracksInventory:false,retailPriceMinor:100});
+    const product=await createOrUpdateCatalogItem(business.id,{itemType:'product',name:'Reserved product',unitId:unit.id,tracksInventory:true,purchasePriceMinor:100,retailPriceMinor:180});
+    await sync();
+    const failed=await read(tx=>tx.getAllAsync("SELECT operation_id,command_type,status,last_error_code FROM sync_outbox WHERE business_id=? AND status<>'confirmed'",business.id));
+    if(failed.length) throw new Error(`Numbering seed did not synchronize: ${JSON.stringify({failed,recentWire:wire.slice(-10)})}`);
+    await reservations.beginCutover(business.id);
+    if(businesses.length===1) {
+      await expect(reservations.replenish(business.id,signal)).rejects.toMatchObject({code:'authorization'});
+      await expect(postInvoice({businessId:business.id,operationId:randomUUID(),transactionDate:'2026-12-08',customerId:customer,
+        items:[{catalogItemId:service,quantityMilli:1000,unitPriceMinor:100}]})).rejects.toMatchObject({code:'DOCUMENT_NUMBER_AUTHORITY_REQUIRED'});
+    }
+    query(`select app_private.approve_empty_sync_document_numbering(${id});`);
+    return {business,deviceId:registered.deviceId,generation:Number(approved.generation),customer,supplier,service,product,cashId:cash.id};
+  };
+  const main=await seedBusiness('Offline numbering fixture');
+  const firstBusiness=inCloud(main.business.id);
+  loseNextReservation=true;
+  try { await reservations.replenish(main.business.id,signal); }
+  catch(error) { expect(error).toMatchObject({code:'network'}); }
+  expect(loseNextReservation).toBe(false);
+  await reservations.replenish(main.business.id,signal);
+  const firstBlocks=JSON.parse(query(`select jsonb_agg(jsonb_build_object('kind',document_type,'start',first_number,'end',next_unreserved,'id',request_id)
+    order by document_type) from app_private.sync_document_number_reservations where business_id=${firstBusiness}`));
+  expect(firstBlocks).toHaveLength(2);
+  const invoiceBlock=firstBlocks.find(block=>block.kind==='invoice');
+  const purchaseBlock=firstBlocks.find(block=>block.kind==='purchase');
+  expect(invoiceBlock.end-invoiceBlock.start).toBeGreaterThan(52);
+  const fullCapacityRequests=wire.length;
+  await reservations.replenish(main.business.id,signal);
+  expect(wire).toHaveLength(fullCapacityRequests);
+  const number=(prefix,ordinal)=>`${prefix}-${String(ordinal).padStart(6,'0')}`;
+  const invoice=(target=main,operationId=randomUUID())=>({
+    businessId:target.business.id,operationId,transactionDate:'2026-12-08',customerId:target.customer,
+    items:[{catalogItemId:target.service,quantityMilli:1000,unitPriceMinor:100}],
+  });
+  const purchase=(target=main)=>({
+    businessId:target.business.id,operationId:randomUUID(),transactionDate:'2026-12-08',supplierId:target.supplier,
+    items:[{catalogItemId:target.product,quantityMilli:1000,unitCostMinor:100}],
+  });
+  const committed=[];
+  const post=async (input,kind='invoice')=>{
+    const result=await (kind==='invoice'?postInvoice(input):postPurchase(input));
+    committed.push({operationId:input.operationId,businessId:input.businessId,kind,id:result.id,number:result.number});
+    return result;
+  };
+
+  await updateBusiness(main.business.id,{invoicePrefix:'NEW'});
+  const disconnectIndex=wire.length;
+  online=false;
+  for(let index=0;index<25;index++) {
+    expect((await post(invoice())).number).toBe(number('INV',invoiceBlock.start+index));
+  }
+  const firstPurchase=purchase();
+  expect((await post(firstPurchase,'purchase')).number).toBe(number('PUR',purchaseBlock.start));
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl,accountId);
+  reservations=createDocumentNumberReservations(scope,transport);
+  for(let index=25;index<50;index++) {
+    expect((await post(invoice())).number).toBe(number('INV',invoiceBlock.start+index));
+  }
+  const parallel=await Promise.all([post(invoice()),post(invoice())]);
+  expect(parallel.map(row=>row.number).sort()).toEqual([
+    number('INV',invoiceBlock.start+50),number('INV',invoiceBlock.start+51),
+  ]);
+  expect((await post(purchase(),'purchase')).number).toBe(number('PUR',purchaseBlock.start+1));
+  const failedInvoice=invoice();
+  await localDb.inWriteTransaction(tx=>tx.execAsync(`CREATE TEMP TRIGGER fail_numbered_post BEFORE INSERT ON invoices
+    WHEN NEW.operation_id=${sqlLiteral(failedInvoice.operationId)} BEGIN SELECT RAISE(ABORT,'number fixture rollback'); END;`));
+  try { await expect(postInvoice(failedInvoice)).rejects.toThrow(/number fixture rollback/); }
+  finally { await localDb.inWriteTransaction(tx=>tx.execAsync('DROP TRIGGER fail_numbered_post;')); }
+  expect(await claim(failedInvoice.operationId)).toBeNull();
+  expect(await status(failedInvoice.operationId)).toBeNull();
+  const cashInput={...invoice(),customerId:null,cashAccountId:main.cashId};
+  const cashSale=await post(cashInput);
+  expect(cashSale.number).toBe(number('INV',invoiceBlock.start+52));
+  expect(cashSale.paymentId).toBeTruthy();
+  expect(await postInvoice(cashInput)).toEqual(cashSale);
+  expect(await read(tx=>tx.getAllAsync('SELECT * FROM sync_document_number_claims WHERE operation_id=?',cashInput.operationId))).toHaveLength(1);
+  for(let ordinal=invoiceBlock.start+53;ordinal<invoiceBlock.end;ordinal++) {
+    expect((await post(invoice())).number).toBe(number('INV',ordinal));
+  }
+  const exhausted=invoice();
+  await expect(postInvoice(exhausted)).rejects.toMatchObject({code:'DOCUMENT_NUMBER_AUTHORITY_REQUIRED'});
+  expect(await claim(exhausted.operationId)).toBeNull();
+  expect(await status(exhausted.operationId)).toBeNull();
+  expect(wire).toHaveLength(disconnectIndex);
+
+  online=true;
+  await sync(Date.now(),1);
+  loseNextPost=true;
+  const attemptTime=Date.now();
+  const first=committed[0];
+  await sync(attemptTime);
+  expect(await status(first.operationId)).toMatchObject({status:'retry_scheduled',attempt_count:1});
+  expect(query(`select count(*) from app_private.sync_document_number_claims where business_id=${firstBusiness} and operation_id=${inCloud(first.operationId)}`)).toBe('1');
+  const autoReplenishStart=wire.length;
+  autoReplenish=true;
+  for(let batch=0;batch<5;batch++) await sync(attemptTime+1001);
+  expect(wire.slice(autoReplenishStart).filter(call=>call.rpc==='reserve_sync_document_numbers_v1')).toMatchObject([{status:200}]);
+  const failed=await read(tx=>tx.getAllAsync("SELECT operation_id,command_type,status,last_error_code FROM sync_outbox WHERE business_id=? AND status NOT IN ('confirmed','covered_by_parent')",main.business.id));
+  if(failed.length) throw new Error(`Reserved postings did not reconcile: ${JSON.stringify({failed,wire:wire.slice(-14)})}`);
+  expect(wire.filter(call=>call.operationId===first.operationId&&call.rpc==='sync_post_reserved_document_v1')).toMatchObject([{status:'connection_lost'}]);
+  expect(wire.filter(call=>call.operationId===first.operationId&&call.rpc==='sync_command_receipt')).toHaveLength(2);
+  const exact=JSON.parse(query(`select jsonb_agg(jsonb_build_object('operationId',c.operation_id,'kind',d.kind,'number',d.document_number,
+    'id',d.id) order by c.operation_id) from app_private.sync_document_number_claims c join public.financial_documents d
+      on d.business_id=c.business_id and d.operation_id=c.document_operation_id where c.business_id=${firstBusiness}`));
+  expect(exact).toHaveLength(committed.length);
+  const cloudDocs=new Map(exact.map(item=>[item.operationId,item]));
+  const mappings=await read(tx=>tx.getAllAsync("SELECT operation_id,cloud_entity_id FROM sync_entity_mappings WHERE business_id=? AND entity_type IN ('invoice','purchase')",main.business.id));
+  const mappedDocs=new Map(mappings.map(row=>[row.operation_id,row.cloud_entity_id]));
+  for(const item of committed) {
+    expect(cloudDocs.get(item.operationId)).toEqual({operationId:item.operationId,kind:item.kind,number:item.number,id:mappedDocs.get(item.operationId)});
+  }
+
+  const next=invoice();
+  const renewed=await post(next);
+  expect(renewed.number).toMatch(/^NEW-[0-9]+$/);
+  await sync();
+  expect(await status(next.operationId)).toMatchObject({status:'confirmed'});
+  const renewedReceipt=await callRpc('sync_command_receipt',{business_id:main.business.id,operation_id:next.operationId,
+    device_id:main.deviceId,device_generation:main.generation},signal);
+  const replayArgs={business_id:main.business.id,operation_id:next.operationId,command:renewedReceipt.command,
+    payload:renewedReceipt.payload,envelope:renewedReceipt.envelope,reservation_id:renewedReceipt.numberClaim.reservationId,
+    number_value:renewedReceipt.numberClaim.numberValue};
+  expect(renewedReceipt.numberClaim).toMatchObject({schemaVersion:1,documentType:'invoice',documentNumber:renewed.number});
+  const countJournals=()=>query(`select count(*) from public.journal_entries where business_id=${firstBusiness}`);
+  const journalsBefore=countJournals();
+  expect(await callRpc('sync_post_reserved_document_v1',replayArgs,signal)).toEqual(renewedReceipt);
+  expect(countJournals()).toBe(journalsBefore);
+  const duplicate=invoice();
+  await expect(callRpc('sync_post_reserved_document_v1',{...replayArgs,operation_id:duplicate.operationId,
+    envelope:{...replayArgs.envelope,operationId:duplicate.operationId}},signal)).rejects.toThrow(/duplicate|claimed|reservation/i);
+  expect(countJournals()).toBe(journalsBefore);
+
+  const other=await seedBusiness('Independent numbering fixture');
+  await reservations.replenish(other.business.id,signal);
+  const separate=await post(invoice(other));
+  expect(separate.number).toBe(number('INV',invoiceBlock.start));
+  await sync();
+  expect(await status(committed.at(-1).operationId)).toMatchObject({status:'confirmed'});
+
+  const tampered=invoice();
+  const exactLocal=await post(tampered);
+  tamperNumberOperationId=tampered.operationId;
+  await sync();
+  expect(await status(tampered.operationId)).toMatchObject({status:'requires_review',last_error_code:'integrity'});
+  expect(await read(tx=>tx.getFirstAsync('SELECT invoice_number FROM invoices WHERE operation_id=?',tampered.operationId))).toEqual({invoice_number:exactLocal.number});
+  expect(query(`select document_number from public.financial_documents where business_id=${firstBusiness}
+    and operation_id=${inCloud(tampered.operationId)}`)).toBe(exactLocal.number);
+
+  const replacement=await callRpc('register_sync_device',{p_business_id:main.business.id,p_registration_id:randomUUID(),p_label:'Replacement numbering fixture'},signal);
+  const advanced=await callRpc('approve_sync_device_transfer',{p_business_id:main.business.id,p_target_device_id:replacement.deviceId,
+    p_expected_generation:Number(replacement.generation),p_expected_frontier:Number(replacement.frontier),
+    p_lost_confirmation:`CONFIRM LOST DEVICE ${main.deviceId} GENERATION ${main.generation}`},signal);
+  expect(Number(advanced.generation)).toBe(main.generation+1);
+  await expect(callRpc('sync_post_reserved_document_v1',replayArgs,signal)).rejects.toThrow(/device|generation/i);
+  await localDb.inWriteTransaction(tx=>tx.runAsync('UPDATE sync_device_authority SET device_id=?,generation=? WHERE business_id=?',replacement.deviceId,Number(advanced.generation),main.business.id));
+  await expect(postInvoice(invoice())).rejects.toMatchObject({code:'DOCUMENT_NUMBER_AUTHORITY_REQUIRED'});
+
+  const evidence=fs.existsSync(evidencePath)?JSON.parse(fs.readFileSync(evidencePath,'utf8')):{};
+  evidence.authoritativeNumbers={offlineInvoices:invoiceBlock.end-invoiceBlock.start,offlinePurchases:2,cashSales:1,
+    offlineSequentialInvoices:50,concurrentWriters:2,restartBeforeDelivery:true,exactMappedNumbers:exact.length,
+    lostReservationResponseRecovered:true,lostPostingResponseRecovered:true,exactReplay:true,rejectedDuplicateClaim:true,
+    rolledBackPosting:true,rejectedTamperedReceipt:true,offlineExhaustion:true,automaticReplenishment:true,
+    prefixRollover:true,independentBusiness:true,staleDeviceRejected:true};
+  fs.writeFileSync(evidencePath,JSON.stringify(evidence,null,2));
+}, 240000);
 
 test('warehouse edits and lifecycle preserve stock, mapped identities and sealed receipts', async () => {
   const { updateWarehouse, setDefaultWarehouse, archiveWarehouse, restoreWarehouse } = require('../src/services/warehouseService');

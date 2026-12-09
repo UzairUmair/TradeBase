@@ -10,6 +10,7 @@ import { syncIdentityMigration } from './syncIdentityMigration';
 import { attachmentSyncMigration } from './attachmentSyncMigration';
 import { stockMovementIdentityMigration } from './stockMovementIdentityMigration';
 import { purchaseReturnLineCostMigration } from './purchaseReturnLineCostMigration';
+import { documentNumberAuthorityMigration } from './documentNumberAuthorityMigration';
 
 export interface Migration {
   version: number;
@@ -925,4 +926,5 @@ export const migrations: readonly Migration[] = [
   attachmentSyncMigration,
   stockMovementIdentityMigration,
   purchaseReturnLineCostMigration,
+  documentNumberAuthorityMigration,
 ];

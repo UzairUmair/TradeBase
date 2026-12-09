@@ -158,9 +158,9 @@ does not grant a new device permission to bill.
 
 ## Invoice and purchase numbering
 
-SQLite currently issues invoice and purchase numbers and PostgreSQL assigns its
-own numbers when it receives those commands. Migration 037 adds a private
-PostgreSQL reservation primitive. It binds the requested range and the prefix
+Local-only workspaces issue invoice and purchase numbers from SQLite.
+Authorized synchronized workspaces use server reservations. Migration 037 adds
+a private PostgreSQL reservation primitive. It binds the requested range and the prefix
 to a business, active device generation and idempotency ID. Allocations for a
 business share a high-water mark because the financial document uniqueness
 constraint spans document types. Legacy server allocations continue above
@@ -171,13 +171,18 @@ the exact number in the sealed receipt. The billing command context ties a
 cash sale's claim to its invoice child. Failure rolls back both the claim and
 financial effects.
 
-Before exposing reservations, reconcile the existing cloud and SQLite issued
-numbers and use that verified frontier for the first range. Bind each consumed
-number to the exact posting operation in its SQLite transaction and compare it
-with the number sealed by PostgreSQL. Verified recovery must restore usable
-authority before enabling posting.
-When a device cannot replenish an exhausted range, it must keep the invoice or
-purchase in draft until it has authority to issue the number.
+Migration 039 adds authenticated versioned endpoints. The app locks invoice and
+purchase issuance before a trusted operator approves an empty-history cutover.
+The same SQLite transaction claims the next number and posts the financial
+document with immutable outbox evidence. Delivery compares the exact claim and
+document row in the sealed receipt. The worker checks capacity after delivery,
+requesting 64 numbers for a type with at most 15 available. Pending requests
+reuse their original IDs. Offline exhaustion preserves posted documents and
+leaves the current form open for retry after replenishment.
+
+Historical cutover and writable new-device recovery still need complete
+reconciliation. A backup cannot transfer billing authority or reset a known
+local cursor. Hosted eligibility and enrollment remain gated.
 
 ## Engineering required before any hosted pilot
 

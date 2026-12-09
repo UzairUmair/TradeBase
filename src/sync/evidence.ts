@@ -30,6 +30,9 @@ export async function capturePostingEvidence(tx: DatabaseTransaction, input: {
   };
   const table = entityTables[input.entityType];
   if (table) await read(table, table === 'businesses' ? 'id=?' : 'business_id=? AND id=?', ...(table === 'businesses' ? [input.entityId] : [input.businessId, input.entityId]));
+  if (input.entityType === 'invoice' || input.entityType === 'purchase') {
+    await read('sync_document_number_claims', 'business_id=? AND operation_id=?', input.businessId, input.operationId);
+  }
   if (input.entityType === 'product_variant') await read('catalog_variant_links', 'business_id=? AND child_catalog_item_id=?', input.businessId, input.entityId);
   await read('journal_entries', 'business_id=? AND operation_id=?', input.businessId, input.operationId);
   await read('journal_lines', 'business_id=? AND journal_entry_id IN (SELECT id FROM journal_entries WHERE business_id=? AND operation_id=?)', input.businessId, input.businessId, input.operationId);

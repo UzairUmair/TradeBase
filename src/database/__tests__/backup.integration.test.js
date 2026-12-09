@@ -143,6 +143,42 @@ test('migration row tampering is rejected even when the maximum version matches'
   expect(await listBusinesses()).toEqual(before);
 });
 
+test('schema 11 backup opens through the additive numbering upgrade', async () => {
+  const sqlite = require('expo-sqlite');
+  const source = await sqlite.deserializeDatabaseAsync(await createBackup());
+  await source.execAsync(`
+    DROP TABLE sync_document_number_claims;
+    DROP TABLE sync_document_number_reservations;
+    DROP TABLE sync_document_number_authority;
+    DELETE FROM schema_migrations WHERE version=12;
+  `);
+  const bytes = await source.serializeAsync();
+  await source.closeAsync();
+  expect((await previewBackup(bytes)).schemaVersion).toBe(12);
+  expect((await restoreBackup(bytes)).schemaVersion).toBe(12);
+});
+
+test('portable backup cannot introduce or rewind document-number authority', async () => {
+  const business = await createBusiness({ name: 'Numbering rollback fixture' });
+  const bytes = await createBackup();
+  const sqlite = require('expo-sqlite');
+  const source = await sqlite.deserializeDatabaseAsync(bytes);
+  await source.runAsync('INSERT INTO sync_document_number_authority(business_id,account_id,project_url) VALUES(?,?,?)',
+    business.id, 'fixture-account', 'https://fixture.invalid');
+  const full = await source.serializeAsync();
+  await source.closeAsync();
+  await expect(previewBackup(full)).rejects.toThrow('would change document numbering authority');
+  const { assertSyncHistoryPreserved } = require('@/sync/restorePolicy');
+  const archived = await sqlite.deserializeDatabaseAsync(bytes);
+  const current = await sqlite.deserializeDatabaseAsync(full);
+  try {
+    await expect(assertSyncHistoryPreserved(current, archived)).rejects.toThrow('would change document numbering authority');
+  } finally {
+    await archived.closeAsync();
+    await current.closeAsync();
+  }
+});
+
 test('future schema versions and failed accounting integrity checks never replace live data', async () => {
   const before = await listBusinesses();
   const sqlite = require('expo-sqlite');

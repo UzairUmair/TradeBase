@@ -9,6 +9,7 @@ export interface SyncDelivery {
   upload(row: OutboxCommand, signal: AbortSignal): Promise<unknown>;
   /** Verify durable receipt, IDs and authoritative effects before returning. */
   reconcile(row: OutboxCommand, response: unknown, signal: AbortSignal): Promise<SyncReceipt>;
+  replenishNumberReservations?(businesses: readonly string[], signal: AbortSignal): Promise<void | number>;
   assertCurrent(): void;
 }
 export function retryDelay(attempt: number, random: number, retryAfter = 0): number {
@@ -20,16 +21,24 @@ export function retryDelay(attempt: number, random: number, retryAfter = 0): num
 export class SyncWorker {
   private flight: Promise<void> | null = null;
   private controller: AbortController | null = null;
+  private numberRetryAttempts = 0;
+  private numberRetryAt: number | null = null;
+  private hasFullBatch = false;
   constructor(private store: OutboxStore, private delivery: SyncDelivery, private options: {
     now: () => number; random: () => number; leaseId: () => string;
     timeoutMs?: number; maxOperations?: number; maxPayloadBytes?: number;
   }) {}
   stop() { this.controller?.abort(); }
+  nextNumberRetryDelay(): number | null {
+    return this.numberRetryAt === null ? null : Math.max(0, this.numberRetryAt - this.options.now());
+  }
+  needsAnotherBatch(): boolean { return this.hasFullBatch; }
   run(): Promise<void> {
     if (this.flight) return this.flight;
     const controller = new AbortController(); this.controller = controller;
     const check = () => { if (controller.signal.aborted) throw new Error('Synchronization stopped.'); this.delivery.assertCurrent(); };
     const flight = (async () => {
+      this.hasFullBatch = false;
       check();
       const timeoutMs = Math.min(25_000, Math.max(1, this.options.timeoutMs ?? 25_000));
       const eligible = await bounded(controller.signal, timeoutMs, signal => this.delivery.eligibleBusinesses(signal));
@@ -37,7 +46,8 @@ export class SyncWorker {
       if (!eligible.length) return;
       let bytes = 0;
       const paused = new Set<string>();
-      for (let count = 0; count < Math.min(20, Math.max(1, this.options.maxOperations ?? 20)); count++) {
+      const limit = Math.min(20, Math.max(1, this.options.maxOperations ?? 20));
+      for (let count = 0; count < limit; count++) {
         check();
         const remainingBytes = Math.min(256 * 1024, this.options.maxPayloadBytes ?? 256 * 1024) - bytes;
         if (remainingBytes <= 0) break;
@@ -60,6 +70,7 @@ export class SyncWorker {
           });
           check();
           await this.store.confirm(row, receipt, this.options.now());
+          if (count === limit - 1) this.hasFullBatch = true;
         } catch (error) {
           // Account transitions leave the old lease recoverable; never write another workspace.
           check();
@@ -69,6 +80,24 @@ export class SyncWorker {
             transient ? this.options.now() + retryDelay(row.attemptCount, this.options.random(), failure.retryAfterMs) : 0, failure.discrepancy);
           paused.add(row.businessId);
           if (failure.code === 'authorization') break;
+        }
+      }
+      const replenish = this.delivery.replenishNumberReservations;
+      if (replenish && (this.numberRetryAt === null || this.numberRetryAt <= this.options.now())) {
+        let retryAfter: void | number;
+        try {
+          retryAfter = await bounded(controller.signal, timeoutMs, signal => replenish(eligible.filter(id => !paused.has(id)), signal));
+        } catch (error) {
+          check();
+          if (!(error instanceof SyncFailure) || error.code !== 'network') throw error;
+          retryAfter = error.retryAfterMs;
+        }
+        if (typeof retryAfter === 'number') {
+          this.numberRetryAttempts += 1;
+          this.numberRetryAt = this.options.now() + Math.max(10_000, retryDelay(this.numberRetryAttempts, this.options.random(), retryAfter));
+        } else {
+          this.numberRetryAttempts = 0;
+          this.numberRetryAt = null;
         }
       }
     })();

@@ -1,6 +1,6 @@
 # Database migrations
 
-- Current schema version: **11**, derived from the final migration registered in `src/database/migrations.ts`.
+- Current schema version: **12**, derived from the final migration registered in `src/database/migrations.ts`.
 - Migration registry: `src/database/migrations.ts`.
 - Runner: `initializeDatabase` in `src/database/client.ts`.
 - Tracking: `schema_migrations(version, name, applied_at)`.
@@ -22,10 +22,11 @@
 | 9 | `automatic_attachment_transfer_intents` | Durable private attachment transfer intents, retries, hashes and verification state. |
 | 10 | `allow_multiple_document_line_stock_movements` | Retains a distinct stock movement for each same-item document line. |
 | 11 | `purchase_return_line_cost_snapshots` | Stores per-line carrying cost and supports sequential valuation when multiple return lines use one catalog item. |
+| 12 | `offline_document_number_authority` | Stores approved numbering mode, durable requests and reservation cursors, and immutable operation-number claims. |
 
 Version 3 does **not** manufacture opening journal entries from existing financial history: v1/v2 have no legacy opening-balance columns. It preserves the journals and stock and records a completed review operation with `entriesCreated: 0`. Users enter supported opening balances explicitly, subject to prior-history checks. Negative party openings become advances; their allocation/refund workflows use the ledger rather than a new schema migration.
 
-Backup restore is stricter than startup migration: it currently requires the same schema version, schema structure and migration version/name history as the running database. It does not automatically upgrade an older backup. Inclusive workspace archives contain attachment bytes; raw database export/restore cannot substitute for those bytes.
+Backup restore verifies the current schema structure and migration version/name history. It runs the 11 → 12 migration on the in-memory copy of a version 11 archive before validation. An archive must preserve the current reservation and claim state and cannot introduce billing authority. Inclusive workspace archives contain attachment bytes. Raw database export/restore cannot substitute for those bytes.
 
 Real Node SQLite integration tests exercise the production migrations and service SQL. This does not establish Expo SQLite/native lifecycle behavior: no Android/iOS binary has been built or installed in this environment, and native upgrade/restore verification remains outstanding.
 

@@ -15,6 +15,7 @@ export default {
   items: 'items',
   item: 'item',
   hidden: 'Hidden',
+  documentNumberUnavailable: 'Connect to the internet to get more document numbers, then try again. Keep this form open to retain your entries.',
   actions: {
     save: 'Save',
     saveChanges: 'Save changes',

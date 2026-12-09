@@ -1,5 +1,39 @@
 # Current development checkpoint
 
+## Application-side authoritative numbering
+
+Starting from the GitHub checkpoint `1ed9889`, SQLite migration 12 and
+PostgreSQL migration 039 connect billing to device-scoped number reservations.
+The application freezes issuance in an empty-history workspace before a
+trusted operator approves the server cutover. Approval and the first ranges
+are verified using the authenticated versioned contract. Local-only businesses
+keep their existing sequences. Historical cutover still requires reconciliation.
+
+Each invoice or purchase consumes a reserved number in the same SQLite
+transaction as posting and the outbox. Cash-sale payments keep their separate
+numbering. The adapter uploads the immutable claim, validates the displayed
+number against the mapped record and sealed receipt, and preserves a discrepancy
+on mismatch. The worker replenishes 64 numbers when availability falls to 15
+or fewer. The existing range keeps its prefix after settings change.
+
+The seven SQLite-to-PostgreSQL scenarios passed. The new one compared 66
+exact mapped numbers across 64 offline invoices (including a cash sale) and
+two purchases. It exercised 50 sequential invoices, concurrent writers,
+restart, allocation and posting response loss, exact replay, rollback,
+exhaustion, automatic replenishment, prefix changes, tampered receipts and
+stale devices. All 568 Jest tests in 47 suites, 37 isolated SQL suites, six
+SQLite schema checks, TypeScript, Expo lint and web export passed. Independent
+review covered the server permission and receipt path and SQLite issuance and
+restore protection.
+
+Package startup keeps hosted synchronization disabled. The tested cutover
+uses approved empty synthetic workspaces. The hosted pilot still requires an
+approved enrollment, current-project reconciliation and a legacy portable
+backup check for workspaces that predate numbering. Replacement devices still
+need full verified financial recovery before getting usable numbering authority.
+Next close the standalone document preferences path and remaining essential
+commands, then project authoritative downloads into the financial tables.
+
 ## Invoice and purchase number reservations
 
 Migration 037 adds private PostgreSQL allocation for bounded invoice and

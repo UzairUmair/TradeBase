@@ -140,3 +140,21 @@ test('the original receipt lookup and the posting request release their streams 
   expect(f.auth.requestSyncRpc.mock.calls.map(call => call[1])).toEqual(['sync_command_receipt', 'sync_post_command']);
   expect(f.auth.requestSyncRpc.mock.calls[1][3].aborted).toBe(true);
 });
+
+test('reservation replenishment isolates failures within the accepted business set', async () => {
+  const auth = { assertAccount: jest.fn(), requestSyncRpc: jest.fn() };
+  const delivery = createProductionDelivery({
+    auth: auth as unknown as CloudAuthClient, account, acceptedBusinesses: ['first', 'second'],
+  });
+  await expect(delivery.numberReservations.beginCutover('outside')).rejects.toMatchObject({ code: 'authorization' });
+  const replenish = jest.spyOn(delivery.numberReservations, 'replenish')
+    .mockRejectedValueOnce(new Error('first reservation failed'))
+    .mockResolvedValueOnce(undefined);
+  const controller = new AbortController();
+  await delivery.replenishNumberReservations(['outside', 'first', 'first', 'second'], controller.signal);
+  expect(replenish.mock.calls).toEqual([['first', controller.signal], ['second', controller.signal]]);
+  expect(auth.requestSyncRpc).not.toHaveBeenCalled();
+  controller.abort();
+  await expect(delivery.replenishNumberReservations(['second'], controller.signal)).rejects.toMatchObject({ code: 'network' });
+  expect(replenish).toHaveBeenCalledTimes(2);
+});

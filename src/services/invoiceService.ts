@@ -5,7 +5,7 @@ import type { JournalLine } from '@/domain/accounting/journal';
 import { issueAtMovingAverage } from '@/domain/inventory/costing';
 import { calculateInvoice, roundRatio, type Discount } from '@/domain/money';
 import { postJournal } from '@/repositories/journalRepository';
-import { nextDocumentNumber } from '@/repositories/sequenceRepository';
+import { issueDocumentNumber } from '@/repositories/sequenceRepository';
 import { assertDate, assertStockDate, finishPosting, resolveWarehouse, startPosting, type PostingContext } from './postingSupport';
 import { postPaymentInTransaction } from './paymentService';
 
@@ -47,7 +47,7 @@ export async function postInvoiceInTransaction(tx: DatabaseTransaction, input: I
     const totals = calculateInvoice({ lines: items, invoiceDiscountMinor: input.invoiceDiscountMinor, shipping: { amountMinor: input.shippingMinor ?? 0 }, additionalCharges: [{ amountMinor: input.chargesMinor ?? 0 }] });
     if (totals.totalMinor <= 0) throw new Error('Invoice total must be greater than zero.');
     const id = newUuid();
-    const number = await nextDocumentNumber(tx, input.businessId, 'invoice');
+    const number = await issueDocumentNumber(tx, input.businessId, 'invoice', input.operationId);
     await tx.runAsync(`INSERT INTO invoices (id,business_id,invoice_number,customer_id,warehouse_id,operation_id,currency_code,transaction_date,due_date,state,subtotal_minor,item_discount_minor,document_discount_minor,tax_minor,shipping_minor,charges_minor,total_minor,notes,terms,finalized_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'finalized',?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.businessId, number, input.customerId, warehouseId, input.operationId, started.currencyCode, input.transactionDate, input.dueDate ?? input.transactionDate, totals.grossMinor, totals.itemDiscountMinor, totals.invoiceDiscountMinor, totals.taxMinor, totals.shippingMinor, totals.additionalChargesMinor, totals.totalMinor, input.notes?.trim() ?? '', input.terms?.trim() ?? '', now, now, now);
     let costMinor = 0;
     const journalLines: JournalLine[] = [{ accountKey: 'accounts_receivable', debitMinor: totals.totalMinor, creditMinor: 0, ...(input.customerId ? { partyType: 'customer' as const, partyId: input.customerId } : {}) }];

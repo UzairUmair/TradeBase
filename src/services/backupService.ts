@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import { CURRENT_SCHEMA_VERSION, getAccountScope, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
+import { CURRENT_SCHEMA_VERSION, getAccountScope, initializeDatabase, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
 import { assertBackupAccountOwner } from './backupAccountPolicy';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { checkDatabaseIntegrity } from '@/database/integrity';
@@ -49,14 +49,18 @@ async function validateSnapshot(source: Database, current: Database, bytes: numb
     assertBackupAccountOwner(owner, { version: 1, projectNamespace: account.projectNamespace, projectUrl: account.projectUrl, userId: account.userId }, ids.map(row => row.id), useAccountSessionStore.getState().businesses.map(business => business.id));
   } else if (process.env.NODE_ENV !== 'test') throw new Error('Verify the account before inspecting a backup.');
   const version = await source.getFirstAsync<{ version: number }>('SELECT MAX(version) AS version FROM schema_migrations');
-  if (version?.version !== CURRENT_SCHEMA_VERSION) throw new Error('Backup schema version does not match this app.');
+  if (version?.version === 11 && CURRENT_SCHEMA_VERSION === 12) {
+    // Upgrade only the in-memory backup copy. The existing exact schema,
+    // migration history and integrity checks below still apply.
+    await initializeDatabase(source);
+  } else if (version?.version !== CURRENT_SCHEMA_VERSION) throw new Error('Backup schema version does not match this app.');
   const schema = (db: Database) => db.getAllAsync("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
   if (JSON.stringify(await schema(source)) !== JSON.stringify(await schema(current))) throw new Error('Backup structure does not match TradeBase.');
   const migrationRows = (db: Database) => db.getAllAsync('SELECT version,name FROM schema_migrations ORDER BY version');
   if (JSON.stringify(await migrationRows(source)) !== JSON.stringify(await migrationRows(current))) throw new Error('Backup migration history does not match this app.');
   if (!(await checkDatabaseIntegrity(source)).ok) throw new Error('Backup failed database or accounting integrity checks.');
   const businesses = await source.getAllAsync<{ id: string; name: string }>('SELECT id,name FROM businesses WHERE archived_at IS NULL ORDER BY name');
-  return { businesses, schemaVersion: version.version, bytes, externalAttachments: 'excluded', attachmentCount: 0 };
+  return { businesses, schemaVersion: CURRENT_SCHEMA_VERSION, bytes, externalAttachments: 'excluded', attachmentCount: 0 };
 }
 
 async function collectFiles(db: Database, supplied?: ArchiveFile[]): Promise<ArchiveFile[]> {

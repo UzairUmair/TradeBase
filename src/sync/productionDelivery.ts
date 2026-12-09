@@ -1,10 +1,13 @@
 import { AuthError, type CloudAccountScope, type CloudAuthClient } from '@/cloud/client';
 import { createProductionAdapter, type ProductionAdapterOptions } from './productionAdapter';
+import { createDocumentNumberReservations, type NumberReservationRpc } from './documentNumberReservations';
 import { createProductionPersistence } from './productionPersistence';
 import { SyncFailure, type SyncScope } from './types';
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_CONFLICT_BYTES = 4096;
+const MAX_RESERVATION_BYTES = 4096;
+type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc;
 
 /** Explicitly accepted account/business scopes only. This constructor does not
  * enroll a business, register a device, or turn on hosted synchronization. */
@@ -18,7 +21,7 @@ export function createProductionDelivery(input: {
   const account = { ...input.account };
   const accepted = [...new Set(input.acceptedBusinesses)];
   const scope: SyncScope = { accountId: account.userId, projectUrl: account.url };
-  const request: NonNullable<ProductionAdapterOptions['request']> = async (rpc, args, signal) => {
+  const request = async (rpc: DeliveryRpc, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> => {
     const check = () => {
       input.auth.assertAccount(account);
       if (signal.aborted) throw new SyncFailure('network');
@@ -49,8 +52,10 @@ export function createProductionDelivery(input: {
         throw new SyncFailure(code, retryAfter(response.headers.get('Retry-After')), discrepancy);
       }
       if (!json) throw new SyncFailure('network');
-      if (Number(response.headers.get('content-length')) > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
-      return await readReceipt(response.body, controller.signal, check);
+      const responseLimit = rpc === 'reserve_sync_document_numbers_v1' || rpc === 'sync_document_numbering_status_v1'
+        ? MAX_RESERVATION_BYTES : MAX_RECEIPT_BYTES;
+      if (Number(response.headers.get('content-length')) > responseLimit) throw new SyncFailure('integrity');
+      return await readReceipt(response.body, controller.signal, check, responseLimit);
     } finally {
       signal.removeEventListener('abort', abort);
       // Release the auth request and stop the native transport even when a
@@ -59,7 +64,7 @@ export function createProductionDelivery(input: {
     }
   };
   const persistence = { ...createProductionPersistence(), ...input.persistence };
-  return createProductionAdapter({
+  const adapter = createProductionAdapter({
     ...persistence,
     scope,
     assertCurrent: () => input.auth.assertAccount(account),
@@ -69,6 +74,43 @@ export function createProductionDelivery(input: {
       return [...accepted];
     },
     request,
+  });
+  const assertReservationScope = (businessId: unknown) => {
+    input.auth.assertAccount(account);
+    if (typeof businessId !== 'string' || !accepted.includes(businessId)) throw new SyncFailure('authorization');
+  };
+  const reservations = createDocumentNumberReservations(scope, (rpc, args, signal) => {
+    assertReservationScope(args.business_id);
+    return request(rpc, args, signal);
+  });
+  const numberReservations = {
+    async beginCutover(businessId: string, signal?: AbortSignal) {
+      assertReservationScope(businessId);
+      await reservations.beginCutover(businessId, signal);
+    },
+    async replenish(businessId: string, signal: AbortSignal) {
+      assertReservationScope(businessId);
+      await reservations.replenish(businessId, signal);
+    },
+  };
+  return Object.assign(adapter, {
+    numberReservations,
+    async replenishNumberReservations(businesses: readonly string[], signal: AbortSignal): Promise<number | undefined> {
+      let retryAfter: number | undefined;
+      for (const businessId of new Set(businesses)) {
+        if (signal.aborted) throw new SyncFailure('network');
+        if (!accepted.includes(businessId)) continue;
+        try { await numberReservations.replenish(businessId, signal); }
+        catch (error) {
+          input.auth.assertAccount(account);
+          if (signal.aborted) throw new SyncFailure('network');
+          if (error instanceof SyncFailure && ['network', 'server', 'rate_limited'].includes(error.code)) {
+            retryAfter = Math.max(retryAfter ?? 0, error.retryAfterMs);
+          }
+        }
+      }
+      return retryAfter;
+    },
   });
 }
 
