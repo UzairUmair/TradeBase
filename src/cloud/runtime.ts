@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
+import { fetch as streamingFetch } from 'expo/fetch';
 import { oauthCallback, validateGoogleAuthorizeUrl } from './oauth';
 import { cloudConfig } from './config';
 import { CloudAuthClient, recoveryCallback } from './client';
@@ -73,7 +74,7 @@ export const cloudAuth = new CloudAuthClient(selectedConfig, Platform.OS === 'we
   callback: selectedCallback,
   createProof,
   open: (url, callback) => WebBrowser.openAuthSessionAsync(url, callback),
-} : undefined, firebaseAuth);
+} : undefined, firebaseAuth, (input, init) => streamingFetch(input, init));
 
 // Validate every destination before using the synchronously prepared popup.
 export async function openGoogleBrowser(url: string): Promise<boolean> {

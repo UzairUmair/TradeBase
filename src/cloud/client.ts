@@ -72,7 +72,15 @@ export class CloudAuthClient {
   // Keep the browser implementation unbound. Passing `fetch` directly as a
   // callback makes some browser implementations reject the call because the
   // function receives the wrong receiver when invoked as `this.transport(...)`.
-  constructor(private config: CloudConfig, private storage: CredentialStorage, private transport: CloudTransport = (input, init) => fetch(input, init), private pkce?: RecoveryPKCE, private oauth?: OAuthPKCE, private external?: ExternalAuthProvider) {
+  constructor(
+    private config: CloudConfig,
+    private storage: CredentialStorage,
+    private transport: CloudTransport = (input, init) => fetch(input, init),
+    private pkce?: RecoveryPKCE,
+    private oauth?: OAuthPKCE,
+    private external?: ExternalAuthProvider,
+    private syncTransport: CloudTransport = transport,
+  ) {
     external?.subscribeSignedOut?.(() => { if (!this.session && !this.state.user) return; ++this.generation; this.abortRequests(); this.session = null; this.refreshFlight = null; this.publish(null); });
   }
   getStatus = (): CloudStatus => this.state;
@@ -595,7 +603,7 @@ export class CloudAuthClient {
     signal.addEventListener('abort', abort, { once: true });
     this.activeRequests.add(controller);
     try {
-      const response = await this.transport(`${config.url}/rest/v1/rpc/${rpc}`, {
+      const response = await this.syncTransport(`${config.url}/rest/v1/rpc/${rpc}`, {
         method: 'POST', body, signal: controller.signal,
         headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
         credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',

@@ -1,5 +1,4 @@
 import { AuthError, type CloudAccountScope, type CloudAuthClient } from '@/cloud/client';
-import { utf8Bytes } from './canonical';
 import { createProductionAdapter, type ProductionAdapterOptions } from './productionAdapter';
 import { createProductionPersistence } from './productionPersistence';
 import { SyncFailure, type SyncScope } from './types';
@@ -19,25 +18,33 @@ export function createProductionDelivery(input: {
   const accepted = [...new Set(input.acceptedBusinesses)];
   const scope: SyncScope = { accountId: account.userId, projectUrl: account.url };
   const request: NonNullable<ProductionAdapterOptions['request']> = async (rpc, args, signal) => {
-    input.auth.assertAccount(account);
-    if (signal.aborted) throw new SyncFailure('network');
-    let response: Response;
-    try { response = await input.auth.requestSyncRpc(account, rpc, args, signal); }
-    catch (error) {
-      if (error instanceof AuthError) throw new SyncFailure(error.status === 0 ? 'network' : 'authorization');
+    const check = () => {
       input.auth.assertAccount(account);
-      throw new SyncFailure('network');
+      if (signal.aborted) throw new SyncFailure('network');
+    };
+    check();
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      let response: Response;
+      try { response = await input.auth.requestSyncRpc(account, rpc, args, controller.signal); }
+      catch (error) {
+        if (error instanceof AuthError) throw new SyncFailure(error.status === 0 ? 'network' : 'authorization');
+        check();
+        throw new SyncFailure('network');
+      }
+      check();
+      if (!response.ok) throw new SyncFailure([401,403].includes(response.status) ? 'authorization' : response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'server' : 'validation', retryAfter(response.headers.get('Retry-After')));
+      if (response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') throw new SyncFailure('network');
+      if (Number(response.headers.get('content-length')) > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
+      return await readReceipt(response.body, controller.signal, check);
+    } finally {
+      signal.removeEventListener('abort', abort);
+      // Release the auth request and stop the native transport even when a
+      // receipt was rejected before reading its body.
+      controller.abort();
     }
-    input.auth.assertAccount(account);
-    if (!response.ok) throw new SyncFailure([401,403].includes(response.status) ? 'authorization' : response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'server' : 'validation', retryAfter(response.headers.get('Retry-After')));
-    if (!response.headers.get('content-type')?.includes('application/json')) throw new SyncFailure('network');
-    const declared = Number(response.headers.get('content-length'));
-    if (Number.isFinite(declared) && declared > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
-    const text = await response.text();
-    input.auth.assertAccount(account);
-    if (signal.aborted) throw new SyncFailure('network');
-    if (utf8Bytes(text) > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
-    try { return JSON.parse(text) as unknown; } catch { throw new SyncFailure('network'); }
   };
   const persistence = { ...createProductionPersistence(), ...input.persistence };
   return createProductionAdapter({
@@ -51,6 +58,45 @@ export function createProductionDelivery(input: {
     },
     request,
   });
+}
+
+async function readReceipt(body: Response['body'], signal: AbortSignal, check: () => void): Promise<unknown> {
+  if (!body || typeof body.getReader !== 'function') throw new SyncFailure('network');
+  const reader = body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener('abort', cancel, { once: true });
+  let complete = false;
+  try {
+    let bytes = new Uint8Array(0);
+    let used = 0;
+    while (true) {
+      check();
+      const { done, value } = await reader.read();
+      check();
+      if (done) break;
+      const next = used + value.byteLength;
+      // Count decoded HTTP bytes as they arrive. Content-Length may be absent
+      // or describe compressed bytes and cannot be the only bound.
+      if (next > MAX_RECEIPT_BYTES) throw new SyncFailure('integrity');
+      if (next > bytes.length) {
+        const grown = new Uint8Array(Math.min(MAX_RECEIPT_BYTES, Math.max(1024, next, bytes.length * 2)));
+        grown.set(bytes);
+        bytes = grown;
+      }
+      bytes.set(value, used);
+      used = next;
+    }
+    complete = true;
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, used))) as unknown;
+  } catch (error) {
+    if (error instanceof SyncFailure) throw error;
+    check();
+    throw new SyncFailure('network');
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    if (!complete) cancel();
+    reader.releaseLock();
+  }
 }
 
 function retryAfter(value: string | null): number {
