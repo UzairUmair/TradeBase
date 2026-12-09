@@ -47,11 +47,21 @@ also needs device-authorized metadata reservation and finalization under
 the existing write fence. Receipt reads need a byte limit enforced during
 consumption before low-memory mobile acceptance.
 
-The next financial implementation is owner deposit and withdrawal delivery
-from the app's `owner.adjust` entry point. Extend the existing command
-executor and adapter to reconcile the posting journal and cash attribution,
-then add both operations to the isolated parity harness. Follow with the
-offline numbering authority and complete feed projection and recovery.
+The handover checkpoint was published as `514f3df` to the existing feature
+branch and draft PR #6. Migration 022 extends the same command executor to
+owner deposits and withdrawals through the app's `owner.adjust` entry point.
+The mapped cash account and exact journal lines reconcile. Owner notes are
+preserved in the immutable command payload. The isolated parity harness
+confirmed 17 operations and 71 mappings after restart. Cash and equity moved
+by the exact expected amount, with profit unchanged. The rejection test for
+insufficient funds left neither a journal nor a receipt. All 30 SQL suites
+passed through 022, and 547 application tests, lint, typecheck and web export
+passed. Fresh-device projection still needs to restore owner notes and
+distinguish drawings from contributed capital.
+
+The next essential command work is financial-account creation and transfer.
+Document numbering needs offline authority and consistent recovery. The
+existing incremental feed still needs full financial projection.
 
 | Release gate | Handover status |
 | --- | --- |

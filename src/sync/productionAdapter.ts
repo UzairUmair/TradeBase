@@ -361,6 +361,12 @@ export class ProductionAdapter implements SyncDelivery {
         bind('document',docKind,document.id);
       } else if (row.commandType === 'capital.contribute') {
         command = 'owner_contribution'; payload = {...payload,financial_account_id:await ref('financial_account',input.financialAccountId),amount_minor:input.amountMinor};
+      } else if (row.commandType === 'owner.adjust') {
+        if (input.kind !== 'deposit' && input.kind !== 'withdrawal') fail('unsupported');
+        command = input.kind === 'deposit' ? 'owner_contribution' : 'owner_withdrawal';
+        const note = input.note === undefined ? '' : text(input.note).trim();
+        payload = { ...payload, financial_account_id: await ref('financial_account', input.financialAccountId),
+          amount_minor: integer(input.amountMinor, 1), ...(note ? { reason: note } : {}) };
       } else if (row.commandType === 'refund.post') {
         if (input.openingBalanceId) fail('unsupported');
         command = 'refund';
@@ -414,7 +420,7 @@ export class ProductionAdapter implements SyncDelivery {
           const account = rows('financial_accounts').find(value => value.ledger_account_id === ledger.id);
           let key = text(ledger.system_key);
           if (account) key = 'cash';
-          else if (key === 'owner_capital') key = 'owner_equity';
+          else if (key === 'owner_capital' || (key === 'owner_drawings' && command === 'owner_withdrawal')) key = 'owner_equity';
           else if (key === 'other_expense' && command === 'expense') key = 'expense';
           const party = line.party_id ? await ref(text(line.party_type),line.party_id) : null;
           const value = {account_key:key,party_type:line.party_type ?? null,party_id:party,financial_account_id:account ? await ref('financial_account',account.id) : null,

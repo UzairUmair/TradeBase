@@ -1,4 +1,4 @@
--- Native PostgreSQL only, after 001..016. Synthetic fixture rolls back entirely.
+-- Native PostgreSQL only, after the current migrations. Synthetic fixture rolls back entirely.
 \set ON_ERROR_STOP on
 begin;
 create function pg_temp.assert_sync(value boolean,label text) returns void language plpgsql as $$
@@ -76,6 +76,13 @@ begin
  p:=jsonb_build_object('name','Service','kind','service','tracks_inventory',false,'unit_id',unit_id,'sku','S1');
  r:=pg_temp.send_sync('catalog_create',p,'catalog.create'); service:=(r#>>'{result,id}')::uuid;
  r:=pg_temp.send_sync('owner_contribution',jsonb_build_object('transaction_date','2026-12-08','financial_account_id',account,'amount_minor',100000),'capital.contribute');
+ op:=gen_random_uuid();
+ p:=jsonb_build_object('transaction_date','2026-12-08','financial_account_id',account,'amount_minor',100001);
+ perform pg_temp.reject_sync(format('select pg_temp.send_sync(%L,%L::jsonb,%L,%L)',
+   'owner_withdrawal',p,'owner.adjust',op),'Insufficient dated funds in financial account');
+ perform pg_temp.assert_sync(public.sync_command_receipt(b,op,d,1) is null
+   and not exists(select 1 from public.journal_entries j where j.business_id=b and j.operation_id=op),
+   'Insufficient owner withdrawal leaves neither a journal nor a receipt');
  perform pg_temp.assert_sync(r#>>'{effects,0,role}'='journal' and jsonb_array_length(r#>'{effects,0,values,lines}')=2,'Capital authoritative journal');
  p:=jsonb_build_object('transaction_date','2026-12-08','party_id',supplier,'warehouse_id',warehouse,'items',jsonb_build_array(jsonb_build_object('catalog_item_id',product,'quantity_milli',10000,'unit_price_minor',100)));
  -- An offline pre-019 request has only catalog-based line bindings and no line_id.

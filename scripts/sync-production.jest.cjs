@@ -36,6 +36,7 @@ const { postSalesReturn } = require('../src/services/salesReturnService');
 const { postRefund } = require('../src/services/refundService');
 const { postPurchaseReturn } = require('../src/services/purchaseReturnService');
 const { recordOwnerContribution } = require('../src/services/capitalService');
+const { postOwnerAdjustment } = require('../src/services/accountService');
 const { getFinancialReport } = require('../src/services/reportService');
 const { createProductionPersistence } = require('../src/sync/productionPersistence');
 
@@ -260,6 +261,32 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
     loadEvidence={commands:loadRows.length,byType:loadRows.reduce((counts,row)=>(counts[row.command_type]=(counts[row.command_type]||0)+1,counts),{}),elapsedMs:performance.now()-loadStarted,rpcCount:wire.length-loadWireStart,
       requestBodyBytes:wire.slice(loadWireStart).reduce((n,item)=>n+item.requestBytes,0),responseBodyBytes:wire.slice(loadWireStart).reduce((n,item)=>n+item.responseBytes,0),requestHeaderBytes:wire.slice(loadWireStart).reduce((n,item)=>n+(item.requestHeaderBytes||0),0),responseHeaderBytes:wire.slice(loadWireStart).reduce((n,item)=>n+(item.responseHeaderBytes||0),0),serverCounts:loadServer};
   }
+  const beforeOwnerAdjustments = await getFinancialReport(businessId, '2026-12-01', '2026-12-31');
+  const depositId = randomUUID();
+  const withdrawalId = randomUUID();
+  await postOwnerAdjustment({ ...base, operationId: depositId, financialAccountId: cash.id, kind: 'deposit', amountMinor: 6500, note: 'Owner deposit fixture' });
+  await postOwnerAdjustment({ ...base, operationId: withdrawalId, financialAccountId: cash.id, kind: 'withdrawal', amountMinor: 2500, note: 'Owner withdrawal fixture' });
+  now = Date.now();
+  await worker().run();
+  const ownerDeliveries = await read(tx => tx.getAllAsync(
+    'SELECT operation_id,status FROM sync_outbox WHERE operation_id IN (?,?) ORDER BY local_sequence', depositId, withdrawalId));
+  expect(ownerDeliveries).toEqual([
+    { operation_id: depositId, status: 'confirmed' }, { operation_id: withdrawalId, status: 'confirmed' },
+  ]);
+  const afterOwnerAdjustments = await getFinancialReport(businessId, '2026-12-01', '2026-12-31');
+  expect(afterOwnerAdjustments).toMatchObject({
+    closingCashMinor: beforeOwnerAdjustments.closingCashMinor + 4000,
+    equityMinor: beforeOwnerAdjustments.equityMinor + 4000,
+    profitMinor: beforeOwnerAdjustments.profitMinor,
+  });
+  const ownerServer = JSON.parse(query(`select json_build_object(
+    'cash', (select sum(l.debit_minor-l.credit_minor) from public.journal_lines l join public.journal_entries j on j.business_id=l.business_id and j.id=l.journal_entry_id
+      where l.business_id=${sqlLiteral(businessId)}::uuid and l.account_key='cash' and j.state='posted'),
+    'notes', (select jsonb_object_agg(command,payload->'reason') from app_private.sync_command_receipts
+      where business_id=${sqlLiteral(businessId)}::uuid and operation_id in (${sqlLiteral(depositId)}::uuid,${sqlLiteral(withdrawalId)}::uuid)))::text`));
+  expect(ownerServer).toEqual({ cash: afterOwnerAdjustments.closingCashMinor,
+    notes: { owner_contribution: 'Owner deposit fixture', owner_withdrawal: 'Owner withdrawal fixture' } });
+
   const tamperedCustomer=await createOrUpdateParty(businessId,'customer',{name:'Tamper retained customer'});
   tamperOperationId=(await read(tx=>tx.getFirstAsync("SELECT operation_id FROM sync_outbox WHERE command_type='customer.create' ORDER BY local_sequence DESC LIMIT 1"))).operation_id;
   now=Date.now(); await worker().run();
@@ -271,8 +298,8 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   const retainedTamperMapping=await read(tx=>tx.getFirstAsync('SELECT local_entity_id FROM sync_entity_mappings WHERE entity_type=\'customer\' AND local_entity_id=?',tamperedCustomer));
   expect(retainedTamperMapping).toBeNull();
   const local=await read(async tx=>({outbox:await tx.getAllAsync('SELECT operation_id,status,attempt_count,server_receipt_json FROM sync_outbox ORDER BY local_sequence'),mappings:await tx.getAllAsync('SELECT entity_type,local_entity_id,cloud_entity_id FROM sync_entity_mappings WHERE business_id=?',businessId)}));
-    const confirmedExpected=15+(loadEvidence?.commands??0);
-    expect(local.outbox).toHaveLength(16+(loadEvidence?.commands??0)); expect(local.outbox.filter(x=>x.status==='confirmed')).toHaveLength(confirmedExpected); expect(local.outbox.filter(x=>x.status==='requires_review')).toHaveLength(1);
+    const confirmedExpected=17+(loadEvidence?.commands??0);
+    expect(local.outbox).toHaveLength(18+(loadEvidence?.commands??0)); expect(local.outbox.filter(x=>x.status==='confirmed')).toHaveLength(confirmedExpected); expect(local.outbox.filter(x=>x.status==='requires_review')).toHaveLength(1);
   expect(local.mappings.length).toBeGreaterThan(8);
   const receiptSummary=wire.filter(item=>item.rpc==='sync_command_receipt'&&[1,2].includes(item.receiptVersion)).map(item=>({operationId:item.operationId,receiptVersion:item.receiptVersion,effects:item.effects,identities:item.identities,records:item.records}));
   expect(receiptSummary.every(item=>[1,2].includes(item.receiptVersion)&&item.effects>0&&item.identities>0)).toBe(true);
@@ -281,7 +308,7 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   const initReceiptReads=wire.filter(item=>item.rpc==='sync_command_receipt'&&item.operationId===head.operation_id);
   expect(initPosts).toHaveLength(1); expect(initReceiptReads.length).toBeGreaterThanOrEqual(2);
   const serverCounts=JSON.parse(query(`select json_build_object('receipts',(select count(*) from app_private.sync_command_receipts where business_id=${sqlLiteral(businessId)}::uuid),'documents',(select count(*) from public.financial_documents where business_id=${sqlLiteral(businessId)}::uuid),'documentTotals',(select json_agg(json_build_object('kind',kind,'total_minor',total_minor) order by kind,total_minor) from public.financial_documents where business_id=${sqlLiteral(businessId)}::uuid),'items',(select count(*) from public.financial_document_items where business_id=${sqlLiteral(businessId)}::uuid),'lineIds',(select count(distinct client_line_id) from public.financial_document_items where business_id=${sqlLiteral(businessId)}::uuid and client_line_id is not null),'duplicateCatalogLines',(select count(*) from (select document_id,catalog_item_id from public.financial_document_items where business_id=${sqlLiteral(businessId)}::uuid group by document_id,catalog_item_id having count(*)>1) d),'payments',(select count(*) from public.payments where business_id=${sqlLiteral(businessId)}::uuid),'paymentTotal',(select sum(amount_minor) from public.payments where business_id=${sqlLiteral(businessId)}::uuid),'journals',(select count(*) from public.journal_entries where business_id=${sqlLiteral(businessId)}::uuid),'stock',(select count(*) from public.stock_movements where business_id=${sqlLiteral(businessId)}::uuid),'stockQuantity',(select sum(quantity_milli) from public.stock_balances where business_id=${sqlLiteral(businessId)}::uuid),'stockValue',(select sum(inventory_value_minor) from public.stock_balances where business_id=${sqlLiteral(businessId)}::uuid))::text`));
-    expect(serverCounts).toMatchObject({receipts:15+(loadEvidence?.commands??0),documents:6+(loadEvidence?200:0),items:8+(loadEvidence?100:0),lineIds:5,duplicateCatalogLines:3,payments:4+(loadEvidence?100:0),paymentTotal:3420000+(loadEvidence?1000:0),journals:11+(loadEvidence?400:0),stock:8,stockQuantity:89000});
+    expect(serverCounts).toMatchObject({receipts:17+(loadEvidence?.commands??0),documents:6+(loadEvidence?200:0),items:8+(loadEvidence?100:0),lineIds:5,duplicateCatalogLines:3,payments:4+(loadEvidence?100:0),paymentTotal:3420000+(loadEvidence?1000:0),journals:13+(loadEvidence?400:0),stock:8,stockQuantity:89000});
    if(!loadEvidence) expect(serverCounts.documentTotals).toEqual([{kind:'expense',total_minor:150000},{kind:'invoice',total_minor:120000},{kind:'invoice',total_minor:1200000},{kind:'purchase',total_minor:8000000},{kind:'purchase_return',total_minor:160000},{kind:'sales_return',total_minor:240000}]);
   const operationMetrics=wire.filter(item=>item.rpc==='sync_post_command');
   const responseLoss={operationId:head.operation_id,financialPostCallsForOperation:initPosts.length,receiptReadCallsForOperation:initReceiptReads.length,
@@ -292,6 +319,6 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   expect(afterRestart).toEqual({confirmed:confirmedExpected,review:1,mappings:local.mappings.length,issues:1});
   const evidence={kind:'native_postgresql_financial_sync_slice',hosted:false,tls:false,syntheticAuthFixture:true,accountId,businessId,database,endpoint:`http://127.0.0.1:${serverPort}/rpc`,rpcRequestCount:wire.length,sqlCallCount:sqlCalls,
     requestBodyBytes:wire.reduce((n,x)=>n+x.requestBytes,0),requestHeaderBytes:wire.reduce((n,x)=>n+(x.requestHeaderBytes||0),0),responseBodyBytes:wire.reduce((n,x)=>n+x.responseBytes,0),responseHeaderBytes:wire.reduce((n,x)=>n+(x.responseHeaderBytes||0),0),elapsedMs:wire.reduce((n,x)=>n+x.elapsedMs,0),wire,operationMetrics,responseLoss,receiptSummary,localOutbox:local.outbox.map(({server_receipt_json,...row})=>row),localMappingCount:local.mappings.length,afterRestart,serverCounts,goldenReport:golden,cashSaleReport:withCashSale,negativeReceiptValidation:{tamperedCustomerOperationId:tamperedRow.operation_id,status:tamperedRow.status,code:issue.code,discrepancy:JSON.parse(issue.details_json)},
-      covered:['business initialization','device registration and local authority persistence','customer and supplier masters','product master','owner contribution','inventory purchase and supplier payment','credit invoice and customer payment','sales and purchase returns with duplicate catalog lines','customer refund from returned customer credit','expense','cash sale compound with covered child','lost post response recovery using the original operation ID','validated effects, retained discrepancy on tampered effect, immutable mappings','restart retention','exact local and PostgreSQL financial report totals including refund and supplier return'],
+      covered:['business initialization','device registration and local authority persistence','customer and supplier masters','product master','owner deposit and withdrawal','inventory purchase and supplier payment','credit invoice and customer payment','sales and purchase returns with duplicate catalog lines','customer refund from returned customer credit','expense','cash sale compound with covered child','lost post response recovery using the original operation ID','validated effects, retained discrepancy on tampered effect, immutable mappings','restart retention','exact local and PostgreSQL financial report totals including refund and supplier return'],
      load:loadEvidence,omitted:[loadEvidence?'':'100 invoice and 500 mixed load run (set TRADEBASE_SYNC_LOAD=1)','TLS and hosted network'].filter(Boolean)}; fs.writeFileSync(evidencePath,JSON.stringify(evidence,null,2)); process.stdout.write(`Financial sync evidence: ${JSON.stringify(evidence)}\n`);
 },process.env.TRADEBASE_SYNC_LOAD==='1'?300000:120000);
