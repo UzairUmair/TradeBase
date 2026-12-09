@@ -156,6 +156,25 @@ schema; migrating older backup archives into version 7 is unfinished. Do not use
 an older archive as a device-transfer mechanism. Restoring an installation identity
 does not grant a new device permission to bill.
 
+## Invoice and purchase numbering
+
+SQLite currently issues invoice and purchase numbers and PostgreSQL assigns its
+own numbers when it receives those commands. Migration 037 adds a private
+PostgreSQL reservation primitive. It binds the requested range and the prefix
+to a business, active device generation and idempotency ID. Allocations for a
+business share a high-water mark because the financial document uniqueness
+constraint spans document types. Legacy server allocations continue above
+reserved ranges. Ranges from earlier device generations remain reserved.
+
+Before exposing reservations, reconcile the existing cloud and SQLite issued
+numbers and use that verified frontier for the first range. Bind each consumed
+number to the exact posting operation in its SQLite transaction and validate it
+against the same device generation on PostgreSQL. The server must seal the same
+number in the command receipt. A cash-sale reservation applies to its invoice
+child. Verified recovery must restore usable authority before enabling posting.
+When a device cannot replenish an exhausted range, it must keep the invoice or
+purchase in draft until it has authority to issue the number.
+
 ## Engineering required before any hosted pilot
 
 1. Obtain accepted second-party review and rollout clearance for migrations 018–020

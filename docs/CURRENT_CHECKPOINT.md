@@ -1,5 +1,26 @@
 # Current development checkpoint
 
+## Invoice and purchase number reservations
+
+Migration 037 adds private PostgreSQL allocation for bounded invoice and
+purchase number ranges. The current billing device and generation own each
+reservation. Exact retries return the original range and frozen prefix.
+Businesses allocate independently. Cloud numbering stays above prior ranges
+on transfer, including when an old device was lost.
+
+Independent review covered range collisions and transfer. The isolated
+reservation fixture verified 60-number allocation, exact retry, shared prefix
+safety, business independence, exhaustion and old-generation rejection. All
+36 SQL suites and six SQLite-to-PostgreSQL scenarios passed. The app code
+remains at the checkpoint that passed 560 Jest tests and web export.
+
+The app still uses the existing SQLite number allocator. Publication of 037
+does not give the app access to reserve or redeem ranges. Next connect verified
+local and cloud numbering reconciliation, transactionally consume and validate
+reserved numbers in posting and receipts, and recover sequence authority on
+a replacement device. Full financial projection and hosted pilot acceptance
+remain open.
+
 ## Warehouse, catalog lifecycle and business profile
 
 Migrations 033–035 were published at `acec19b` after starting from
