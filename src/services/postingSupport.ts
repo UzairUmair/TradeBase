@@ -2,6 +2,7 @@ import type { DatabaseTransaction } from '@/database/client';
 import { newUuid } from '@/database/ids';
 import { DomainError } from '@/domain/errors';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import type { EvidenceRow } from '@/sync/evidence';
 
 export interface PostingContext { businessId: string; operationId: string; transactionDate: string; /** Internal compound-command child, never dispatched independently. */ parentOperationId?: string }
 
@@ -73,10 +74,10 @@ export async function assertAvailablePartyCredit(tx: DatabaseTransaction, input:
   }
 }
 
-export async function finishPosting(tx: DatabaseTransaction, input: PostingContext, action: string, entityType: string, result: { id: string; number: string; totalMinor: number }, now: string, entityId = result.id): Promise<void> {
+export async function finishPosting(tx: DatabaseTransaction, input: PostingContext, action: string, entityType: string, result: { id: string; number: string; totalMinor: number }, now: string, entityId = result.id, masterBefore?: EvidenceRow): Promise<void> {
   await appendAudit(tx, { id: newUuid(), ...input, action, entityType, entityId, summary: { number: result.number, totalMinor: result.totalMinor }, now });
   await tx.runAsync('INSERT INTO activity_events (id,business_id,operation_id,event_type,title,entity_type,entity_id,created_at) VALUES (?,?,?,?,?,?,?,?)', newUuid(), input.businessId, input.operationId, action, `${entityType} ${result.number}`, entityType, entityId, now);
-  await completeOperation(tx, { ...input, entityType, entityId, result, now });
+  await completeOperation(tx, { ...input, entityType, entityId, result, now, masterBefore });
 }
 
 export async function assertStockDate(tx: DatabaseTransaction, input: PostingContext, itemId: string, warehouseId: string): Promise<void> {

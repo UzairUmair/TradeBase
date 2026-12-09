@@ -1,5 +1,34 @@
 # Current development checkpoint
 
+## Warehouse, catalog lifecycle and business profile
+
+Starting checkpoint `2aa4455` matched GitHub. Migrations 033–035 extend
+the existing executor to mapped warehouse edits, default selection, archive
+and restore, category and catalog archive and restore, and shared business
+profile edits. The Warehouse Settings screen now exposes restore. Default
+selection checks the previously selected warehouse and updates the settings
+row and the active default flag together.
+
+Warehouse archival checks stock positions, movement totals, drafts and
+default status. Catalog and category lifecycle preserves mapped identities
+and historical document lines. The shared business profile includes contact
+details, invoice prefix, invoice text and default tax. The server preserves
+ownership, currency, cloud-only preferences and posted financial records.
+Business logos and catalog images still need the private attachment path.
+The separate document preferences command and document number authority
+remain open.
+
+Validation through 035 passed 560 application tests across 46 suites,
+35 isolated SQL suites, six SQLite-to-PostgreSQL integration scenarios,
+TypeScript, Expo lint and production web export. The integration fixtures
+verified restart and lost-response recovery, conflict rejection, sealed
+receipt replay, and preservation of inventory and financial history.
+
+Warehouse, category, catalog and business settings use captured profile
+comparisons. An authoritative change that returns to identical values is
+outside that comparison. Historical queued edits without an original
+profile still require review. Hosted delivery remains gated.
+
 ## Party profile updates
 
 Migration 029 adds mapped customer and supplier edits. SQLite captures the

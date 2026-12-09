@@ -94,7 +94,7 @@ export async function createUnit(businessId: string, nameInput: string, shortInp
 }
 
 async function masterMutation(businessId: string, entityType: string, action: string, operationId: string, payload: unknown, work: (tx: DatabaseTransaction) => Promise<string>,
-  original?: { table: 'categories' | 'units'; id: string }): Promise<string> {
+  original?: { table: 'categories' | 'units' | 'catalog_items'; id: string }): Promise<string> {
   return inWriteTransaction(async tx => {
     const now = new Date().toISOString();
     const saved = await beginOperation(tx, { businessId, operationId, operationType: `${entityType}.${action}`, now, payload });
@@ -111,20 +111,32 @@ async function masterMutation(businessId: string, entityType: string, action: st
 }
 
 export function archiveCatalogItem(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'catalog', 'archive', operationId, { id }, async tx => { await setCatalogArchived(tx, businessId, id, true); return id; });
+  return masterMutation(businessId, 'catalog', 'archive', operationId, { id }, async tx => {
+    await setCatalogArchived(tx, businessId, id, true);
+    return id;
+  }, { table: 'catalog_items', id });
 }
 export function restoreCatalogItem(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'catalog', 'restore', operationId, { id }, async tx => { await setCatalogArchived(tx, businessId, id, false); return id; });
+  return masterMutation(businessId, 'catalog', 'restore', operationId, { id }, async tx => {
+    await setCatalogArchived(tx, businessId, id, false);
+    return id;
+  }, { table: 'catalog_items', id });
 }
 export function createOrUpdateCategory(businessId: string, input: { name: string; kind: CategoryKind }, id?: string, operationId = newUuid()): Promise<string> {
   return masterMutation(businessId, 'category', id ? 'update' : 'create', operationId, { id, input },
     tx => saveCategory(tx, businessId, input, id), id ? { table: 'categories', id } : undefined);
 }
 export function archiveCategory(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'category', 'archive', operationId, { id }, async tx => { await setCategoryArchived(tx, businessId, id, true); return id; });
+  return masterMutation(businessId, 'category', 'archive', operationId, { id }, async tx => {
+    await setCategoryArchived(tx, businessId, id, true);
+    return id;
+  }, { table: 'categories', id });
 }
 export function restoreCategory(businessId: string, id: string, operationId = newUuid()): Promise<string> {
-  return masterMutation(businessId, 'category', 'restore', operationId, { id }, async tx => { await setCategoryArchived(tx, businessId, id, false); return id; });
+  return masterMutation(businessId, 'category', 'restore', operationId, { id }, async tx => {
+    await setCategoryArchived(tx, businessId, id, false);
+    return id;
+  }, { table: 'categories', id });
 }
 export function createOrUpdateUnit(businessId: string, input: { name: string; shortName: string }, id?: string, operationId = newUuid()): Promise<string> {
   return masterMutation(businessId, 'unit', id ? 'update' : 'create', operationId, { id, input },

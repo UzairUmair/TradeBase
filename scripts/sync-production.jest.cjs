@@ -30,6 +30,7 @@ const localDb = require('../src/database/client');
 const { createBusiness } = require('../src/services/businessService');
 const { createOrUpdateParty, createOrUpdateCatalogItem, createOrUpdateCategory, createOrUpdateUnit, createProductVariant } = require('../src/services/masterDataService');
 const { removeParty, restoreArchivedParty } = require('../src/services/masterDataService');
+const { archiveCatalogItem, restoreCatalogItem, archiveCategory, restoreCategory } = require('../src/services/masterDataService');
 const { postPurchase } = require('../src/services/purchaseService');
 const { postInvoice } = require('../src/services/invoiceService');
 const { postPayment } = require('../src/services/paymentService');
@@ -926,5 +927,345 @@ test('offline customer and supplier edits preserve exact revisions and reject st
   const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
   evidence.partyEdits = { customerEdits: 2, supplierEdits: 2, restartedBeforeDelivery: true,
     lostResponseRecovered: true, conflictingUpdateRejected: true, unchangedPostedBalances: true, lifecycleTransitions: 4 };
+  fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
+}, 120000);
+
+test('warehouse edits and lifecycle preserve stock, mapped identities and sealed receipts', async () => {
+  const { updateWarehouse, setDefaultWarehouse, archiveWarehouse, restoreWarehouse } = require('../src/services/warehouseService');
+  const { updateBusiness } = require('../src/services/businessService');
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  const business = await createBusiness({ name: 'Loopback warehouse lifecycle' });
+  const base = { businessId: business.id, transactionDate: '2026-12-08' };
+  const cloudBusiness = sqlLiteral(business.id) + '::uuid';
+  const actor = sqlLiteral(accountId) + '::uuid';
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${actor},'sync-harness@example.invalid') on conflict do nothing;
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${actor}) on conflict do nothing;
+    insert into app_private.firebase_identities(project_id,subject,user_id)
+      values('tradebase-5a52c','sync-harness-${accountId}',${actor}) on conflict do nothing;
+    insert into public.businesses(id,name,owner_user_id) values(${cloudBusiness},'Loopback warehouse lifecycle',${actor});
+    insert into public.business_members(business_id,user_id,role,active) values(${cloudBusiness},${actor},'owner',true);`);
+  const signal = new AbortController().signal;
+  const device = await callRpc('register_sync_device', {
+    p_business_id: business.id, p_registration_id: randomUUID(), p_label: 'Warehouse lifecycle fixture',
+  }, signal);
+  await callRpc('approve_sync_device_transfer', {
+    p_business_id: business.id, p_target_device_id: device.deviceId, p_expected_generation: Number(device.generation),
+    p_expected_frontier: Number(device.frontier),
+  }, signal);
+  await localDb.inWriteTransaction(tx => tx.runAsync(`INSERT INTO sync_device_authority
+    (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active',?)`,
+    business.id, accountId, projectUrl, device.deviceId, new Date().toISOString()));
+
+  const scope = { accountId, projectUrl };
+  const adapter = createProductionAdapter({
+    scope, assertCurrent() {}, eligibleBusinesses: async () => [business.id], ...createProductionPersistence(),
+    request: async (...args) => {
+      try { return await callRpc(...args); }
+      catch (error) {
+        if (/(?:warehouse|business profile).*(?:changed|conflict|differs|stale)|master version conflict/i.test(error.message)) throw new SyncFailure('validation');
+        throw error;
+      }
+    },
+  });
+  let now = Date.now();
+  const sync = () => new SyncWorker(createOutboxStore(scope), adapter, { now: () => now, random: () => 0, leaseId: randomUUID }).run();
+  const status = id => read(tx => tx.getFirstAsync(
+    'SELECT status,attempt_count,last_error_code FROM sync_outbox WHERE business_id=? AND operation_id=?', business.id, id));
+  const mapping = async (entityType, id) => {
+    const entry = await read(tx => tx.getFirstAsync(`SELECT cloud_entity_id FROM sync_entity_mappings
+      WHERE business_id=? AND entity_type=? AND local_entity_id=?`, business.id, entityType, id));
+    expect(entry).toBeTruthy();
+    return entry.cloud_entity_id;
+  };
+  const receipt = id => callRpc('sync_command_receipt', { business_id: business.id, operation_id: id,
+    device_id: device.deviceId, device_generation: 1 }, signal);
+  const replay = sealed => callRpc('sync_post_command', { business_id: business.id, operation_id: sealed.operationId,
+    command: sealed.command, payload: sealed.payload, envelope: sealed.envelope }, signal);
+  const localDefault = () => read(tx => tx.getFirstAsync(`SELECT w.id,s.value_json FROM warehouses w JOIN business_settings s
+    ON s.business_id=w.business_id AND s.key='default_warehouse_id' WHERE w.business_id=? AND w.is_default=1`, business.id));
+  const cloudDefault = () => JSON.parse(query(`SELECT jsonb_build_object('id',w.id,'setting',s.value_json)
+    FROM public.warehouses w JOIN public.business_settings s ON s.business_id=w.business_id AND s.key='default_warehouse_id'
+    WHERE w.business_id=${cloudBusiness} AND w.is_default`));
+  const cloudWarehouse = id => JSON.parse(query(`SELECT to_jsonb(w) FROM public.warehouses w
+    WHERE w.business_id=${cloudBusiness} AND w.id=${sqlLiteral(id)}::uuid`));
+
+  const primary = await read(tx => tx.getFirstAsync('SELECT id FROM warehouses WHERE business_id=? AND is_default=1', business.id));
+  const secondary = await createWarehouse({ ...base, operationId: randomUUID(), name: 'Reserve warehouse', address: 'Reserve lane', city: 'Lahore' });
+  const unit = await read(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', business.id));
+  const product = await createOrUpdateCatalogItem(business.id, {
+    name: 'Warehouse valuation fixture', itemType: 'product', unitId: unit.id, purchasePriceMinor: 201, tracksInventory: true,
+  });
+  const openingId = randomUUID();
+  await postOpeningBalance({ ...base, operationId: openingId, entityType: 'inventory', entityId: product, warehouseId: primary.id,
+    quantityMilli: 1250, unitCostMinor: 201, amountMinor: 251, reason: 'Warehouse fixture opening count' });
+  now = Date.now();
+  await sync();
+  expect(await status(openingId)).toMatchObject({ status: 'confirmed' });
+  const primaryCloud = await mapping('warehouse', primary.id);
+  const secondaryCloud = await mapping('warehouse', secondary.id);
+  const productCloud = await mapping('catalog_item', product);
+  const localPosition = () => read(tx => tx.getFirstAsync(`SELECT quantity_milli,inventory_value_minor FROM stock_balances
+    WHERE business_id=? AND warehouse_id=? AND catalog_item_id=?`, business.id, primary.id, product));
+  const cloudPosition = () => JSON.parse(query(`SELECT jsonb_build_object('quantity_milli',quantity_milli,'inventory_value_minor',inventory_value_minor)
+    FROM public.stock_balances WHERE business_id=${cloudBusiness} AND warehouse_id=${sqlLiteral(primaryCloud)}::uuid
+      AND catalog_item_id=${sqlLiteral(productCloud)}::uuid`));
+  const ledger = () => query(`select jsonb_agg(to_jsonb(l) order by l.id) from public.journal_lines l where l.business_id=${cloudBusiness}`);
+  const originalLedger = ledger();
+  const openingPosition = { quantity_milli: 1250, inventory_value_minor: 251 };
+  expect(await localPosition()).toEqual(openingPosition);
+  expect(cloudPosition()).toEqual(openingPosition);
+
+  const first = { ...base, operationId: randomUUID(), warehouseId: primary.id, name: 'Central warehouse', address: '', city: '' };
+  const second = { ...first, operationId: randomUUID(), address: 'Central lane', city: 'Karachi' };
+  const initialProfile = cloudWarehouse(primaryCloud);
+  await updateWarehouse(first);
+  await updateWarehouse(second);
+  expect((await updateWarehouse(first)).id).toBe(primary.id);
+  await expect(updateWarehouse({ ...first, name: 'Operation collision' })).rejects.toThrow(/operation/i);
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  now = Date.now();
+  loseNextPost = true;
+  await sync();
+  expect(await status(first.operationId)).toMatchObject({ status: 'retry_scheduled', attempt_count: 1 });
+  now += 501;
+  await sync();
+  expect(await status(first.operationId)).toMatchObject({ status: 'confirmed', attempt_count: 2 });
+  expect(await status(second.operationId)).toMatchObject({ status: 'confirmed' });
+  expect(wire.filter(call => call.operationId === first.operationId && call.rpc === 'sync_post_command')).toHaveLength(1);
+  const firstReceipt = await receipt(first.operationId);
+  const firstRecord = firstReceipt.records.find(record => record.table === 'warehouses').row;
+  expect(firstRecord).toMatchObject({ id: primaryCloud, name: first.name, address: '', city: '', version: initialProfile.version + 1 });
+  expect(cloudWarehouse(primaryCloud)).toMatchObject({ id: primaryCloud, name: first.name, address: second.address,
+    city: second.city, version: initialProfile.version + 2, is_default: true });
+  expect(await replay(firstReceipt)).toEqual(firstReceipt);
+  expect(cloudWarehouse(primaryCloud)).toMatchObject({ address: second.address, city: second.city });
+
+  const switchToReserve = { ...base, operationId: randomUUID(), warehouseId: secondary.id };
+  await setDefaultWarehouse(switchToReserve);
+  now = Date.now();
+  await sync();
+  expect(await status(switchToReserve.operationId)).toMatchObject({ status: 'confirmed' });
+  expect(await localDefault()).toEqual({ id: secondary.id, value_json: JSON.stringify(secondary.id) });
+  expect(cloudDefault()).toEqual({ id: secondaryCloud, setting: secondaryCloud });
+  await expect(archiveWarehouse({ ...base, operationId: randomUUID(), warehouseId: secondary.id })).rejects.toThrow(/default warehouse/i);
+  await expect(archiveWarehouse({ ...base, operationId: randomUUID(), warehouseId: primary.id })).rejects.toThrow(/stock/i);
+  for (const [id, denial] of [[primaryCloud, /clear stock/i], [secondaryCloud, /default warehouse/i]]) {
+    const row = cloudWarehouse(id);
+    const operationId = randomUUID();
+    await expect(callRpc('sync_post_command', {
+      business_id: business.id, operation_id: operationId, command: 'warehouse_archive',
+      payload: { entity_id: id, expected: { name: row.name, address: row.address, city: row.city,
+        is_default: row.is_default, archived: false } },
+      envelope: { ...firstReceipt.envelope, operationId, localCommandType: 'warehouse.archive' },
+    }, signal)).rejects.toThrow(denial);
+    expect(await receipt(operationId)).toBeNull();
+    expect(cloudWarehouse(id)).toEqual(row);
+  }
+
+  const switchToPrimary = { ...base, operationId: randomUUID(), warehouseId: primary.id };
+  const archive = { ...base, operationId: randomUUID(), warehouseId: secondary.id };
+  const restore = { ...archive, operationId: randomUUID() };
+  await setDefaultWarehouse(switchToPrimary);
+  await archiveWarehouse(archive);
+  await restoreWarehouse(restore);
+  await archiveWarehouse(archive);
+  now = Date.now();
+  await sync();
+  for (const operation of [switchToPrimary, archive, restore]) {
+    if ((await status(operation.operationId))?.status !== 'confirmed') {
+      throw new Error(`Warehouse operation failed: ${JSON.stringify({ operation: operation.operationId,
+        status: await status(operation.operationId), calls: wire.filter(row => row.operationId === operation.operationId) })}`);
+    }
+  }
+  const archived = await receipt(archive.operationId);
+  const restored = await receipt(restore.operationId);
+  const archivedRow = archived.records.find(record => record.table === 'warehouses').row;
+  expect(archivedRow).toMatchObject({ id: secondaryCloud, archived_at: expect.any(String), is_default: false });
+  expect(restored.records.find(record => record.table === 'warehouses').row).toMatchObject({ id: secondaryCloud, archived_at: null });
+  expect(await replay(archived)).toEqual(archived);
+  expect(cloudWarehouse(secondaryCloud)).toMatchObject({ id: secondaryCloud, archived_at: null, is_default: false });
+  expect(await mapping('warehouse', secondary.id)).toBe(secondaryCloud);
+  expect(cloudDefault()).toEqual({ id: primaryCloud, setting: primaryCloud });
+  expect(await localDefault()).toEqual({ id: primary.id, value_json: JSON.stringify(primary.id) });
+
+  const businessFirst = { name: 'Warehouse operations', ownerName: 'Fixture proprietor', phone: '15550100',
+    email: 'warehouse@example.invalid', address: 'Warehouse office', city: 'Karachi' };
+  const businessSecond = { invoicePrefix: 'WH-IN', invoiceNotes: 'Warehouse invoice note', terms: 'Pay on receipt',
+    defaultTaxRateBps: 175 };
+  const businessFirstId = randomUUID(), businessSecondId = randomUUID();
+  await updateBusiness(business.id, businessFirst, businessFirstId);
+  await updateBusiness(business.id, businessSecond, businessSecondId);
+  await updateBusiness(business.id, businessFirst, businessFirstId);
+  await expect(updateBusiness(business.id, { ...businessFirst, name: 'Operation collision' }, businessFirstId)).rejects.toThrow(/operation/i);
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  now = Date.now();
+  loseNextPost = true;
+  await sync();
+  expect(await status(businessFirstId)).toMatchObject({ status: 'retry_scheduled', attempt_count: 1 });
+  now += 501;
+  await sync();
+  expect(await status(businessFirstId)).toMatchObject({ status: 'confirmed', attempt_count: 2 });
+  expect(await status(businessSecondId)).toMatchObject({ status: 'confirmed' });
+  expect(wire.filter(call => call.operationId === businessFirstId && call.rpc === 'sync_post_command')).toHaveLength(1);
+  const firstBusinessReceipt = await receipt(businessFirstId);
+  const secondBusinessReceipt = await receipt(businessSecondId);
+  expect(firstBusinessReceipt.payload.expected.business_profile.name).toBe(business.name);
+  expect(firstBusinessReceipt.payload.updated.business_profile).toMatchObject({ name: businessFirst.name, owner_name: businessFirst.ownerName,
+    phone: businessFirst.phone, email: businessFirst.email, address: businessFirst.address, city: businessFirst.city });
+  expect(secondBusinessReceipt.payload.expected.business_profile).toEqual(firstBusinessReceipt.payload.updated.business_profile);
+  expect(secondBusinessReceipt.payload.updated.invoice_preferences).toMatchObject({ prefix: businessSecond.invoicePrefix,
+    notes: businessSecond.invoiceNotes, terms: businessSecond.terms });
+  expect(await replay(firstBusinessReceipt)).toEqual(firstBusinessReceipt);
+  const cloudSettings = () => JSON.parse(query(`SELECT jsonb_object_agg(key,value_json) FROM public.business_settings WHERE business_id=${cloudBusiness}`));
+  const businessSettings = cloudSettings();
+  expect(businessSettings).toMatchObject({ business_profile: firstBusinessReceipt.payload.updated.business_profile,
+    invoice_preferences: { prefix: businessSecond.invoicePrefix, notes: businessSecond.invoiceNotes, terms: businessSecond.terms },
+    default_tax_rate_bps: businessSecond.defaultTaxRateBps,
+    default_warehouse_id: primaryCloud });
+  expect(await read(tx => tx.getFirstAsync(`SELECT prefix FROM document_sequences WHERE business_id=? AND document_type='invoice'`, business.id)))
+    .toEqual({ prefix: businessSecond.invoicePrefix });
+  const staleSettingsId = randomUUID();
+  await expect(callRpc('sync_post_command', {
+    business_id: business.id, operation_id: staleSettingsId, command: firstBusinessReceipt.command, payload: firstBusinessReceipt.payload,
+    envelope: { ...firstBusinessReceipt.envelope, operationId: staleSettingsId },
+  }, signal)).rejects.toThrow(/business profile changed/i);
+  expect(await receipt(staleSettingsId)).toBeNull();
+  expect(cloudSettings()).toEqual(businessSettings);
+
+  const conflict = { ...second, operationId: randomUUID(), address: 'Locally queued warehouse change' };
+  await updateWarehouse(conflict);
+  query(`update public.warehouses set address='Authoritative warehouse change'
+    where business_id=${cloudBusiness} and id=${sqlLiteral(primaryCloud)}::uuid`);
+  now = Date.now();
+  await sync();
+  expect(await status(conflict.operationId)).toMatchObject({ status: 'requires_review' });
+  expect(await receipt(conflict.operationId)).toBeNull();
+  expect(cloudWarehouse(primaryCloud)).toMatchObject({ address: 'Authoritative warehouse change' });
+  expect(await localPosition()).toEqual(openingPosition);
+  expect(cloudPosition()).toEqual(openingPosition);
+  expect(ledger()).toBe(originalLedger);
+  const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
+  evidence.warehouseLifecycle = { edits: 2, defaultChanges: 2, archives: 1, restores: 1,
+    lostResponseRecovered: true, conflictRejected: true, originalArchiveReplay: true, inventoryAndLedgerUnchanged: true,
+    stockedAndDefaultArchiveRejected: true };
+  evidence.businessSettings = { updates: 2, offlineRestart: true, lostResponseRecovered: true, exactReplay: true,
+    authoritativeConflictRejected: true, invoicePreferencesAndTaxVerified: true, inventoryAndLedgerUnchanged: true };
+  fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
+}, 120000);
+
+test('catalog and category lifecycle preserve mapped identities and historical financial effects', async () => {
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  const business = await createBusiness({ name: 'Loopback catalog lifecycle' });
+  const cloudBusiness = sqlLiteral(business.id) + '::uuid';
+  const actor = sqlLiteral(accountId) + '::uuid';
+  const base = { businessId: business.id, transactionDate: '2026-12-08' };
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${actor},'sync-harness@example.invalid') on conflict do nothing;
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${actor}) on conflict do nothing;
+    insert into app_private.firebase_identities(project_id,subject,user_id)
+      values('tradebase-5a52c','sync-harness-${accountId}',${actor}) on conflict do nothing;
+    insert into public.businesses(id,name,owner_user_id) values(${cloudBusiness},'Loopback catalog lifecycle',${actor});
+    insert into public.business_members(business_id,user_id,role,active) values(${cloudBusiness},${actor},'owner',true);`);
+  const signal = new AbortController().signal;
+  const registered = await callRpc('register_sync_device', { p_business_id: business.id, p_registration_id: randomUUID(), p_label: 'Catalog lifecycle fixture' }, signal);
+  await callRpc('approve_sync_device_transfer', { p_business_id: business.id, p_target_device_id: registered.deviceId,
+    p_expected_generation: Number(registered.generation), p_expected_frontier: Number(registered.frontier) }, signal);
+  await localDb.inWriteTransaction(tx => tx.runAsync(`INSERT INTO sync_device_authority
+    (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active',?)`,
+  business.id, accountId, projectUrl, registered.deviceId, new Date().toISOString()));
+
+  const scope = { accountId, projectUrl };
+  const adapter = createProductionAdapter({
+    scope, assertCurrent() {}, eligibleBusinesses: async () => [business.id], ...createProductionPersistence(), request: callRpc,
+  });
+  let now = Date.now();
+  const sync = () => new SyncWorker(createOutboxStore(scope), adapter, { now: () => now, random: () => 0, leaseId: randomUUID }).run();
+  const state = id => read(tx => tx.getFirstAsync('SELECT status,attempt_count,last_error_code FROM sync_outbox WHERE business_id=? AND operation_id=?', business.id, id));
+  const mapping = (type, id) => read(tx => tx.getFirstAsync(`SELECT cloud_entity_id FROM sync_entity_mappings
+    WHERE business_id=? AND entity_type=? AND local_entity_id=?`, business.id, type, id));
+  const receipt = id => callRpc('sync_command_receipt', { business_id: business.id, operation_id: id,
+    device_id: registered.deviceId, device_generation: 1 }, signal);
+  const replay = sealed => callRpc('sync_post_command', { business_id: business.id, operation_id: sealed.operationId,
+    command: sealed.command, payload: sealed.payload, envelope: sealed.envelope }, signal);
+  const history = () => query(`select jsonb_build_object(
+    'journals',(select jsonb_agg(to_jsonb(j) order by id) from public.journal_lines j where j.business_id=${cloudBusiness}),
+    'items',(select jsonb_agg(to_jsonb(i) order by id) from public.financial_document_items i where i.business_id=${cloudBusiness}),
+    'movements',(select jsonb_agg(to_jsonb(m) order by id) from public.stock_movements m where m.business_id=${cloudBusiness}),
+    'positions',(select jsonb_agg(to_jsonb(s) order by catalog_item_id,warehouse_id) from public.stock_balances s where s.business_id=${cloudBusiness}))`);
+  const localReport = () => getFinancialReport(business.id, '2026-12-01', '2026-12-31');
+  const unit = await read(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', business.id));
+  const warehouse = await read(tx => tx.getFirstAsync('SELECT id FROM warehouses WHERE business_id=? AND is_default=1', business.id));
+  const customer = await createOrUpdateParty(business.id, 'customer', { name: 'Catalog history customer' });
+  const category = await createOrUpdateCategory(business.id, { name: 'Consulting', kind: 'service' });
+  const service = await createOrUpdateCatalogItem(business.id, { itemType: 'service', name: 'Consultation', sku: 'LFC-S',
+    unitId: unit.id, categoryId: category, retailPriceMinor: 875, tracksInventory: false });
+  const product = await createOrUpdateCatalogItem(business.id, { itemType: 'product', name: 'Fixture product', sku: 'LFC-P',
+    unitId: unit.id, purchasePriceMinor: 200, retailPriceMinor: 410, tracksInventory: true });
+  await postOpeningBalance({ ...base, operationId: randomUUID(), entityType: 'inventory', entityId: product, warehouseId: warehouse.id,
+    quantityMilli: 1500, unitCostMinor: 200, amountMinor: 300, reason: 'Catalog fixture opening' });
+  await expect(archiveCatalogItem(business.id, product)).rejects.toThrow(/stock/i);
+  await expect(archiveCategory(business.id, category)).rejects.toThrow(/reassign/i);
+  await postInvoice({ ...base, operationId: randomUUID(), customerId: customer,
+    items: [{ catalogItemId: service, quantityMilli: 1000, unitPriceMinor: 875 }, { catalogItemId: product, quantityMilli: 1500, unitPriceMinor: 410 }] });
+
+  now = Date.now();
+  await sync();
+  const beforeCloud = history();
+  const beforeLocal = await localReport();
+  const { cloud_entity_id: cloudProduct } = await mapping('catalog_item', product);
+  const { cloud_entity_id: cloudService } = await mapping('catalog_item', service);
+  const { cloud_entity_id: cloudCategory } = await mapping('category', category);
+  const historicalLines = JSON.parse(beforeCloud).items;
+  expect(historicalLines).toEqual(expect.arrayContaining([
+    expect.objectContaining({ catalog_item_id: cloudProduct, unit_price_minor: 410, cost_minor: 300 }),
+    expect.objectContaining({ catalog_item_id: cloudService, unit_price_minor: 875, cost_minor: 0 }),
+  ]));
+
+  const productArchive = randomUUID(), serviceArchive = randomUUID(), categoryArchive = randomUUID();
+  const categoryRestore = randomUUID(), serviceRestore = randomUUID(), productRestore = randomUUID();
+  await archiveCatalogItem(business.id, product, productArchive);
+  await archiveCatalogItem(business.id, service, serviceArchive);
+  await archiveCategory(business.id, category, categoryArchive);
+  await restoreCategory(business.id, category, categoryRestore);
+  await restoreCatalogItem(business.id, service, serviceRestore);
+  await restoreCatalogItem(business.id, product, productRestore);
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  now = Date.now();
+  loseNextPost = true;
+  await sync();
+  expect(await state(productArchive)).toMatchObject({ status: 'retry_scheduled', attempt_count: 1 });
+  now += 501;
+  await sync();
+  expect(wire.filter(call => call.operationId === productArchive && call.rpc === 'sync_post_command')).toHaveLength(1);
+  for (const [archiveId, restoreId, cloudId] of [
+    [productArchive, productRestore, cloudProduct],
+    [serviceArchive, serviceRestore, cloudService],
+    [categoryArchive, categoryRestore, cloudCategory],
+  ]) {
+    for (const operationId of [archiveId, restoreId]) {
+      const status = await state(operationId);
+      if (status?.status !== 'confirmed') throw new Error(`Catalog lifecycle did not confirm: ${JSON.stringify({
+        operationId, status, calls: wire.filter(call => call.operationId === operationId),
+      })}`);
+    }
+    const archived = await receipt(archiveId);
+    const restored = await receipt(restoreId);
+    expect(archived.result).toMatchObject({ id: cloudId, archived_at: expect.any(String) });
+    expect(restored.result).toMatchObject({ id: cloudId, archived_at: null });
+    expect(await replay(archived)).toEqual(archived);
+  }
+  expect(query(`select count(*) from public.catalog_items where business_id=${cloudBusiness} and archived_at is null`)).toBe('2');
+  expect(query(`select count(*) from public.categories where business_id=${cloudBusiness} and id=${sqlLiteral(cloudCategory)}::uuid and archived_at is null`)).toBe('1');
+  expect(history()).toBe(beforeCloud);
+  expect(await localReport()).toEqual(beforeLocal);
+  const evidence = fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, 'utf8')) : {};
+  evidence.catalogLifecycle = { lifecycleTransitions: 6, mappedProduct: true, mappedService: true, mappedCategory: true,
+    restartBeforeDelivery: true, lostResponseRecovered: true, immutableArchiveReplay: true, financialHistoryUnchanged: true };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
 }, 120000);

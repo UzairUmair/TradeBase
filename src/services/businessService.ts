@@ -2,6 +2,7 @@ import { newUuid } from '@/database/ids';
 import { inReadTransaction, inWriteTransaction } from '@/database/client';
 import { DomainError } from '@/domain/errors';
 import { appendAudit, assertBusinessWritable, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import type { EvidenceRow } from '@/sync/evidence';
 
 export interface CreateBusinessInput {
   /** Internal canonical initialization: use only for an explicitly created, confirmed business. */
@@ -211,7 +212,7 @@ export async function listBusinesses(): Promise<StoredBusiness[]> {
 
 export type BusinessPatch = Partial<Pick<StoredBusiness, 'name' | 'ownerName' | 'phone' | 'email' | 'address' | 'city' | 'country' | 'timezone' | 'invoicePrefix' | 'defaultTaxRateBps' | 'fiscalYearStart' | 'invoiceNotes' | 'terms' | 'logoUri'>>;
 
-export async function updateBusiness(businessId: string, patch: BusinessPatch): Promise<void> {
+export async function updateBusiness(businessId: string, patch: BusinessPatch, operationId = newUuid()): Promise<void> {
   const allowed: Record<keyof BusinessPatch, string> = {
     name: 'name', ownerName: 'owner_name', phone: 'phone', email: 'email', address: 'address', city: 'city',
     country: 'country', timezone: 'timezone', invoicePrefix: 'invoice_prefix', defaultTaxRateBps: 'default_tax_rate_bps',
@@ -223,11 +224,11 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch): 
   if (patch.invoicePrefix !== undefined && !/^[A-Z0-9-]{1,12}$/i.test(patch.invoicePrefix.trim())) throw new DomainError('INVALID_MONEY', 'Invoice prefix must be 1–12 letters, numbers, or hyphens.');
   if (patch.defaultTaxRateBps !== undefined && (!Number.isSafeInteger(patch.defaultTaxRateBps) || patch.defaultTaxRateBps < 0 || patch.defaultTaxRateBps > 10_000)) throw new DomainError('INVALID_PERCENTAGE', 'Tax rate must be between 0% and 100%.');
   await inWriteTransaction(async (tx) => {
-    const current = await tx.getFirstAsync<{ id: string }>('SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId);
-    if (!current) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
-    const operationId = newUuid();
     const now = new Date().toISOString();
-    await beginOperation(tx, { businessId, operationId, operationType: 'business.update', now, payload: patch });
+    const current = await tx.getFirstAsync<EvidenceRow>('SELECT * FROM businesses WHERE id=? AND archived_at IS NULL', businessId);
+    if (!current) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
+    const saved = await beginOperation(tx, { businessId, operationId, operationType: 'business.update', now, payload: patch });
+    if (saved?.state === 'completed') return;
     const normalized: BusinessPatch = { ...patch };
     if (normalized.name !== undefined) normalized.name = normalized.name.trim();
     if (normalized.ownerName !== undefined) normalized.ownerName = normalized.ownerName.trim();
@@ -241,7 +242,7 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch): 
     }
     if (normalized.defaultTaxRateBps !== undefined) await tx.runAsync("UPDATE business_settings SET value_json=?,updated_at=? WHERE business_id=? AND key='default_tax_rate_bps'", JSON.stringify(normalized.defaultTaxRateBps), now, businessId);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: 'business.updated', entityType: 'business', entityId: businessId, summary: Object.fromEntries(entries.map((key) => [key, normalized[key] ?? null])), now });
-    await completeOperation(tx, { businessId, operationId, entityType: 'business', entityId: businessId, result: normalized, now });
+    await completeOperation(tx, { businessId, operationId, entityType: 'business', entityId: businessId, result: normalized, now, masterBefore: current });
   });
 }
 

@@ -111,6 +111,51 @@ describe('master record and business setting regressions', () => {
     expect(invoice.totalMinor).toBe(12345);
   });
 
+  test('queued catalog and category lifecycle requests keep the mapped record and original archive state', async () => {
+    const s = await scenario('Queued catalog lifecycle');
+    const catalogArchiveId = randomUUID(), catalogRestoreId = randomUUID();
+    const categoryArchiveId = randomUUID(), categoryRestoreId = randomUUID();
+    await archiveCatalogItem(s.businessId, s.catalogItemId, catalogArchiveId);
+    await archiveCategory(s.businessId, s.categoryId, categoryArchiveId);
+    await restoreCategory(s.businessId, s.categoryId, categoryRestoreId);
+    await restoreCatalogItem(s.businessId, s.catalogItemId, catalogRestoreId);
+    await archiveCatalogItem(s.businessId, s.catalogItemId, catalogArchiveId);
+
+    const scope = { accountId: randomUUID(), projectUrl: 'https://catalog-fixture.invalid' };
+    const catalogServerId = randomUUID(), categoryServerId = randomUUID(), unitServerId = randomUUID();
+    const cloudIds = { catalog_item: [s.catalogItemId, catalogServerId], category: [s.categoryId, categoryServerId], unit: [s.unitId, unitServerId] };
+    const adapter = createProductionAdapter({
+      scope, assertCurrent() {}, device: async () => ({ deviceId: randomUUID(), deviceGeneration: 1 }),
+      evidence: row => inReadTransaction(async tx => JSON.parse((await tx.getFirstAsync(
+        'SELECT evidence_json FROM sync_operation_evidence WHERE operation_id=?', row.operationId,
+      )).evidence_json)),
+      descendants: async () => [], resolve: async (_row, type, id) => {
+        const [localId, cloudId] = cloudIds[type] ?? [];
+        if (localId !== id) throw new Error('Unexpected mapping');
+        return cloudId;
+      },
+      loadPrepared: async () => null, savePrepared: async (_row, request) => request,
+    });
+    const prepare = async operationId => {
+      const outbox = await inReadTransaction(tx => tx.getFirstAsync(`SELECT command_type AS commandType,
+        payload_version AS payloadVersion,payload_hash AS payloadHash,payload_json AS payloadJson,local_result_json AS localResultJson
+        FROM sync_outbox WHERE operation_id=?`, operationId));
+      return adapter.prepare({ ...outbox, ...scope, businessId: s.businessId, operationId });
+    };
+    const archived = await prepare(catalogArchiveId);
+    const restored = await prepare(catalogRestoreId);
+    expect(archived).toMatchObject({ command: 'catalog_archive',
+      payload: { entity_id: catalogServerId, expected: { category_id: categoryServerId, unit_id: unitServerId, retail_price_minor: 12345 } },
+      expectedEffects: [{ role: 'entity', values: { archived: true } }] });
+    expect(restored).toMatchObject({ command: 'catalog_restore', payload: archived.payload,
+      expectedEffects: [{ role: 'entity', values: { archived: false } }] });
+    const archivedCategory = await prepare(categoryArchiveId);
+    expect(archivedCategory).toMatchObject({ command: 'category_archive', payload: { entity_id: categoryServerId },
+      expectedEffects: [{ role: 'entity', values: { archived: true, kind: 'service' } }] });
+    expect(await prepare(categoryRestoreId)).toMatchObject({ command: 'category_restore', payload: archivedCategory.payload,
+      expectedEffects: [{ role: 'entity', values: { archived: false, kind: 'service' } }] });
+  });
+
   test('catalog create/update rejects wrong category kind and changing item type', async () => {
     const s = await scenario('Catalog types');
     await expect(createOrUpdateCatalogItem(s.businessId, { ...s.item, categoryId: s.productCategoryId })).rejects.toThrow('category is unavailable');

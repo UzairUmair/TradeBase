@@ -44,7 +44,24 @@ export interface ProductionAdapterOptions {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const inventoryCommands = ['opening_stock', 'stock_adjust', 'stock_reconcile', 'stock_transfer'];
+const warehouseCommands: Readonly<Record<string, string>> = {
+  'warehouse.update': 'warehouse_update', 'warehouse.set-default': 'warehouse_set_default',
+  'warehouse.archive': 'warehouse_archive', 'warehouse.restore': 'warehouse_restore',
+};
+function warehouseProfile(row: Row): Row {
+  return { ...pick(row, ['name', 'address', 'city']), is_default: flag(row.is_default), archived: row.archived_at != null };
+}
+function businessProfile(row: Row): Row {
+  if (row.logo_uri !== null) fail('unsupported');
+  return {
+    business_profile: pick(row, ['name', 'currency_code', 'owner_name', 'phone', 'email', 'address', 'city',
+      'country', 'timezone', 'fiscal_year_start', 'logo_uri']),
+    invoice_preferences: { prefix: text(row.invoice_prefix), notes: text(row.invoice_notes), terms: text(row.terms) },
+    default_tax_rate_bps: integer(row.default_tax_rate_bps),
+  };
+}
 const partyLifecycleCommands = ['customer_archive', 'customer_restore', 'supplier_archive', 'supplier_restore'];
+const catalogLifecycleCommands = ['category_archive', 'category_restore', 'catalog_archive', 'catalog_restore'];
 function fail(code: 'integrity' | 'unsupported' | 'authorization' = 'integrity'): never { throw new SyncFailure(code); }
 function object(value: unknown): Row { if (!value || typeof value !== 'object' || Array.isArray(value)) fail(); return value as Row; }
 function text(value: unknown): string { if (typeof value !== 'string') fail(); return value; }
@@ -193,6 +210,45 @@ export class ProductionAdapter implements SyncDelivery {
       if (account.id !== accountId || account.business_id !== row.businessId || account.name !== prepared.payload.name ||
         account.account_type !== prepared.payload.account_type || account.ledger_key !== 'cash' || account.archived_at !== null) fail();
     }
+    if (prepared.command === 'business_update') {
+      const result = object(receipt.result);
+      const business = object(result.business);
+      const identity = identities.find(item => item.role === 'business');
+      const updated = object(prepared.payload.updated);
+      const profile = object(updated.business_profile);
+      const settings = result.settings;
+      if (!identity || business.id !== row.businessId || identity.serverId !== business.id || business.archived_at !== null ||
+        business.name !== profile.name || business.currency_code !== profile.currency_code || !Array.isArray(settings) || settings.length !== 3 ||
+        !same(receipt.records, [{ table: 'businesses', row: business },
+          ...settings.map(setting => ({ table: 'business_settings', row: setting }))])) fail();
+      const keys = new Set<string>();
+      for (const setting of settings) {
+        const record = object(setting);
+        const key = text(record.key);
+        if (record.business_id !== row.businessId || keys.has(key) || !Object.hasOwn(updated, key)) fail();
+        keys.add(key);
+        const expected = updated[key];
+        const value = typeof expected === 'object' && expected !== null ? pick(object(record.value_json), Object.keys(expected)) : record.value_json;
+        if (!same(value, expected)) fail();
+      }
+    }
+    if (Object.values(warehouseCommands).includes(prepared.command)) {
+      const warehouse = object(receipt.result);
+      const identity = identities.find(item => item.role === 'warehouse');
+      const profile = prepared.expectedEffects.find(effect => effect.role === 'warehouse')?.values;
+      const records = receipt.records.map(object);
+      const warehouseRow = records.find(record => record.table === 'warehouses');
+      const switchesDefault = prepared.command === 'warehouse_set_default';
+      if (!identity || warehouse.id !== identity.serverId || warehouse.id !== prepared.payload.entity_id ||
+        warehouse.business_id !== row.businessId || !Number.isSafeInteger(warehouse.version) || Number(warehouse.version) < 1 ||
+        (warehouse.archived_at !== null && (typeof warehouse.archived_at !== 'string' || !warehouse.archived_at)) ||
+        !same(warehouseProfile(warehouse), profile) ||
+        !same(warehouseRow?.row ?? null, warehouse) || records.length !== (switchesDefault ? 2 : 1)) fail();
+      if (switchesDefault) {
+        const setting = object(records.find(record => record.table === 'business_settings')?.row);
+        if (setting.business_id !== row.businessId || setting.key !== 'default_warehouse_id' || setting.value_json !== warehouse.id) fail();
+      }
+    }
     if (prepared.command === 'warehouse_create') {
       const result = object(receipt.result);
       const warehouse = identities.find(identity => identity.role === 'warehouse');
@@ -217,6 +273,17 @@ export class ProductionAdapter implements SyncDelivery {
       const archived = prepared.command.endsWith('_archive');
       if (!identity || identity.serverId !== prepared.payload.entity_id || entity.id !== identity.serverId ||
         entity.business_id !== row.businessId || entity.version !== integer(prepared.payload.expected_version, 1) + 1 ||
+        (archived ? typeof entity.archived_at !== 'string' || !entity.archived_at : entity.archived_at !== null) ||
+        !same(pick(entity, Object.keys(expected)), expected) || !same(receipt.records, [{ table, row: entity }])) fail();
+    }
+    if (catalogLifecycleCommands.includes(prepared.command)) {
+      const entity = object(receipt.result);
+      const identity = identities.find(item => item.role === 'entity');
+      const table = prepared.command.startsWith('category_') ? 'categories' : 'catalog_items';
+      const expected = object(prepared.payload.expected);
+      const archived = prepared.command.endsWith('_archive');
+      if (!identity || identity.serverId !== prepared.payload.entity_id || entity.id !== identity.serverId ||
+        entity.business_id !== row.businessId || integer(entity.version, 2) < 2 ||
         (archived ? typeof entity.archived_at !== 'string' || !entity.archived_at : entity.archived_at !== null) ||
         !same(pick(entity, Object.keys(expected)), expected) || !same(receipt.records, [{ table, row: entity }])) fail();
     }
@@ -388,7 +455,20 @@ export class ProductionAdapter implements SyncDelivery {
     let command: string;
     let payload: Row;
     const coveredOperationIds: string[] = [];
-    if (row.commandType === 'business.create') {
+    if (row.commandType === 'business.update') {
+      const before = one('master_before', row.businessId);
+      const after = one('businesses', row.businessId);
+      if (before.archived_at !== null || after.archived_at !== null || before.currency_code !== after.currency_code ||
+        after.version !== integer(before.version, 1) + 1 || evidence.descendants.length ||
+        rows('journal_entries').length || rows('stock_movements').length || await ref('business', row.businessId) !== row.businessId) fail();
+      command = 'business_update';
+      const expected = businessProfile(before);
+      const updated = businessProfile(after);
+      payload = { expected, updated };
+      bind('business', 'business', row.businessId);
+      add('business', pick(after, ['name', 'currency_code']));
+      add('settings', updated);
+    } else if (row.commandType === 'business.create') {
       const b = one('businesses', row.businessId);
       if (evidence.descendants.length) fail('unsupported');
       bind('business','business',row.businessId);
@@ -466,6 +546,35 @@ export class ProductionAdapter implements SyncDelivery {
         expected_period_id: expectedPeriodId };
       bind('period', 'accounting_period', id);
       add('period', { start_date: start, end_date: end, reason, status });
+    } else if (Object.hasOwn(warehouseCommands, row.commandType)) {
+      const id = uuid(result.id);
+      const before = one('master_before', id);
+      const after = one('warehouses', id);
+      const expected = warehouseProfile(before);
+      const updated = warehouseProfile(after);
+      if (id !== input.warehouseId || before.business_id !== row.businessId || after.business_id !== row.businessId ||
+        before.created_at !== after.created_at || after.name !== result.number || result.totalMinor !== 0 ||
+        evidence.descendants.length || rows('journal_entries').length || rows('stock_movements').length) fail();
+      const mapped = await ref('warehouse', id);
+      command = warehouseCommands[row.commandType]!;
+      payload = { entity_id: mapped, expected };
+      if (command === 'warehouse_update') {
+        const changes = { name: text(input.name).trim(), address: text(input.address).trim(), city: text(input.city).trim() };
+        if (expected.archived || !same(updated, { ...expected, ...changes })) fail();
+        payload.changes = changes;
+      } else if (command === 'warehouse_set_default') {
+        if (!before.previous_default_warehouse_id) fail('unsupported');
+        if (expected.archived || !same(updated, { ...expected, is_default: true })) fail();
+        payload.expected_default_id = await ref('warehouse', before.previous_default_warehouse_id);
+        if (expected.is_default !== (mapped === payload.expected_default_id)) fail();
+        add('default_warehouse', { warehouse_id: mapped });
+      } else {
+        const archived = command === 'warehouse_archive';
+        if (expected.archived === archived || expected.is_default ||
+          !same(updated, { ...expected, archived })) fail();
+      }
+      bind('warehouse', 'warehouse', id);
+      add('warehouse', updated);
     } else if (row.commandType === 'warehouse.create') {
       const warehouse = one('warehouses', result.id);
       const name = text(input.name).trim();
@@ -475,6 +584,29 @@ export class ProductionAdapter implements SyncDelivery {
       command = 'warehouse_create';
       bind('warehouse', 'warehouse', uuid(warehouse.id));
       add('warehouse', { ...payload, archived_at: null });
+    } else if (catalogLifecycleCommands.includes(row.commandType.replace('.', '_'))) {
+      const category = row.commandType.startsWith('category.');
+      const kind = category ? 'category' : 'catalog_item';
+      const id = uuid(result.id);
+      const before = one('master_before', id);
+      const after = one(category ? 'categories' : 'catalog_items', id);
+      const archived = row.commandType.endsWith('.archive');
+      if (input.id !== id || before.business_id !== row.businessId || after.business_id !== row.businessId ||
+        before.created_at !== after.created_at || (before.archived_at != null) === archived ||
+        (after.archived_at != null) !== archived || evidence.descendants.length ||
+        rows('journal_entries').length || rows('stock_movements').length ||
+        (!category && after.version !== integer(before.version, 1) + 1)) fail();
+      const profile = async (source: Row) => {
+        if (category) return pick(source, ['name', 'kind']);
+        const { archived_at: _, ...value } = await master(kind, source, true);
+        return value;
+      };
+      const expected = await profile(before);
+      if (!same(expected, await profile(after))) fail();
+      command = row.commandType.replace('.', '_');
+      payload = { entity_id: await ref(kind, id), expected };
+      bind('entity', kind, id);
+      add('entity', { ...expected, archived });
     } else if (row.commandType === 'category.update' || row.commandType === 'unit.update') {
       const category = row.commandType === 'category.update';
       const kind = category ? 'category' : 'unit';
