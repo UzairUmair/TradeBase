@@ -13,7 +13,8 @@ const entityTables: Record<string, string> = {
   business: 'businesses', customer: 'customers', supplier: 'suppliers',
   product: 'catalog_items', service: 'catalog_items', catalog: 'catalog_items', catalog_item: 'catalog_items',
   category: 'categories', unit: 'units', warehouse: 'warehouses',
-  account: 'financial_accounts', financial_account: 'financial_accounts', invoice: 'invoices', purchase: 'purchases',
+  account: 'financial_accounts', financial_account: 'financial_accounts', account_transfer: 'account_transfers',
+  invoice: 'invoices', purchase: 'purchases',
   payment: 'payments', expense: 'expenses', sales_return: 'sales_returns',
   purchase_return: 'purchase_returns', quotation: 'quotations', journal: 'journal_entries',
 };

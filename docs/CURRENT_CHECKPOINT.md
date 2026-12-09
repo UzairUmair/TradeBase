@@ -78,9 +78,22 @@ suites. TypeScript, lint, web export and all 30 isolated SQL suites passed.
 The loopback financial harness confirmed 18 operations and retained 73
 identity mappings after restart.
 
-The next essential command work is account transfer delivery.
-Document numbering needs offline authority and consistent recovery. The
-existing incremental feed still needs full financial projection.
+The account creation checkpoint was published as `f0ee565`. Migration 024
+also delivers account transfers between mapped accounts. The SQLite transfer
+and its source journal map to the posted PostgreSQL journal. The loopback
+fixture transfers 1,700 minor units from a newly mapped bank account, verifies
+the resulting 2,300 bank balance, and preserves total cash, equity and profit
+across the transfer. The exact debit and credit sides reconcile before local
+confirmation. The migration 024 suite passed all 30 isolated PostgreSQL suites.
+The loopback harness confirmed 19 operations and retained 76 mappings after
+restart. It used 41 RPCs and preserved lost-response recovery and discrepancy
+handling. The application suite passed 548 tests across 45 suites.
+
+Continue with stock and opening-entry delivery. The next stock adapter should
+start from the existing `stockService` outbox inputs, frozen stock movements,
+and server `opening_stock` and `stock_adjust` commands. Document numbering
+needs offline authority and consistent recovery. The existing incremental
+feed still needs full financial projection.
 
 | Release gate | Handover status |
 | --- | --- |

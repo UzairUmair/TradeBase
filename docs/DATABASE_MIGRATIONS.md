@@ -31,10 +31,10 @@ Real Node SQLite integration tests exercise the production migrations and servic
 
 ## Server synchronization migrations
 
-The additive PostgreSQL definitions `202612080015`–`202612080019` are separate from
-the local SQLite schema version. They add command receipts, device/feed snapshots,
-supported session revocation integration, the legacy write fence for device-registered
-businesses, and client line identities with versioned receipts for duplicate purchase,
-invoice, and return lines. They have passed the isolated PostgreSQL runner and financial
-adapter harness; they have **not** been applied to the hosted project. Reconcile
-hosted migration history before proposing any deployment.
+Server migrations are separate from the SQLite schema version. Migrations 015–019
+add command receipts, device and feed snapshots, supported session revocation,
+the device write fence, and versioned document line identities. Migrations
+020–021 preserve historical posting order and prepared receipt compatibility.
+Migrations 022–024 add receipt delivery for owner adjustments, financial-account
+creation, and account transfers. The hosted rollout remains gated pending
+migration history reconciliation and pilot approval.

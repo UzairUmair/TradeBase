@@ -190,6 +190,18 @@ export class ProductionAdapter implements SyncDelivery {
       if (account.id !== accountId || account.business_id !== row.businessId || account.name !== prepared.payload.name ||
         account.account_type !== prepared.payload.account_type || account.ledger_key !== 'cash' || account.archived_at !== null) fail();
     }
+    if (prepared.command === 'account_transfer') {
+      const result = object(receipt.result);
+      const journalId = identities.find(identity => identity.role === 'journal')?.serverId;
+      const transferId = identities.find(identity => identity.role === 'transfer')?.serverId;
+      const journals = receipt.records.map(object).filter(record => record.table === 'journal_entries');
+      if (!journalId || transferId !== journalId || result.id !== journalId || result.journal_id !== journalId ||
+        result.operation_id !== row.operationId || result.command !== prepared.command ||
+        result.total_minor !== prepared.payload.amount_minor || journals.length !== 1) fail();
+      const journal = object(journals[0]!.row);
+      if (journal.id !== journalId || journal.operation_id !== row.operationId || journal.business_id !== row.businessId ||
+        journal.source_type !== 'account_transfer' || journal.state !== 'posted' || journal.transaction_date !== prepared.payload.transaction_date) fail();
+    }
     const mappings = prepared.bindings.map(binding => {
       const identity = identities.find(item => item.role === binding.role && item.entityType === binding.entityType);
       if (!identity) fail();
@@ -393,6 +405,22 @@ export class ProductionAdapter implements SyncDelivery {
         const note = input.note === undefined ? '' : text(input.note).trim();
         payload = { ...payload, financial_account_id: await ref('financial_account', input.financialAccountId),
           amount_minor: integer(input.amountMinor, 1), ...(note ? { reason: note } : {}) };
+      } else if (row.commandType === 'account.transfer') {
+        command = 'account_transfer';
+        const id = uuid(result.id);
+        const amount = integer(input.amountMinor, 1);
+        const from = await ref('financial_account', input.fromAccountId);
+        const to = await ref('financial_account', input.toAccountId);
+        if (from === to || result.totalMinor !== amount) fail();
+        const transfers = rows('account_transfers');
+        if (Object.hasOwn(evidence.tables, 'account_transfers')) {
+          const transfer = one('account_transfers', id);
+          if (transfers.length !== 1 || transfer.business_id !== row.businessId || transfer.operation_id !== row.operationId || transfer.from_account_id !== input.fromAccountId ||
+            transfer.to_account_id !== input.toAccountId || transfer.amount_minor !== amount || transfer.transaction_date !== date) fail();
+        }
+        const note = input.note === undefined ? '' : text(input.note).trim();
+        payload = { ...payload, from_account_id: from, to_account_id: to, amount_minor: amount, ...(note ? { reason: note } : {}) };
+        bind('transfer', 'account_transfer', id);
       } else if (row.commandType === 'refund.post') {
         if (input.openingBalanceId) fail('unsupported');
         command = 'refund';
@@ -437,6 +465,8 @@ export class ProductionAdapter implements SyncDelivery {
       const operationIds = [row.operationId,...coveredOperationIds];
       const journals = rows('journal_entries').filter(journal => operationIds.includes(text(journal.operation_id)));
       if (journals.length !== (command === 'cash_sale' ? 2 : 1)) fail('unsupported');
+      if (command === 'account_transfer' && (journals[0]!.id !== result.journalId || journals[0]!.business_id !== row.businessId || journals[0]!.source_type !== command ||
+        journals[0]!.source_id !== result.id || journals[0]!.transaction_date !== date)) fail();
       for (const journal of journals) {
         const role = journal.operation_id === row.operationId ? 'journal' : 'payment_journal';
         bind(role,'journal',journal.id,text(journal.operation_id));

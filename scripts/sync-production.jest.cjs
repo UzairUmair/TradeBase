@@ -36,7 +36,7 @@ const { postSalesReturn } = require('../src/services/salesReturnService');
 const { postRefund } = require('../src/services/refundService');
 const { postPurchaseReturn } = require('../src/services/purchaseReturnService');
 const { recordOwnerContribution } = require('../src/services/capitalService');
-const { createFinancialAccount, postOwnerAdjustment } = require('../src/services/accountService');
+const { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } = require('../src/services/accountService');
 const { getFinancialReport } = require('../src/services/reportService');
 const { createProductionPersistence } = require('../src/sync/productionPersistence');
 
@@ -270,13 +270,17 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   const withdrawalId = randomUUID();
   await postOwnerAdjustment({ ...base, operationId: depositId, financialAccountId: bank.id, kind: 'deposit', amountMinor: 6500, note: 'Owner deposit fixture' });
   await postOwnerAdjustment({ ...base, operationId: withdrawalId, financialAccountId: bank.id, kind: 'withdrawal', amountMinor: 2500, note: 'Owner withdrawal fixture' });
+  const transferId = randomUUID();
+  const transfer = await postAccountTransfer({ ...base, operationId: transferId, fromAccountId: bank.id, toAccountId: cash.id,
+    amountMinor: 1700, note: 'Account transfer fixture' });
   now = Date.now();
   await worker().run();
   const ownerDeliveries = await read(tx => tx.getAllAsync(
-    'SELECT operation_id,status FROM sync_outbox WHERE operation_id IN (?,?,?) ORDER BY local_sequence', bankCreationId, depositId, withdrawalId));
+    'SELECT operation_id,status FROM sync_outbox WHERE operation_id IN (?,?,?,?) ORDER BY local_sequence', bankCreationId, depositId, withdrawalId, transferId));
   expect(ownerDeliveries).toEqual([
     { operation_id: bankCreationId, status: 'confirmed' },
     { operation_id: depositId, status: 'confirmed' }, { operation_id: withdrawalId, status: 'confirmed' },
+    { operation_id: transferId, status: 'confirmed' },
   ]);
   const afterOwnerAdjustments = await getFinancialReport(businessId, '2026-12-01', '2026-12-31');
   expect(afterOwnerAdjustments).toMatchObject({
@@ -287,6 +291,11 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   const mappedBank = await read(tx => tx.getFirstAsync(`SELECT cloud_entity_id FROM sync_entity_mappings
     WHERE business_id=? AND entity_type='financial_account' AND local_entity_id=?`, businessId, bank.id));
   expect(mappedBank.cloud_entity_id).not.toBe(bank.id);
+  const transferMappings = await read(tx => tx.getAllAsync(`SELECT entity_type,local_entity_id,cloud_entity_id FROM sync_entity_mappings
+    WHERE business_id=? AND ((entity_type='account_transfer' AND local_entity_id=?) OR (entity_type='journal' AND local_entity_id=?)) ORDER BY entity_type`,
+  businessId, transfer.id, transfer.journalId));
+  expect(transferMappings).toHaveLength(2);
+  expect(transferMappings[0].cloud_entity_id).toBe(transferMappings[1].cloud_entity_id);
   const ownerServer = JSON.parse(query(`select json_build_object(
     'cash', (select sum(l.debit_minor-l.credit_minor) from public.journal_lines l join public.journal_entries j on j.business_id=l.business_id and j.id=l.journal_entry_id
       where l.business_id=${sqlLiteral(businessId)}::uuid and l.account_key='cash' and j.state='posted'),
@@ -294,10 +303,10 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
       (select sum(l.debit_minor-l.credit_minor) from public.journal_lines l where l.business_id=a.business_id and l.financial_account_id=a.id))
       from public.financial_accounts a where a.business_id=${sqlLiteral(businessId)}::uuid and a.id=${sqlLiteral(mappedBank.cloud_entity_id)}::uuid),
     'notes', (select jsonb_object_agg(command,payload->'reason') from app_private.sync_command_receipts
-      where business_id=${sqlLiteral(businessId)}::uuid and operation_id in (${sqlLiteral(depositId)}::uuid,${sqlLiteral(withdrawalId)}::uuid)))::text`));
+      where business_id=${sqlLiteral(businessId)}::uuid and operation_id in (${sqlLiteral(depositId)}::uuid,${sqlLiteral(withdrawalId)}::uuid,${sqlLiteral(transferId)}::uuid)))::text`));
   expect(ownerServer).toEqual({ cash: afterOwnerAdjustments.closingCashMinor,
-    bank: { name: 'Fixture bank', type: 'bank', balance: 4000 },
-    notes: { owner_contribution: 'Owner deposit fixture', owner_withdrawal: 'Owner withdrawal fixture' } });
+    bank: { name: 'Fixture bank', type: 'bank', balance: 2300 },
+    notes: { owner_contribution: 'Owner deposit fixture', owner_withdrawal: 'Owner withdrawal fixture', account_transfer: 'Account transfer fixture' } });
 
   const tamperedCustomer=await createOrUpdateParty(businessId,'customer',{name:'Tamper retained customer'});
   tamperOperationId=(await read(tx=>tx.getFirstAsync("SELECT operation_id FROM sync_outbox WHERE command_type='customer.create' ORDER BY local_sequence DESC LIMIT 1"))).operation_id;
@@ -310,8 +319,8 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   const retainedTamperMapping=await read(tx=>tx.getFirstAsync('SELECT local_entity_id FROM sync_entity_mappings WHERE entity_type=\'customer\' AND local_entity_id=?',tamperedCustomer));
   expect(retainedTamperMapping).toBeNull();
   const local=await read(async tx=>({outbox:await tx.getAllAsync('SELECT operation_id,status,attempt_count,server_receipt_json FROM sync_outbox ORDER BY local_sequence'),mappings:await tx.getAllAsync('SELECT entity_type,local_entity_id,cloud_entity_id FROM sync_entity_mappings WHERE business_id=?',businessId)}));
-    const confirmedExpected=18+(loadEvidence?.commands??0);
-    expect(local.outbox).toHaveLength(19+(loadEvidence?.commands??0)); expect(local.outbox.filter(x=>x.status==='confirmed')).toHaveLength(confirmedExpected); expect(local.outbox.filter(x=>x.status==='requires_review')).toHaveLength(1);
+    const confirmedExpected=19+(loadEvidence?.commands??0);
+    expect(local.outbox).toHaveLength(20+(loadEvidence?.commands??0)); expect(local.outbox.filter(x=>x.status==='confirmed')).toHaveLength(confirmedExpected); expect(local.outbox.filter(x=>x.status==='requires_review')).toHaveLength(1);
   expect(local.mappings.length).toBeGreaterThan(8);
   const receiptSummary=wire.filter(item=>[1,2].includes(item.receiptVersion)).map(item=>({operationId:item.operationId,receiptVersion:item.receiptVersion,effects:item.effects,identities:item.identities,records:item.records}));
   expect(receiptSummary.every(item=>[1,2].includes(item.receiptVersion)&&item.effects>0&&item.identities>0)).toBe(true);
@@ -321,7 +330,7 @@ test('golden financial postings traverse ProductionAdapter and SyncWorker to nat
   expect(initPosts).toHaveLength(1); expect(initReceiptReads.length).toBeGreaterThanOrEqual(2);
   expect(wire.filter(item=>item.operationId===depositId).map(item=>item.rpc)).toEqual(['sync_command_receipt','sync_post_command']);
   const serverCounts=JSON.parse(query(`select json_build_object('receipts',(select count(*) from app_private.sync_command_receipts where business_id=${sqlLiteral(businessId)}::uuid),'documents',(select count(*) from public.financial_documents where business_id=${sqlLiteral(businessId)}::uuid),'documentTotals',(select json_agg(json_build_object('kind',kind,'total_minor',total_minor) order by kind,total_minor) from public.financial_documents where business_id=${sqlLiteral(businessId)}::uuid),'items',(select count(*) from public.financial_document_items where business_id=${sqlLiteral(businessId)}::uuid),'lineIds',(select count(distinct client_line_id) from public.financial_document_items where business_id=${sqlLiteral(businessId)}::uuid and client_line_id is not null),'duplicateCatalogLines',(select count(*) from (select document_id,catalog_item_id from public.financial_document_items where business_id=${sqlLiteral(businessId)}::uuid group by document_id,catalog_item_id having count(*)>1) d),'payments',(select count(*) from public.payments where business_id=${sqlLiteral(businessId)}::uuid),'paymentTotal',(select sum(amount_minor) from public.payments where business_id=${sqlLiteral(businessId)}::uuid),'journals',(select count(*) from public.journal_entries where business_id=${sqlLiteral(businessId)}::uuid),'stock',(select count(*) from public.stock_movements where business_id=${sqlLiteral(businessId)}::uuid),'stockQuantity',(select sum(quantity_milli) from public.stock_balances where business_id=${sqlLiteral(businessId)}::uuid),'stockValue',(select sum(inventory_value_minor) from public.stock_balances where business_id=${sqlLiteral(businessId)}::uuid))::text`));
-    expect(serverCounts).toMatchObject({receipts:18+(loadEvidence?.commands??0),documents:6+(loadEvidence?200:0),items:8+(loadEvidence?100:0),lineIds:5+(loadEvidence?100:0),duplicateCatalogLines:3,payments:4+(loadEvidence?100:0),paymentTotal:3420000+(loadEvidence?1000:0),journals:13+(loadEvidence?400:0),stock:8,stockQuantity:89000});
+    expect(serverCounts).toMatchObject({receipts:19+(loadEvidence?.commands??0),documents:6+(loadEvidence?200:0),items:8+(loadEvidence?100:0),lineIds:5+(loadEvidence?100:0),duplicateCatalogLines:3,payments:4+(loadEvidence?100:0),paymentTotal:3420000+(loadEvidence?1000:0),journals:14+(loadEvidence?400:0),stock:8,stockQuantity:89000});
    if(!loadEvidence) expect(serverCounts.documentTotals).toEqual([{kind:'expense',total_minor:150000},{kind:'invoice',total_minor:120000},{kind:'invoice',total_minor:1200000},{kind:'purchase',total_minor:8000000},{kind:'purchase_return',total_minor:160000},{kind:'sales_return',total_minor:240000}]);
   const operationMetrics=wire.filter(item=>item.rpc==='sync_post_command');
   const responseLoss={operationId:head.operation_id,financialPostCallsForOperation:initPosts.length,receiptReadCallsForOperation:initReceiptReads.length,
