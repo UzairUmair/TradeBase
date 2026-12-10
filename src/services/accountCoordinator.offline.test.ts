@@ -320,7 +320,13 @@ test('a SecureStore write failure preserves verified online business opening', a
   h.auth.listBusinesses.mockResolvedValue([business]);
   h.secure.setItemAsync.mockRejectedValueOnce(new Error('Secure storage unavailable'));
   await h.login('fixture@example.test', 'fixture-password');
-  expect(h.session.getState()).toMatchObject({ phase: 'business_selection', online: true, businesses: [{ id: business.id }] });
+  expect(h.session.getState()).toMatchObject({ phase: 'business_selection', online: true, offlineSaveFailed: true,
+    businesses: [{ id: business.id }] });
+  expect(await h.secure.getItemAsync(receiptKey)).toBeNull();
+  await h.enforceAccountLifetime();
+  expect(h.session.getState()).toMatchObject({ phase: 'business_selection', online: true, offlineSaveFailed: false });
+  expect(JSON.parse((await h.secure.getItemAsync(receiptKey))!).user).toEqual(user);
+  expect(h.db.openAccountDatabase).toHaveBeenCalledTimes(1);
 });
 
 test('online credential loss detaches the workspace and clears its remembered offline authorization', async () => {

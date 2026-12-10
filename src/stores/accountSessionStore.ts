@@ -10,10 +10,11 @@ export interface AccountSessionState {
   error: string | null;
   pendingEmail: string;
   online: boolean;
+  offlineSaveFailed: boolean;
   googleAuthorizationUrl: string | null;
 }
 
 // Credentials and bearer tokens belong exclusively to CloudAuthClient.
 export const useAccountSessionStore = create<AccountSessionState>(() => ({
-  phase: 'initializing', user: null, businesses: [], error: null, pendingEmail: '', online: false, googleAuthorizationUrl: null,
+  phase: 'initializing', user: null, businesses: [], error: null, pendingEmail: '', online: false, offlineSaveFailed: false, googleAuthorizationUrl: null,
 }));

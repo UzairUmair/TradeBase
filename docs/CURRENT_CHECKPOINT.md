@@ -1,5 +1,31 @@
 # Current development checkpoint
 
+## Android internal build and Free-plan recovery
+
+This work continues from `bba0a13` on `feature/sync-foundation` in draft PR #6.
+The account security screen reports a failed SecureStore write and offers an
+online retry. The current verified session stays usable, and retrying does
+not attach the account database again. The Android build uses version code 3.
+
+The [operator backup guide](FREE_PLAN_OPERATOR_BACKUP.md) covers credential
+setup, the daily Task Scheduler definition, and the disposable restore.
+On 10 December 2026 at 15:54 Asia/Karachi, a 772,947-byte encrypted fixture
+archive restored into a fresh PostgreSQL database. The rehearsal verified
+ledger totals and metadata and decrypted one Storage object with a Unicode
+path and verified its SHA-256. A subsequent missing-object run failed and
+preserved the only successful recovery point. The hosted first export,
+matching isolated restore, separate off-machine copy, and task registration
+still require owner-side configuration.
+
+A read-only hosted query on 10 December 2026 found two business rows named
+Uzair Fashion and zero operations and financial documents across them. The
+bounded snapshot function was absent. The query did not inventory other
+tables or identify a surviving local workspace. A matching portable backup
+or surviving device remains the source to check for the missing documents.
+Hosted delivery and the synthetic pilot still require the verified hosted
+recovery point and the exact rollout approval in the
+[pilot candidate](HOSTED_PILOT_CANDIDATE.md).
+
 ## Account startup and snapshot download
 
 The current application source is `d7a8316` on `feature/sync-foundation`

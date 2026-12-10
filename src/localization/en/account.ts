@@ -62,6 +62,7 @@ export default {
   securityTitle: 'Account security', securitySubtitle: 'Manage access to your account.', accountProtection: 'Keep your account protected',
   securityHint: 'Your account password protects online access. Device PIN and biometric settings belong to your local app security.',
   offlineSecurityHint: 'Set a device PIN in the security settings of an open business. Use that PIN or enabled biometrics to reopen TradeBase offline for up to seven days after your last online verification.',
+  offlineSaveFailed: 'TradeBase couldn’t save your latest offline access on this device. Retry while connected.',
   changePassword: 'Reset account password', revalidate: 'Verify account access',
   passwordSignOutHint: 'Resetting your password signs you out first. Your business records stay on this device.',
   legacyTitle: 'Your existing records matter.', legacySubtitle: 'This device has records from an earlier local workspace.',

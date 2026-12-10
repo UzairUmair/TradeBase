@@ -71,12 +71,20 @@ async function persistOffline(epoch: number, businesses = session.getState().bus
   verifiedIdentity(user);
   const now = Date.now();
   const record: OfflineAuthorization = { version: 1, project: cloudConfig.url, user, verifiedAt: now, lastUsedAt: now, businesses: businesses.filter(business => !business.archivedAt) };
-  await serializeSecure(async () => {
+  try {
+    await serializeSecure(async () => {
+      assertAccountAccess(epoch);
+      await SecureStore.setItemAsync(OFFLINE_KEY, JSON.stringify(record), secureOptions);
+    });
+  } catch {
     assertAccountAccess(epoch);
-    await SecureStore.setItemAsync(OFFLINE_KEY, JSON.stringify(record), secureOptions);
-  });
+    session.setState({ offlineSaveFailed: true });
+    authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_write_failed' });
+    return;
+  }
   assertAccountAccess(epoch);
   offline = record;
+  session.setState({ offlineSaveFailed: false });
 }
 
 export function initializeAccount(): Promise<void> {
@@ -88,7 +96,7 @@ export function initializeAccount(): Promise<void> {
       if (current.online && current.user && !cloudAuth.getStatus().user) {
         clearVisibleData();
         offline = null;
-        session.setState({ phase: 'auth_required', user: null, businesses: [], online: false });
+        session.setState({ phase: 'auth_required', user: null, businesses: [], online: false, offlineSaveFailed: false });
         void detachAccountDatabase().catch(() => undefined);
         if (Platform.OS !== 'web') {
           void serializeSecure(() => SecureStore.deleteItemAsync(OFFLINE_KEY, secureOptions)).catch(() => {
@@ -105,7 +113,7 @@ export function initializeAccount(): Promise<void> {
     clearVisibleData();
     const epoch = captureAccountAccess();
     if (!cloudConfig.enabled || (firebaseEnabled && !firebaseAuth)) { session.setState({ phase: 'configuration_error', user: null }); return; }
-    session.setState({ phase: 'checking_credentials', error: null });
+    session.setState({ phase: 'checking_credentials', error: null, offlineSaveFailed: false });
     try {
       await cloudAuth.optIn();
       assertAccountAccess(epoch);
@@ -184,7 +192,7 @@ async function authenticatePassword(email: string, password: string, signup: boo
   clearVisibleData();
   const epoch = captureAccountAccess();
   const detach = detachAccountDatabase();
-  session.setState({ phase: 'checking_credentials', user: null, businesses: [], online: false, error: null });
+  session.setState({ phase: 'checking_credentials', user: null, businesses: [], online: false, error: null, offlineSaveFailed: false });
   try {
     await detach;
     assertAccountAccess(epoch);
@@ -227,9 +235,7 @@ async function publishBusinessAvailability(epoch: number, cloudBusinesses: Await
   const local = await listBusinesses();
   assertAccountAccess(epoch);
   const businesses = cloudBusinesses.map(business => ({ ...business, localAvailable: !business.archivedAt && local.some(row => row.id === business.id) }));
-  await persistOffline(epoch, businesses).catch(() => {
-    authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_write_failed' });
-  });
+  await persistOffline(epoch, businesses);
   assertAccountAccess(epoch);
   session.setState({ businesses, online: true, phase: businesses.length ? 'business_selection' : 'no_businesses', error: null });
 }
@@ -325,7 +331,7 @@ export function signOut(): Promise<void> {
   clearVisibleData();
   authentication = null;
   offline = null;
-  session.setState({ phase: 'auth_required', user: null, businesses: [], online: false, pendingEmail: '', error: null, googleAuthorizationUrl: null });
+  session.setState({ phase: 'auth_required', user: null, businesses: [], online: false, offlineSaveFailed: false, pendingEmail: '', error: null, googleAuthorizationUrl: null });
   // Start invalidation synchronously before awaiting disk, network, or credential cleanup.
   const revocation = cloudAuth.signOut().catch(() => undefined);
   const detach = detachAccountDatabase();
@@ -377,9 +383,7 @@ export async function resumeOnlineAccount(scope: SyncScope): Promise<void> {
     setAuthorizedBusinesses([...authorized]);
     session.setState({ user, online: true, error: null,
       businesses: memberships.map(business => ({ ...business, localAvailable: authorized.has(business.id) && local.has(business.id) })) });
-    await persistOffline(epoch).catch(() => {
-      authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_write_failed' });
-    });
+    await persistOffline(epoch);
   } catch (error) {
     assertAccountAccess(epoch);
     if (transientAuthFailure(error)) {
@@ -425,9 +429,7 @@ async function checkAccountLifetime() {
     }
     setAuthorizedBusinesses([...active]);
     session.setState({ businesses: memberships.map(business => ({ ...business, localAvailable: !business.archivedAt && current.businesses.some(previous => previous.id === business.id && previous.localAvailable) })) });
-    await persistOffline(epoch).catch(() => {
-      authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_write_failed' });
-    });
+    await persistOffline(epoch);
   } catch (error) {
     try { assertAccountAccess(epoch); } catch { return; }
     if (transientAuthFailure(error) &&
@@ -482,7 +484,7 @@ async function authenticateGoogle(legacy?: { email: string; password: string }) 
   clearVisibleData();
   const epoch = captureAccountAccess();
   const detach = detachAccountDatabase();
-  session.setState({ phase: 'oauth', user: null, businesses: [], online: false, error: null });
+  session.setState({ phase: 'oauth', user: null, businesses: [], online: false, error: null, offlineSaveFailed: false });
   try {
     // Start the SDK popup inside the click gesture, before asynchronous database
     // cleanup can consume browser activation (particularly Safari).
@@ -530,7 +532,7 @@ export async function finishGoogleRedirect(callback: string) {
   await initializeAccount();
   clearVisibleData();
   const epoch = captureAccountAccess();
-  session.setState({ phase: 'oauth', user: null, businesses: [], online: false, error: null });
+  session.setState({ phase: 'oauth', user: null, businesses: [], online: false, error: null, offlineSaveFailed: false });
   try {
     if (!firebaseEnabled || !await cloudAuth.resumeGoogleSignIn()) throw new Error('Google sign-in expired. Start again.');
     await cloudAuth.completeGoogle(callback);
