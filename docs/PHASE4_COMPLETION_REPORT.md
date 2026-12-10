@@ -23,7 +23,8 @@ account-bound backup enters review with writes blocked.
 | Incremental application and full writable recovery | Incomplete. Staging and partial read-only recovery are locally verified |
 | Replacement device and private attachments | Incomplete. Neither is in the initial pilot |
 | Remaining master revisions | Incomplete. Strict protection covers standalone document preferences |
-| Firebase restart, native acceptance and encryption | Incomplete. The existing billing binding needs verified possession across session rotation |
+| Android build and offline launch | Native-emulator smoke verified on Android 36, including an offline return to the sign-in screen after force-stop and guest reboot. The [native record](NATIVE_VERIFICATION.md) identifies the internal, debug-signed APK and build command |
+| Firebase restart and full native acceptance | Incomplete. The existing billing binding needs verified possession across session rotation. Signed-in workflows, physical-device tests, iOS verification and live-storage encryption remain open |
 | Local validation | 581 Jest tests in 49 suites, 40 SQL suites, eight file-backed integration scenarios across the two migration boundaries, six SQLite checks, typecheck, Expo lint and web export passed |
 
 | Area | Implemented result | Remaining work / evidence |

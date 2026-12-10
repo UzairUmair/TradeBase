@@ -1,5 +1,16 @@
 # Current development checkpoint
 
+## Internal Android build
+
+The release-format Android build of `aa2696e` succeeded for
+`arm64-v8a` and `x86_64`. The 67,581,726-byte APK uses the Android
+Debug certificate and is saved in the local TradeBase build artifacts
+directory. The package, signature, backup setting and bundled Expo SQLite
+libraries were verified. An Android 36 x86_64 emulator displayed the
+sign-in screen offline after installation, force-stop, and guest reboot.
+See [native build evidence](NATIVE_VERIFICATION.md) for the exact command,
+artifact name and checksum.
+
 ## Scoped hosted financial pilot
 
 The checkpoint following `b32e602` on `feature/sync-foundation` adds

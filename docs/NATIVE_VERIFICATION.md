@@ -30,13 +30,13 @@ Managed attachments and automatic recovery archives need their own
 authenticated encryption and recovery checks.
 [SQLCipher export and integrity checks](https://www.zetetic.net/sqlcipher/sqlcipher-api/)
 
-Installed-device verification remains pending. The [production release
+Full installed-device acceptance remains pending. The [production release
 blockers](PRODUCTION_RELEASE_BLOCKERS.md) and [sync execution
 report](SYNC_TEST_REPORT.md) track separate cloud and device gates.
 
 Biometric setup requires enrolled strong biometrics, matching the strong-only unlock prompt. Settings PIN fields are cleared when the security store locks and when AppState leaves active, including before a lock has been configured. Strings already passed to an in-flight service call cannot be securely erased from JavaScript memory. Device behavior still requires verification.
 
-## Android build resumed on December 10, 2026
+## Internal Android APK built on December 10, 2026
 
 OpenJDK 17, Android platform 37, build-tools 37.0.0, platform tools,
 NDK 27.1.12297006, CMake 3.22.1 and Gradle 9.4.1 are installed in
@@ -44,17 +44,51 @@ NDK 27.1.12297006, CMake 3.22.1 and Gradle 9.4.1 are installed in
 authorized for the local build. The native project was generated with
 Expo prebuild. The internal release-format build targets `arm64-v8a` and
 `x86_64`. A short local source and SDK path resolved earlier native-link
-failures. Worklets, Screens, Reanimated, and Expo Modules Core compiled
-for both architectures. App code generation and incremental Ninja
-builds exposed additional Windows path-length limits. A subsequent build
-uses a short physical Gradle cache and caps CMake object paths at 180
-characters for the generated application. The installed tool versions
-remain the same.
+failures. The final build also used a short physical Gradle cache and a
+build-only init script that selected a shorter staging directory and a
+245-character CMake object path limit. The checked-in application
+configuration generated the native project through Expo prebuild.
+
+| Check | Verified result |
+| --- | --- |
+| Built source | `aa2696e` from `feature/sync-foundation` |
+| Variant and package | `release`, `app.tradebase.mobile` 0.1.0, version code 1 |
+| Android levels | Minimum 24, target 36, compile 37 |
+| Architectures | `arm64-v8a`, `x86_64`, each containing Expo SQLite and the app native modules |
+| Artifact | `%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-internal-aa2696e.apk` |
+| Size | 67,581,726 bytes |
+| SHA-256 | `a16944ff255a71492b3fa713d3fcaffb3dfd1e26025aeb72b2470a7634706e6e` |
+| Signing | Verified APK Signature Scheme v2 using the Android Debug certificate |
+| Manifest | `android:allowBackup=false`, app launch activity, both Android network-state permissions, Internet, biometric permissions, SDK-capped legacy storage permissions, and an overlay permission declaration |
+| Bundle scan | The configured public Firebase API and Supabase publishable settings matched. The remaining extracted bundle strings passed the redacted secret scan |
+
+The local build used the verified Gradle 9.4.1 executable from
+`C:\TB26\p`, with the SDK at `C:\TB26\s` and the Gradle cache at
+`C:\TB26\h`.
+
+```powershell
+gradle --project-dir android --init-script C:\TB26\app-cmake-staging.init.gradle --no-daemon --max-workers 2 --console plain '-PreactNativeArchitectures=arm64-v8a,x86_64' :app:assembleRelease
+```
 
 The Android 36 x86_64 emulator image was checked against Google's
 published archive checksum. A dedicated TradeBase virtual device was
-created and WHPX acceleration was detected. Package, signature, manifest
-and installed-flow verification still require the completed APK.
+created and WHPX acceleration was detected. A physical device was not
+connected. Installed-flow results are tracked independently of the
+package and signature checks.
+
+### Installed Android smoke test
+
+The signed APK installed on the dedicated API 36 x86_64 emulator. The
+app displayed the TradeBase sign-in screen with airplane mode enabled,
+Wi-Fi disabled and no default network. After force-stop, a new process
+launched and displayed the same screen with the network still disabled.
+The app also displayed the same screen while offline after a verified
+guest OS reboot.
+The initial emulator session showed a System UI timeout. The check passed
+after dismissing the dialog and reducing the emulator display resolution
+to `540 × 1170` at 220 dpi. This was a fresh install without a signed-in
+business. Firebase authentication, financial posting, reconnect delivery,
+biometrics and private attachment acceptance require additional runs.
 
 ## Environment observed on 2026-12-04
 
