@@ -38,6 +38,32 @@ Biometric setup requires enrolled strong biometrics, matching the strong-only un
 
 ## Current internal Android APK
 
+Built from the application source at `2289bb3` on 10 December 2026 using the
+verified local OpenJDK 17, Gradle 9.4.1, Expo SDK 58, and NDK 27.1.12297006.
+The staging environment has the public Firebase Web OAuth client ID for
+the existing Android registration. An environment change requires
+regenerating the packaged JS bundle before calling `:app:assembleRelease`.
+
+| Check | Verified result |
+| --- | --- |
+| Artifact | `%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-internal-2289bb3.apk` |
+| Package | `app.tradebase.mobile` 0.1.0, version code 3 |
+| Architectures | `arm64-v8a`, `x86_64` |
+| Size | 68,010,714 bytes |
+| SHA-256 | `29e271f9289bfd947d2e50e5134799da3d2d60336b0f3df0c90bbac363376f7b` |
+| APK signing | APK Signature Scheme v2 verified. Certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`. |
+| Firebase and native module | Project `tradebase-5a52c`, package, internal signer SHA-1 and public Web audience matched the existing Firebase registration. The packaged Hermes bytecode contains the configured audience and public Firebase and Supabase settings. The R8 mapping and DEX contain the Credential Manager module. |
+| Manifest and scan | Android automatic backup is off. The overlay permission is absent. The APK bundle passed a redacted secret scan after exact public configuration values were excluded. |
+
+The API 36 x86_64 emulator installed the new APK over version code 2. It
+displayed the signed-out interface in airplane mode with Wi-Fi disabled
+after two cold starts with distinct processes and no Metro. The test
+restored the emulator network settings. Genuine Google and email/password
+sign-in and signed-in offline reopening on a phone are **awaiting owner
+verification**. The original phone crash has no reproduction in this run.
+
+## Previous internal Android APK
+
 Built from `d7a8316` on December 10, 2026, with OpenJDK 17, Gradle 9.4.1,
 Expo SDK 58, Android platform 37 and NDK 27.1.12297006. From the generated
 Android staging project, the existing build command below ran
@@ -56,11 +82,11 @@ Android staging project, the existing build command below ran
 The APK installed as an update on an Android 36 emulator and rendered the
 signed-out TradeBase screen after a force-stop in airplane mode with Metro
 stopped. The automated check passed after an initial emulator System UI
-timeout. The Firebase
-registration export matched the package, signing SHA-1 and configured Web
-OAuth audience. The active Chrome Firebase account could not list the project's
-apps during this pass. Genuine provider and signed-in device acceptance
-remain open.
+timeout. The Firebase registration export matched the package, signing SHA-1,
+and project-local Web OAuth audience. The follow-up binary audit found that
+the staging environment omitted that public audience and the APK lacked it.
+This blocks Android Google sign-in in the version code 2 binary. The owner
+acceptance uses a fresh bundle with the audience verified inside the APK.
 
 ## Earlier workspace restore APK
 

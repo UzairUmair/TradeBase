@@ -36,7 +36,7 @@ const recipient = process.env.TRADEBASE_BACKUP_RECIPIENT;
 const storageSecret = process.env.TRADEBASE_BACKUP_STORAGE_KEY;
 const sourceUrl = local ? process.env.TRADEBASE_BACKUP_FIXTURE_URL : `https://${project}.supabase.co`;
 const pg = name => join(process.env.TRADEBASE_BACKUP_PG_BIN, process.platform === 'win32' ? name + '.exe' : name);
-const dbEnv = { ...process.env, PGCLIENTENCODING: 'UTF8', PGCONNECT_TIMEOUT: '15', PGAPPNAME: 'tradebase_operator_backup' };
+const dbEnv = { ...process.env, PGCLIENTENCODING: 'UTF8', PGCONNECT_TIMEOUT: '15', PGAPPNAME: 'tradebase_operator_backup', PGTZ: 'UTC' };
 delete dbEnv.TRADEBASE_BACKUP_STORAGE_KEY;
 delete dbEnv.PGSERVICE;
 delete dbEnv.PGSERVICEFILE;

@@ -4,13 +4,27 @@
 
 This work continues from `bba0a13` on `feature/sync-foundation` in draft PR #6.
 The account security screen reports a failed SecureStore write and offers an
-online retry. The current verified session stays usable, and retrying does
-not attach the account database again. The Android build uses version code 3.
+online retry. The verified session stays usable, and retry reuses the attached
+account database. The signed version-code-3 APK built from `2289bb3` upgraded
+an API 36 emulator and opened twice in airplane mode. The binary audit found
+and corrected missing Google OAuth configuration in the build staging
+environment. See [native verification](NATIVE_VERIFICATION.md) for the
+binary checksum, signer, and actual installed test.
+
+The 10 December checkpoint passed 607 Jest tests across 51 suites, 41
+isolated PostgreSQL checks, seven broad financial scenarios, the migration
+044 synthetic pilot, six SQLite schema checks, 24 Firebase bridge checks and
+36 attachment gateway checks. TypeScript, Expo lint, web export, Git
+whitespace and redacted source and web secret checks passed. The pilot
+reopened SQLite with pending work, rebound its approved device, matched
+document numbers and reports, and kept the incomplete downloaded financial
+projection read-only. The pilot ran against disposable PostgreSQL.
 
 The [operator backup guide](FREE_PLAN_OPERATOR_BACKUP.md) covers credential
 setup, the daily Task Scheduler definition, and the disposable restore.
-On 10 December 2026 at 15:54 Asia/Karachi, a 772,947-byte encrypted fixture
-archive restored into a fresh PostgreSQL database. The rehearsal verified
+On 10 December 2026 at 16:05 Asia/Karachi, an 813,792-byte encrypted archive
+of the synthetic migration 044 pilot restored into a fresh PostgreSQL
+database. The rehearsal verified
 ledger totals and metadata and decrypted one Storage object with a Unicode
 path and verified its SHA-256. A subsequent missing-object run failed and
 preserved the only successful recovery point. The owner Windows configuration,
@@ -23,16 +37,16 @@ off-machine copy, and daily task registration.
 
 A read-only hosted query on 10 December 2026 found two business rows named
 Uzair Fashion and zero operations and financial documents across them. The
-bounded snapshot function was absent. The query did not inventory other
-tables or identify a surviving local workspace. A matching portable backup
-or surviving device remains the source to check for the missing documents.
+bounded snapshot function was absent. The query covered those business
+records, operations, documents, and snapshot route. A matching portable
+backup or surviving device remains the source to check for missing documents.
 Hosted delivery and the synthetic pilot still require the verified hosted
 recovery point and the exact rollout approval in the
 [pilot candidate](HOSTED_PILOT_CANDIDATE.md).
 
-## Account startup and snapshot download
+## Earlier account startup and snapshot download
 
-The current application source is `d7a8316` on `feature/sync-foundation`
+The previous application source was `d7a8316` on `feature/sync-foundation`
 in draft PR #6. The signed internal Android build and installed smoke
 evidence are in [native verification](NATIVE_VERIFICATION.md).
 
