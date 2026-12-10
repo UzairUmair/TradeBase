@@ -1,6 +1,7 @@
 /*
  * Opt-in native PostgreSQL + loopback HTTP measurement harness.
  * Usage: node scripts/sync-production.measure.js
+ * Pilot gate: node scripts/sync-production.measure.js --pilot
  * The isolated database is intentionally retained for inspection.
  */
 'use strict';
@@ -12,6 +13,7 @@ const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
 const repo = path.resolve(__dirname, '..');
+const pilot = process.argv.includes('--pilot');
 const runtimePath = process.env.TRADEBASE_SYNC_PG_RUNTIME || path.join(os.tmpdir(), 'opencode', 'phase4b-runtime.json');
 const runtime = JSON.parse(fs.readFileSync(runtimePath, 'utf8'));
 const psql = path.join(runtime.bin, 'psql.exe');
@@ -30,11 +32,11 @@ const connection = ['-X', '-w', '-h', '127.0.0.1', '-p', String(runtime.port), '
 run(createdb, ['-w', '-h', '127.0.0.1', '-p', String(runtime.port), '-U', 'postgres', dbName], 'createdb');
 try {
   run(psql, [...connection, '-f', path.join(repo, 'supabase/tests/bootstrap-native.sql')], 'native bootstrap');
-  // These broad development scenarios deliberately exercise transfers and
-  // commands outside the first pilot allowlist. The SQL harness separately
-  // installs and tests the default-deny 043 production scope.
+  // The broad fixtures exercise transfers and commands outside the pilot.
+  // The pilot fixture exercises the application against the closed-by-default gate.
+  const pilotMigration = '202612100043_sync_financial_pilot_gate.sql';
   const migrations = fs.readdirSync(path.join(repo, 'supabase/migrations'))
-    .filter(file => file.endsWith('.sql') && file < '202612100043_sync_financial_pilot_gate.sql').sort();
+    .filter(file => file.endsWith('.sql') && (pilot ? file <= pilotMigration : file < pilotMigration)).sort();
   for (const file of migrations) {
     run(psql, [...connection, '-f', path.join(repo, 'supabase/migrations', file)], file);
   }
@@ -42,7 +44,8 @@ try {
   const evidence = path.join(os.tmpdir(), 'opencode', `${dbName}.json`);
   fs.mkdirSync(path.dirname(evidence), { recursive: true });
   const jest = path.join(repo, 'node_modules/jest/bin/jest.js');
-  const result = spawnSync(process.execPath, [jest, '--runInBand', '--runTestsByPath', path.join(repo, 'scripts/sync-production.jest.cjs'), '--testRegex', 'scripts/sync-production\\.jest\\.cjs$', '--config', path.join(repo, 'package.json')], {
+  const pattern = pilot ? '^scoped financial pilot ' : '^(?!scoped financial pilot )';
+  const result = spawnSync(process.execPath, [jest, '--runInBand', '--runTestsByPath', path.join(repo, 'scripts/sync-production.jest.cjs'), '--testRegex', 'scripts/sync-production\\.jest\\.cjs$', '--testNamePattern', pattern, '--config', path.join(repo, 'package.json')], {
     cwd: repo, env: { ...env, TRADEBASE_SYNC_PG_BIN: runtime.bin, TRADEBASE_SYNC_PG_PORT: String(runtime.port), TRADEBASE_SYNC_PG_DB: dbName, TRADEBASE_SYNC_EVIDENCE: evidence }, encoding: 'utf8', windowsHide: true,
   });
   process.stdout.write(result.stdout || ''); process.stderr.write(result.stderr || '');

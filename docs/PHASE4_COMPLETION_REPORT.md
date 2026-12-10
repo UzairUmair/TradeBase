@@ -17,14 +17,14 @@ account-bound backup enters review with writes blocked.
 
 | Acceptance area | Current evidence |
 | --- | --- |
-| Local financial posting and replay | Locally verified in seven file-backed SQLite/PostgreSQL scenarios through 042. The dedicated 043 suite verifies the pilot gate |
+| Local financial posting and replay | Locally verified in seven file-backed SQLite/PostgreSQL scenarios through 042 and one gated app worker scenario through 043. The 043 run matched both reserved numbers and essential financial totals after reopening SQLite |
 | Hosted migration inventory | Hosted read-only catalog evidence in the [pilot record](HOSTED_SYNTHETIC_PILOT.md). Exact definition reconciliation and a verified restore are pending |
 | Live online and reconnect delivery | Blocked on scoped activation authorization and verified session rotation. No hosted financial transaction was attempted |
 | Incremental application and full writable recovery | Incomplete. Staging and partial read-only recovery are locally verified |
 | Replacement device and private attachments | Incomplete. Neither is in the initial pilot |
 | Remaining master revisions | Incomplete. Strict protection covers standalone document preferences |
 | Firebase restart, native acceptance and encryption | Incomplete. The existing billing binding needs verified possession across session rotation |
-| Local validation | 581 Jest tests in 49 suites, 40 SQL suites, seven file-backed integration scenarios, six SQLite checks, typecheck, Expo lint and web export passed |
+| Local validation | 581 Jest tests in 49 suites, 40 SQL suites, eight file-backed integration scenarios across the two migration boundaries, six SQLite checks, typecheck, Expo lint and web export passed |
 
 | Area | Implemented result | Remaining work / evidence |
 | --- | --- | --- |

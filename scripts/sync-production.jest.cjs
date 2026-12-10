@@ -84,6 +84,7 @@ function rpcSql(rpc,args) {
   if (rpc === 'reserve_sync_document_numbers_v1') return `public.reserve_sync_document_numbers_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)},${sqlLiteral(args.request_id)}::uuid,${sqlLiteral(args.document_type)},${Number(args.batch_size)})`;
   if (rpc === 'sync_document_numbering_status_v1') return `public.sync_document_numbering_status_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)})`;
   if (rpc === 'register_sync_device') return `public.register_sync_device(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_registration_id)}::uuid,${sqlLiteral(args.p_label)})`;
+  if (rpc === 'sync_pilot_eligibility_v1') return `public.sync_pilot_eligibility_v1(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_device_generation)})`;
   if (rpc === 'approve_sync_device_transfer') return `public.approve_sync_device_transfer(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_target_device_id)}::uuid,${Number(args.p_expected_generation)},${Number(args.p_expected_frontier)},${args.p_lost_confirmation ? sqlLiteral(args.p_lost_confirmation) : 'null'})`;
   throw new Error(`RPC is not exposed by this harness: ${rpc}`);
 }
@@ -148,6 +149,139 @@ beforeAll(async()=>{
 });
 
 afterAll(async()=>{ await localDb.detachAccountDatabase().catch(()=>{}); require('expo-sqlite').__cleanup(); if(server) await new Promise(resolve=>server.close(resolve)); });
+
+test('scoped financial pilot initializes, reserves numbers and delivers durable offline postings through migration 043', async () => {
+  const { createPilotDelivery } = require('../src/sync/pilotDelivery');
+  const { loadPilotDevices } = require('../src/sync/pilotEligibility');
+  const { prepareInitialPilot } = require('../src/sync/pilotProvisioning');
+  const { useAccountSessionStore } = require('../src/stores/accountSessionStore');
+  const { ReadableStream } = require('node:stream/web');
+  const scope = { projectUrl, accountId };
+  const account = { url: projectUrl, userId: accountId, revision: 1 };
+  const signal = new AbortController().signal;
+  const sqlUuid = id => `${sqlLiteral(id)}::uuid`;
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  const initializationOperationId = randomUUID();
+  const { id } = await createBusiness({
+    id: randomUUID(), operationId: initializationOperationId, name: 'Synthetic pilot workspace',
+  });
+  const membership = { id, name: 'Synthetic pilot workspace', ownerUserId: accountId,
+    role: 'owner', currencyCode: 'PKR', archivedAt: null, version: 1, localAvailable: true };
+  useAccountSessionStore.setState({ user: { id: accountId }, online: true, businesses: [membership] });
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${sqlUuid(accountId)},'pilot-fixture@example.invalid');
+    insert into auth.sessions(id,user_id) values(${sqlUuid(sessionId)},${sqlUuid(accountId)});
+    insert into app_private.firebase_identities(project_id,subject,user_id)
+      values('tradebase-5a52c','synthetic-pilot',${sqlUuid(accountId)});
+    insert into public.businesses(id,name,owner_user_id) values(${sqlUuid(id)},'Synthetic pilot workspace',${sqlUuid(accountId)});
+    insert into public.business_members(business_id,user_id,role,active)
+      values(${sqlUuid(id)},${sqlUuid(accountId)},'owner',true);`);
+  const auth = {
+    captureAccount: () => account,
+    assertAccount: candidate => expect(candidate).toEqual(account),
+    async requestSyncRpc(_account, rpc, args, requestSignal) {
+      const result = await callRpc(rpc, args, requestSignal).catch(error => {
+        process.stderr.write(`Synthetic pilot RPC ${rpc} failed: ${error.message}\n`);
+        throw error;
+      });
+      const bytes = Buffer.from(JSON.stringify(result));
+      return {
+        ok: true,
+        headers: { get: key => ({ 'content-type': 'application/json', 'content-length': String(bytes.length) })[key] },
+        body: new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }),
+      };
+    },
+  };
+  const provision = () => prepareInitialPilot({ ...scope, businessId: id,
+    initializationOperationId, auth, signal });
+  const pending = await provision();
+  expect(pending.active).toBe(false);
+  expect(await loadPilotDevices(scope, localDb.getAccountScope().generation, [membership])).toEqual([]);
+  query(`insert into app_private.sync_financial_pilot_grants
+    (business_id,account_id,device_id,generation,initialization_operation_id,expires_at)
+    values(${sqlUuid(id)},${sqlUuid(accountId)},${sqlUuid(pending.deviceId)},1,
+      ${sqlUuid(initializationOperationId)},clock_timestamp()+interval '2 hours');`);
+  const activation = await callRpc('approve_sync_device_transfer', {
+    p_business_id: id, p_target_device_id: pending.deviceId,
+    p_expected_generation: 0, p_expected_frontier: Number(pending.frontier),
+  }, signal);
+  expect(activation.generation).toBe('1');
+  query(`select app_private.approve_empty_sync_document_numbering(${sqlUuid(id)});`);
+  expect(await provision()).toMatchObject({ active: true, deviceId: pending.deviceId });
+  const sync = async () => {
+    const generation = localDb.getAccountScope().generation;
+    const readDevices = () => loadPilotDevices(scope, generation, [membership]);
+    const { delivery } = createPilotDelivery({ auth, account, devices: await readDevices(), readDevices,
+      assertCurrent: () => expect(localDb.getAccountScope().generation).toBe(generation) });
+    await new SyncWorker(createOutboxStore(scope), delivery, {
+      now: Date.now, random: () => 0, leaseId: randomUUID, maxOperations: 20,
+    }).run();
+  };
+  await sync();
+  expect(await read(tx => tx.getFirstAsync('SELECT status FROM sync_outbox WHERE operation_id=?', initializationOperationId)))
+    .toMatchObject({ status: 'confirmed' });
+  await sync();
+  expect(await loadPilotDevices(scope, localDb.getAccountScope().generation, [membership]))
+    .toMatchObject([{ initialized: true, hasInitialRanges: true }]);
+  const unit = await read(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', id));
+  const cash = await read(tx => tx.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=? AND is_default=1', id));
+  const customer = await createOrUpdateParty(id, 'customer', { name: 'Synthetic pilot customer' });
+  const supplier = await createOrUpdateParty(id, 'supplier', { name: 'Synthetic pilot supplier' });
+  const product = await createOrUpdateCatalogItem(id, { itemType: 'product', name: 'Synthetic pilot product',
+    unitId: unit.id, tracksInventory: true, purchasePriceMinor: 80000, retailPriceMinor: 120000 });
+  const depositId = randomUUID();
+  const transactionDate = '2026-12-08';
+  await recordOwnerContribution({ businessId: id, operationId: depositId, transactionDate,
+    financialAccountId: cash.id, amountMinor: 10000000 });
+  await sync();
+  expect(await read(tx => tx.getFirstAsync('SELECT status FROM sync_outbox WHERE operation_id=?', depositId)))
+    .toMatchObject({ status: 'confirmed' });
+
+  useAccountSessionStore.setState({ online: false });
+  const purchase = await postPurchase({ businessId: id, operationId: randomUUID(), transactionDate,
+    supplierId: supplier, items: [{ catalogItemId: product, quantityMilli: 100000, unitCostMinor: 80000 }] });
+  await postPayment({ businessId: id, operationId: randomUUID(), transactionDate, direction: 'out', partyId: supplier,
+    financialAccountId: cash.id, amountMinor: 2000000, allocations: [{ documentId: purchase.id, amountMinor: 2000000 }] });
+  const invoice = await postInvoice({ businessId: id, operationId: randomUUID(), transactionDate,
+    customerId: customer, items: [{ catalogItemId: product, quantityMilli: 10000, unitPriceMinor: 120000 }] });
+  await postPayment({ businessId: id, operationId: randomUUID(), transactionDate, direction: 'in', partyId: customer,
+    financialAccountId: cash.id, amountMinor: 1200000, allocations: [{ documentId: invoice.id, amountMinor: 1200000 }] });
+  await postExpense({ businessId: id, operationId: randomUUID(), transactionDate, title: 'Synthetic pilot expense',
+    expenseAccountKey: 'other_expense', financialAccountId: cash.id, amountMinor: 150000 });
+  expect(query(`select count(*) from public.financial_documents where business_id=${sqlUuid(id)};`)).toBe('0');
+  await localDb.detachAccountDatabase();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  useAccountSessionStore.setState({ online: true });
+  await sync();
+  expect(await read(tx => tx.getAllAsync("SELECT command_type,last_error_code FROM sync_outbox WHERE business_id=? AND status<>'confirmed'", id)))
+    .toEqual([]);
+  expect(query(`select document_number from public.financial_documents
+    where business_id=${sqlUuid(id)} and kind in ('invoice','purchase') order by document_number;`)
+    .split(/\r?\n/)).toEqual([invoice.number, purchase.number].sort());
+  const local = await getFinancialReport(id, '2026-12-01', '2026-12-31');
+  const serverStock = JSON.parse(query(`select jsonb_build_object('quantityMilli',sum(quantity_milli),'valueMinor',sum(inventory_value_minor))
+    from public.stock_balances where business_id=${sqlUuid(id)};`));
+  const serverBalances = JSON.parse(query(`select jsonb_object_agg(account_key,balance) from (
+    select l.account_key,sum(l.debit_minor-l.credit_minor) balance from public.journal_lines l
+    join public.journal_entries j on j.business_id=l.business_id and j.id=l.journal_entry_id
+    where j.business_id=${sqlUuid(id)} and j.state='posted' group by l.account_key
+  ) balances;`));
+  expect(local).toMatchObject({ closingCashMinor: 9050000, inventoryValueMinor: 7200000, profitMinor: 250000,
+    assetsMinor: 16250000, liabilitiesMinor: 6000000, equityMinor: 10250000 });
+  expect(local.stocks).toMatchObject([{ quantityMilli: 90000, valueMinor: 7200000 }]);
+  expect(serverStock).toEqual({ quantityMilli: 90000, valueMinor: 7200000 });
+  expect(serverBalances).toMatchObject({ cash: 9050000, inventory: 7200000, sales_revenue: -1200000,
+    cost_of_goods_sold: 800000, expense: 150000, accounts_receivable: 0, accounts_payable: -6000000, owner_equity: -10000000 });
+  const evidence = {
+    kind: 'scoped_financial_pilot_worker', migration: '043', hosted: false, tls: false, syntheticAuthFixture: true,
+    rpcRequestCount: wire.length,
+    requestBodyBytes: wire.reduce((total, request) => total + request.requestBytes, 0),
+    responseBodyBytes: wire.reduce((total, request) => total + request.responseBytes, 0),
+    offlineDatabaseReopened: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
+  };
+  fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
+  process.stdout.write(`Scoped pilot evidence: ${JSON.stringify(evidence)}\n`);
+}, 120000);
 
 test('golden financial postings traverse ProductionAdapter and SyncWorker to native PostgreSQL receipts',async()=>{
   await localDb.detachAccountDatabase(); await localDb.openAccountDatabase(projectUrl,accountId);

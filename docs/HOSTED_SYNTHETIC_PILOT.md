@@ -22,7 +22,7 @@ are executable by authenticated users and have no anonymous execution grant.
 
 ### Targeted definition comparison
 
-A read-only catalog query compared normalized function-body fingerprints,
+A read-only catalog query compared function-body fingerprints,
 security-definer flags, and authenticated and anonymous execution access
 against disposable PostgreSQL references through migrations 008 and 014.
 Of nine hosted routines returned, seven matched the corresponding
@@ -32,9 +32,11 @@ identity RPCs through 014, and `public.post_command`,
 through 008. The hosted posting functions differ from the 014 reference,
 which includes the subsequent lifecycle changes.
 
-The hosted bodies of `public.create_business` and
-`app_private.is_signed_in` differ from both references. These routines
-require definition-level reconciliation before selecting deployment SQL.
+A second query normalized whitespace in `public.create_business` and
+`app_private.is_signed_in`, the two initial fingerprint differences.
+Their normalized bodies, volatility and empty search paths matched the
+repository reference. All nine sampled hosted routines therefore matched
+their corresponding reference after this comparison.
 `public.resolve_private_attachment_download`, present in the 014
 reference, was absent from the hosted sample. The comparison did not
 include every role grant, policy, trigger, or constraint.
@@ -108,6 +110,15 @@ verified document-number ranges on the same device generation.
 Expected essential fixture totals are 90 stock units, PKR 72,000 stock
 value, PKR 90,500 cash, zero receivables, PKR 60,000 payables,
 PKR 2,500 net profit, PKR 162,500 assets and PKR 102,500 equity.
+The isolated migration-043 pilot run reached those results using the
+app's production worker and a file-backed SQLite workspace. The online
+owner deposit was confirmed before disconnect. A purchase, invoice,
+both payments and an expense persisted through reopening SQLite and
+were confirmed on the next worker run. Both reserved document numbers
+matched PostgreSQL. The run made 30 loopback RPCs with 18,041 request
+body bytes and 69,718 response body bytes. It used synthetic Auth and
+plain loopback HTTP.
+
 The synthetic pilot must reject unapproved businesses, foreign
 device generations, excluded commands, duplicate claims and altered
 receipts. Estimate under 10 MB of financial request/response bodies for

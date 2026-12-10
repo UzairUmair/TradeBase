@@ -15,15 +15,20 @@ inherit device authority or number ranges and opens read-only for review.
 
 Validation passed with 581 Jest tests in 49 suites, 40 isolated PostgreSQL
 suites through migration 043, seven file-backed SQLite/PostgreSQL scenarios
-through 042, six SQLite schema checks, TypeScript, Expo lint and web export.
-The broad financial scenarios exercise behaviors outside the restricted pilot
-and the separate 043 suite verifies the new server boundary.
+through 042, one file-backed pilot scenario through 043, six SQLite schema
+checks, TypeScript, Expo lint and web export. The new pilot scenario uses
+the app's provisioning helper, worker, receipts and number reservations.
+It confirms an online deposit, then an offline purchase, invoice, supplier
+payment, customer payment and expense after reopening SQLite. Both
+document numbers match the server. Stock, cash, accounts and report totals
+match the essential financial scenario.
 
 The [hosted catalog evidence and pilot prerequisites](HOSTED_SYNTHETIC_PILOT.md)
 record the deployed state and verified Free-plan usage. The scoped catalog
-comparison found hosted differences in business creation and signed-in access
-checks. Hosted activation remains pending definition reconciliation, a verified
-restore, exact pilot scope and owner approval.
+comparison matched nine routines after normalizing whitespace in business
+creation and signed-in access checks. Hosted activation remains pending
+definition reconciliation, a verified restore, exact pilot scope and owner
+approval.
 The next activation blocker is preserving billing-device authority across an
 authenticated Firebase bridge session rotation using verified device possession.
 Writable recovery and native acceptance remain open.
