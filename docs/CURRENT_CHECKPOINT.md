@@ -1,5 +1,31 @@
 # Current development checkpoint
 
+## Hosted phone pilot deployment
+
+The Supabase Dashboard deployed migrations 009–012 and 015–046 as one
+transaction on the TradeBase Free project. The first attempt stopped at a
+function-definition anchor and the read-only audit confirmed rollback.
+The retry preserved LF inside the reviewed SQL. After it committed, the
+Dashboard reported the enrollment route and phone nomination table present,
+zero pilot grants, zero devices, and zero public tables without RLS.
+The existing migration-history rows were preserved.
+
+The Dashboard then deployed the reviewed `firebase-session` source as one
+bundled entry point. The preceding function ZIP was downloaded beforehand.
+The bundle SHA-256 is
+`eb470075b21528bfdbbe99578878072dbdee2aefa13afd53a704ae26acd30c34`.
+Hosted unauthenticated exchange and enrollment both
+returned HTTP 401. No Firebase account has been selected for the pilot yet.
+Phone verification requires the designated test identity, its empty
+workspace, an attested installation and reserved document numbers.
+
+Migration 046 lets a selected empty test business report its phone's
+installation ID after a verified Firebase session. Recording the ID leaves
+financial access closed. Only the operator's exact intake nomination can
+activate that device. The isolated test confirmed candidate reporting produced
+no device row before approval and preserved the original invoice number and
+receipt after reconnect.
+
 ## Automatic cloud saving
 
 The active scope is automatic SQLite-to-Supabase synchronization and authorized

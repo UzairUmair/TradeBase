@@ -232,6 +232,12 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
   const registrationArgs = { p_business_id: id, p_registration_id: registrationId, p_label: 'TradeBase financial pilot' };
   await expect(callRpc('register_sync_device', registrationArgs, signal)).rejects.toBeDefined();
   expect(query(`select count(*) from app_private.sync_devices where business_id=${sqlUuid(id)}`)).toBe('0');
+  query(`insert into app_private.sync_pilot_phone_nomination
+    (business_id,account_id,initialization_operation_id,expires_at)
+    values(${sqlUuid(id)},${sqlUuid(accountId)},${sqlUuid(initializationOperationId)},clock_timestamp()+interval '2 hours');`);
+  await expect(resume()).resolves.toBeNull();
+  expect(query(`select candidate_registration_id from app_private.sync_pilot_phone_nomination where business_id=${sqlUuid(id)}`)).toBe(registrationId);
+  expect(query(`select count(*) from app_private.sync_devices where business_id=${sqlUuid(id)}`)).toBe('0');
   query(`insert into app_private.sync_pilot_initial_intake
     (business_id,account_id,registration_id,initialization_operation_id,expires_at)
     values(${sqlUuid(id)},${sqlUuid(accountId)},${sqlUuid(registrationId)},${sqlUuid(initializationOperationId)},clock_timestamp()+interval '2 hours');`);
@@ -370,7 +376,7 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
   expect(serverBalances).toMatchObject({ cash: 9050000, inventory: 7200000, sales_revenue: -1200000,
     cost_of_goods_sold: 800000, expense: 150000, accounts_receivable: 0, accounts_payable: -6000000, owner_equity: -10000000 });
   const evidence = {
-    kind: 'scoped_financial_pilot_worker', migration: '045', hosted: false, tls: false, syntheticAuthFixture: true,
+    kind: 'scoped_financial_pilot_worker', migration: '046', hosted: false, tls: false, syntheticAuthFixture: true,
     rpcRequestCount: wire.length,
     requestBodyBytes: wire.reduce((total, request) => total + request.requestBytes, 0),
     responseBodyBytes: wire.reduce((total, request) => total + request.responseBytes, 0),
