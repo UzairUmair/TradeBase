@@ -63,7 +63,7 @@ const psql = path.join(pgBin,'psql.exe'); const password = process.env.PGPASSWOR
 const projectUrl = 'https://sync-harness.invalid';
 const accountId = randomUUID(); let sessionId = randomUUID(); const registrationId = randomUUID();
 let device; let businessId; let server; let serverPort; let loseNextPost = false; let tamperOperationId = null;
-let loseNextReservation = false; let tamperNumberOperationId = null;
+let loseNextReservation = false; let tamperNumberOperationId = null; let losePostForOperation = null;
 const wire = []; let sqlCalls = 0;
 const read = work => localDb.inReadTransaction(work);
 
@@ -141,7 +141,13 @@ beforeAll(async()=>{
         const lines=output.stdout.trim().split(/\r?\n/); let result;
         for(const line of lines.reverse()){try{result=JSON.parse(line);break;}catch{}}
         if(result===undefined) throw new Error(`RPC did not return JSON: ${output.stdout}`);
-        if(['sync_post_command','sync_post_reserved_document_v1'].includes(incoming.rpc)&&loseNextPost) { loseNextPost=false; req.socket.destroy(); return; }
+        if(['sync_post_command','sync_post_reserved_document_v1'].includes(incoming.rpc) &&
+          (loseNextPost || (losePostForOperation !== null && incoming.args.operation_id === losePostForOperation))) {
+          loseNextPost=false;
+          losePostForOperation=null;
+          req.socket.destroy();
+          return;
+        }
         if(incoming.rpc==='reserve_sync_document_numbers_v1'&&loseNextReservation) { loseNextReservation=false; req.socket.destroy(); return; }
         if(incoming.args.operation_id===tamperOperationId&&result!==null) {
           const receipt=result.receipt??result; const entity=receipt.effects?.find(effect=>effect.role==='entity');
@@ -185,7 +191,7 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
   });
   const membership = { id, name: 'Synthetic pilot workspace', ownerUserId: accountId,
     role: 'owner', currencyCode: 'PKR', archivedAt: null, version: 1, localAvailable: true };
-  useAccountSessionStore.setState({ user: { id: accountId }, online: true, businesses: [membership] });
+  useAccountSessionStore.setState({ user: { id: accountId }, phase: 'ready', online: true, businesses: [membership] });
   query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
     insert into auth.users(id,email) values(${sqlUuid(accountId)},'pilot-fixture@example.invalid');
     alter table auth.sessions add column if not exists created_at timestamptz not null default clock_timestamp();
@@ -253,6 +259,39 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
   await sync();
   expect(await loadPilotDevices(scope, localDb.getAccountScope().generation, [membership]))
     .toMatchObject([{ initialized: true, hasInitialRanges: true }]);
+  let networkState = { isConnected: true, isInternetReachable: true };
+  let networkListener;
+  jest.doMock('expo-network', () => ({
+    getNetworkStateAsync: async () => networkState,
+    addNetworkStateListener: listener => {
+      networkListener = listener;
+      return { remove() { networkListener = null; } };
+    },
+  }));
+  jest.doMock('@/cloud/runtime', () => ({ cloudAuth: auth }));
+  jest.doMock('@/services/accountCoordinator', () => ({ resumeOnlineAccount: async () => {
+    useAccountSessionStore.setState({ online: true });
+  } }));
+  const { AppState } = require('react-native');
+  const formerAppState = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+  Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
+  const { startAutomaticSync } = require('../src/sync/runtime');
+  const { useAppStore } = require('../src/stores/appStore');
+  const { useSyncStatus } = require('../src/sync/status');
+  useAppStore.setState({ activeBusinessId: id });
+  const waitForSyncState = expected => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error(`Automatic runtime expected ${expected}, saw ${useSyncStatus.getState().state}`));
+    }, 25_000);
+    const unsubscribe = useSyncStatus.subscribe(state => {
+      if (state.businessId === id && state.state === expected) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
   const unit = await read(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', id));
   const cash = await read(tx => tx.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=? AND is_default=1', id));
   const customer = await createOrUpdateParty(id, 'customer', { name: 'Synthetic pilot customer' });
@@ -261,9 +300,13 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
     unitId: unit.id, tracksInventory: true, purchasePriceMinor: 80000, retailPriceMinor: 120000 });
   const depositId = randomUUID();
   const transactionDate = '2026-12-08';
-  await recordOwnerContribution({ businessId: id, operationId: depositId, transactionDate,
-    financialAccountId: cash.id, amountMinor: 10000000 });
-  await sync();
+  const onlineRuntime = startAutomaticSync();
+  try {
+    const synced = waitForSyncState('synced');
+    await recordOwnerContribution({ businessId: id, operationId: depositId, transactionDate,
+      financialAccountId: cash.id, amountMinor: 10000000 });
+    await synced;
+  } finally { onlineRuntime(); }
   expect(await read(tx => tx.getFirstAsync('SELECT status FROM sync_outbox WHERE operation_id=?', depositId)))
     .toMatchObject({ status: 'confirmed' });
 
@@ -272,7 +315,8 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
     supplierId: supplier, items: [{ catalogItemId: product, quantityMilli: 100000, unitCostMinor: 80000 }] });
   await postPayment({ businessId: id, operationId: randomUUID(), transactionDate, direction: 'out', partyId: supplier,
     financialAccountId: cash.id, amountMinor: 2000000, allocations: [{ documentId: purchase.id, amountMinor: 2000000 }] });
-  const invoice = await postInvoice({ businessId: id, operationId: randomUUID(), transactionDate,
+  const invoiceOperationId = randomUUID();
+  const invoice = await postInvoice({ businessId: id, operationId: invoiceOperationId, transactionDate,
     customerId: customer, items: [{ catalogItemId: product, quantityMilli: 10000, unitPriceMinor: 120000 }] });
   await postPayment({ businessId: id, operationId: randomUUID(), transactionDate, direction: 'in', partyId: customer,
     financialAccountId: cash.id, amountMinor: 1200000, allocations: [{ documentId: invoice.id, amountMinor: 1200000 }] });
@@ -285,9 +329,27 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
   query(`insert into auth.sessions(id,user_id) values(${sqlUuid(sessionId)},${sqlUuid(accountId)});`);
   attest(sessionId);
   sessionRevision++;
-  useAccountSessionStore.setState({ online: true });
-  await sync();
+  networkState = { isConnected: false, isInternetReachable: false };
+  const reopenRuntime = startAutomaticSync();
+  try {
+    await waitForSyncState('offline');
+    expect(query(`select count(*) from public.financial_documents where business_id=${sqlUuid(id)};`)).toBe('0');
+    const synced = waitForSyncState('synced');
+    losePostForOperation = invoiceOperationId;
+    networkState = { isConnected: true, isInternetReachable: true };
+    networkListener(networkState);
+    await synced;
+  } finally {
+    reopenRuntime();
+    if (formerAppState) Object.defineProperty(AppState, 'currentState', formerAppState);
+    else Reflect.deleteProperty(AppState, 'currentState');
+  }
   expect(wire.filter(request => request.rpc === 'sync_pilot_finish_rebind_v1')).toMatchObject([{ status: 200 }]);
+  expect(wire.filter(request => request.rpc === 'sync_post_reserved_document_v1' && request.operationId === invoiceOperationId))
+    .toMatchObject([{ status: 'connection_lost' }]);
+  expect(wire.filter(request => request.rpc === 'sync_command_receipt' && request.operationId === invoiceOperationId))
+    .toEqual(expect.arrayContaining([expect.objectContaining({ status: 200, receiptVersion: 2 })]));
+  expect(query(`select count(*) from public.operations where business_id=${sqlUuid(id)} and id=${sqlUuid(invoiceOperationId)}`)).toBe('1');
   expect(await read(tx => tx.getAllAsync("SELECT command_type,last_error_code FROM sync_outbox WHERE business_id=? AND status<>'confirmed'", id)))
     .toEqual([]);
   expect(query(`select document_number from public.financial_documents
@@ -312,7 +374,8 @@ test('scoped financial pilot enrolls, rebinds its session and delivers durable o
     rpcRequestCount: wire.length,
     requestBodyBytes: wire.reduce((total, request) => total + request.requestBytes, 0),
     responseBodyBytes: wire.reduce((total, request) => total + request.responseBytes, 0),
-    offlineDatabaseReopened: true, verifiedDeviceRebind: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
+    offlineDatabaseReopened: true, automaticReconnect: true, onlineCommitWakeup: true, lostInvoiceResponseRecovered: true,
+    verifiedDeviceRebind: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
   };
   const recoveryDelivery = createProductionDelivery({ auth, account, acceptedBusinesses: [id] });
   const deviceScope = { businessId: id, deviceId: active.deviceId, generation: 1 };

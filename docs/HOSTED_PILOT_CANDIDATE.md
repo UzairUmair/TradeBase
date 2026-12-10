@@ -6,6 +6,13 @@ the canonical synthetic account, business, device and initialization operation
 IDs, the command list, and a grant expiry of at most seven days. The existing
 business shown in the Android screenshot needs a separate history recovery path.
 
+The migration-045 application and SQL source is `0026145`. The UTF-8 SQL
+bundle exercised in the isolated atomic upgrade had SHA-256
+`890a303140b3602a536a47bcc587c77fc309afb2883cd42922fbef307742185f`.
+The bundle wraps migrations 009–012 and 015–045 in a single transaction.
+Keep the observed legacy migration ledger and deploy the matching
+`firebase-session` function only after the new SQL is effective.
+
 ## Evidence and approval
 
 - The read-only catalog comparison found the account and membership facilities
@@ -34,6 +41,22 @@ device, its scoped grant and numbering authority in a single transaction.
 The intake table starts empty. This matters because a device registration
 engages the existing legacy-write fence. Confirm the approved Firebase test
 identity, exact intake tuple and expiry before inserting a nomination.
+
+The hosted catalog matched the disposable 001–008 and 013–014 reference for
+32 application tables, 207 constraints, 76 indexes, 44 application and
+TradeBase Storage policies, 42 non-internal triggers, and 65 routine signatures
+and effective execution grants for `anon` and `authenticated`. The 65 routine
+definitions matched after whitespace normalization, including volatility,
+security-definer settings, and routine configuration. An isolated atomic
+009–012 and 015–045 upgrade preserved the original fields and row counts
+of twelve financial and inventory tables from a committed synthetic fixture
+and left the intake, grant and device tables empty. This verifies the
+compared schema and synthetic preservation checks.
+
+If deployed, stop on an unexpected authorization, identifier, ledger, stock,
+or numbering result. Revoke the pilot grant under its business lock and
+close intake to new activations. Preserve device and receipt records and
+apply a reviewed forward correction.
 
 See [hosted evidence and pilot scope](HOSTED_SYNTHETIC_PILOT.md) and the
 [device recovery acceptance criteria](DEVICE_RECOVERY.md).

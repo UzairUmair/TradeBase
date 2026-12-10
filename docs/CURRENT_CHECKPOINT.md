@@ -23,11 +23,19 @@ hydration and hosted private attachments still need implementation or
 acceptance. See the [hosted deployment candidate](HOSTED_PILOT_CANDIDATE.md).
 
 The isolated migration-045 pilot rejected unapproved registration without
-creating a device row. It established a single device transfer, resumed the
-same request, preserved invoice and purchase numbers after reopening SQLite
-and rebinding, and matched PostgreSQL financial reports. The incomplete
-download remained read-only. The hosted pilot still needs its real Firebase
-test identity, reviewed scope and deployed database and bridge changes.
+creating a device row. It established a single device transfer. The app
+scheduler uploaded an online commit and automatically caught up after
+reopening SQLite and reconnecting. An invoice response was dropped after
+commit. The worker retrieved the original receipt and PostgreSQL held one
+operation for that ID. Invoice and purchase numbers and the financial
+reports matched after session rebinding. The incomplete download remained
+read-only. The hosted pilot still needs its real Firebase test identity,
+reviewed scope and deployed database and bridge changes.
+
+This checkpoint passed 609 app tests in 51 suites, 41 isolated SQL suites
+plus the migration-045 pilot and atomic upgrade, six SQLite schema checks,
+24 Firebase bridge checks and 36 local attachment gateway checks. TypeScript,
+Expo lint, web export, and redacted source and web secret scans passed.
 
 ## Android internal build and Free-plan recovery
 

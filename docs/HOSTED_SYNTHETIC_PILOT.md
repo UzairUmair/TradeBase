@@ -1,5 +1,12 @@
 # TradeBase hosted synthetic pilot
 
+## Current rollout scope
+
+Automatic app saving and catch-up are the active scope. The operator backup
+workflow is separate. Use the [current deployment candidate](HOSTED_PILOT_CANDIDATE.md)
+for the updated catalog comparison, preservation checks, and exact enrollment
+controls. The older prerequisites below record the preceding work plan.
+
 ## Hosted catalog evidence — December 10, 2026
 
 The later Chrome check confirmed the production project, its Free plan,
