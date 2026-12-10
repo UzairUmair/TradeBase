@@ -295,6 +295,50 @@ test('a membership failure offers retry and does not repeat authentication', asy
   expect(h.session.getState()).toMatchObject({ phase: 'business_selection', online: true, businesses: [{ id: business.id }] });
 });
 
+test('an Android cold start can unlock offline when verified credentials restore but memberships time out', async () => {
+  const h = harness('android');
+  const { AuthError } = jest.requireActual<typeof import('@/cloud/client')>('@/cloud/client');
+  await h.secure.setItemAsync(receiptKey, JSON.stringify(h.receipt()));
+  h.auth.restore.mockResolvedValueOnce(undefined);
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  h.auth.getUser.mockResolvedValue(user);
+  h.auth.captureAccount.mockReturnValue({ url: project, userId: user.id, revision: 1 });
+  h.auth.listBusinesses.mockRejectedValueOnce(new AuthError(0));
+  await h.initializeAccount();
+  expect(h.session.getState()).toMatchObject({ phase: 'offline_unlock', user, online: false, businesses: [], error: null });
+  expect(h.db.openAccountDatabase).not.toHaveBeenCalled();
+  await h.unlockOfflineAccount('123456');
+  expect(h.db.openAccountDatabase).toHaveBeenCalledWith(project, user.id);
+  expect(h.session.getState().phase).toBe('authorized_offline');
+});
+
+test('a SecureStore write failure preserves verified online business opening', async () => {
+  const h = harness('android');
+  h.auth.authenticate.mockResolvedValueOnce('signed-in');
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  h.auth.getUser.mockResolvedValue(user);
+  h.auth.listBusinesses.mockResolvedValue([business]);
+  h.secure.setItemAsync.mockRejectedValueOnce(new Error('Secure storage unavailable'));
+  await h.login('fixture@example.test', 'fixture-password');
+  expect(h.session.getState()).toMatchObject({ phase: 'business_selection', online: true, businesses: [{ id: business.id }] });
+});
+
+test('online credential loss detaches the workspace and clears its remembered offline authorization', async () => {
+  const h = harness('android');
+  h.auth.restore.mockResolvedValueOnce(undefined);
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  h.auth.getUser.mockResolvedValue(user);
+  h.auth.listBusinesses.mockResolvedValue([business]);
+  await h.initializeAccount();
+  expect(await h.secure.getItemAsync(receiptKey)).not.toBeNull();
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user: null });
+  h.auth.subscribe.mock.calls[0][0]();
+  await h.secure.deleteItemAsync.mock.results[0]?.value;
+  expect(h.session.getState()).toMatchObject({ phase: 'auth_required', online: false, user: null });
+  expect(h.db.detachAccountDatabase).toHaveBeenCalledTimes(1);
+  expect(await h.secure.getItemAsync(receiptKey)).toBeNull();
+});
+
 test('an open Android workspace survives network loss and verifies the same account on reconnect', async () => {
   const h = harness('android');
   const local = { ...business, localAvailable: true };

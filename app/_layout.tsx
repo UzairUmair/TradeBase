@@ -70,7 +70,7 @@ export default function RootLayout() {
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="cloud/recovery" />
             </Stack.Protected>
-            <Stack.Protected guard={Boolean(user) && !['offline_unlock', 'auth_required', 'checking_credentials'].includes(phase)}>
+            <Stack.Protected guard={Boolean(user) && (accountReady || ready || phase === 'error')}>
               <Stack.Screen name="businesses" />
               <Stack.Screen name="business-create" />
               <Stack.Screen name="account" />

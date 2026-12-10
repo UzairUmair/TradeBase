@@ -9,6 +9,7 @@ import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
 import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_TOTAL_BYTES, verifyAttachment } from './attachmentValidation';
 import { decodeWorkspaceArchive, encodeWorkspaceArchive, isWorkspaceArchive, type ArchiveFile } from './workspaceArchive';
 import { assertSyncHistoryPreserved, guardPortableRestore, portableRestoreReviewIds } from '@/sync/restorePolicy';
+import { BUSINESS_LOGO_SETTING, MAX_BUSINESS_LOGO_BYTES, validateOptimizedBusinessLogo } from './businessLogoPolicy';
 
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
 export interface BackupPreview { businesses: { id: string; name: string }[]; schemaVersion: number; bytes: number; externalAttachments: 'included' | 'excluded'; attachmentCount: number; recoveryLocation?: string; billingReviewIds?: string[] }
@@ -66,6 +67,23 @@ async function validateSnapshot(source: Database, current: Database, bytes: numb
 async function collectFiles(db: Database, supplied?: ArchiveFile[]): Promise<ArchiveFile[]> {
   const rows = await attachmentRows(db);
   if (rows.length > MAX_ATTACHMENT_COUNT) throw new Error('Too many attachments for a portable backup.');
+  const logos = new Set<string>();
+  const attachments = new Map(rows.map(row => [row.id, row]));
+  const settings = await db.getAllAsync<{ business_id: string; value_json: string }>(
+    'SELECT business_id,value_json FROM business_settings WHERE key=?', BUSINESS_LOGO_SETTING,
+  );
+  for (const setting of settings) {
+    let id: unknown;
+    try { id = JSON.parse(setting.value_json); } catch { /* Malformed references are rejected below. */ }
+    if (id === null) continue;
+    const row = typeof id === 'string' ? attachments.get(id) : undefined;
+    if (!row || row.business_id !== setting.business_id || row.entity_type !== 'business' ||
+        row.entity_id !== setting.business_id || row.archived_at !== null || row.size_bytes > MAX_BUSINESS_LOGO_BYTES ||
+        !['image/png', 'image/jpeg', 'image/webp'].includes(row.mime_type)) {
+      throw new Error('Backup contains an invalid business logo reference.');
+    }
+    logos.add(row.id);
+  }
   const files = new Map<string,Uint8Array>(); const provided = supplied && new Map(supplied.map(f => [f.key,f.bytes]));
   let total = 0;
   for (const row of rows) {
@@ -73,6 +91,10 @@ async function collectFiles(db: Database, supplied?: ArchiveFile[]): Promise<Arc
     const bytes = files.get(row.storage_key) ?? (provided ? provided.get(row.storage_key) : await readAttachmentBytes(row.storage_key));
     if (!bytes) throw new Error('Backup is missing a referenced attachment.');
     await verifyAttachment(row,bytes);
+    if (logos.has(row.id)) {
+      try { validateOptimizedBusinessLogo(bytes); }
+      catch { throw new Error('Backup contains invalid business logo bytes.'); }
+    }
     if (!files.has(row.storage_key)) { total += bytes.length; files.set(row.storage_key,bytes); }
     if (total > MAX_ATTACHMENT_TOTAL_BYTES) throw new Error('Attachment bytes exceed the 64 MiB backup limit.');
   }
@@ -96,7 +118,7 @@ export async function createBackup(): Promise<Uint8Array> {
     const bytes = await db.serializeAsync();
     if (bytes.length > MAX_BACKUP_BYTES) throw new Error('Workspace exceeds the 32 MiB backup limit.');
     const snapshot = await openSnapshot(bytes);
-    try { await validateSnapshot(snapshot, db, bytes.length); }
+    try { await validateSnapshot(snapshot, db, bytes.length); await collectFiles(snapshot, []); }
     finally { await snapshot.closeAsync(); }
     return bytes;
   });
@@ -111,8 +133,8 @@ export async function previewBackup(bytes: Uint8Array): Promise<BackupPreview> {
       const preview = await validateSnapshot(source, current, bytes.length);
       await assertSyncHistoryPreserved(current, source);
       const rows = await attachmentRows(source);
-      if (archive) await collectFiles(source,archive.files);
-      else if (rows.length) throw new Error('Raw database restore cannot recover attachment bytes. Choose an inclusive workspace backup.');
+      if (!archive && rows.length) throw new Error('Raw database restore cannot recover attachment bytes. Choose an inclusive workspace backup.');
+      await collectFiles(source, archive?.files ?? []);
       const billingReviewIds = account ? await portableRestoreReviewIds(current, source) : [];
       if (account) assertAccountScope(account);
       return { ...preview, billingReviewIds, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
@@ -135,7 +157,7 @@ export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw
       await assertSyncHistoryPreserved(current, source);
       const billingReviewIds = account ? await portableRestoreReviewIds(current, source) : [];
       if (account) await guardPortableRestore(current, source, account, billingReviewIds);
-      const files = archive ? await collectFiles(source,archive.files) : [];
+      const files = await collectFiles(source, archive?.files ?? []);
       const recoveryBytes = await current.serializeAsync();
       if (recoveryBytes.length > MAX_BACKUP_BYTES) throw new Error('Current workspace exceeds the recovery snapshot limit; restore stopped.');
       const recoveryArchive = await encodeWorkspaceArchive(recoveryBytes,await collectFiles(current));

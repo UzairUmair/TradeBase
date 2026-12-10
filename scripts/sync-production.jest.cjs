@@ -6,12 +6,14 @@ jest.mock('expo-sqlite', () => {
   const { DatabaseSync } = jest.requireActual('node:sqlite');
   const fs = jest.requireActual('node:fs'); const path = jest.requireActual('node:path'); const os = jest.requireActual('node:os');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tradebase-production-sync-')); const handles = [];
+  let installation = 0;
   return { openDatabaseAsync: async name => {
-    const native = new DatabaseSync(path.join(directory, name)); handles.push(native);
+    const native = new DatabaseSync(path.join(directory, `${installation}-${name}`)); handles.push(native);
     return { execAsync: async sql => native.exec(sql), runAsync: async (sql,...params) => native.prepare(sql).run(...params),
       getFirstAsync: async (sql,...params) => native.prepare(sql).get(...params) ?? null, getAllAsync: async (sql,...params) => native.prepare(sql).all(...params),
       closeAsync: async () => { if (native.isOpen) native.close(); }, withTransactionAsync: async work => { native.exec('BEGIN'); try { await work(); native.exec('COMMIT'); } catch (e) { native.exec('ROLLBACK'); throw e; } } };
-  }, __cleanup: () => { handles.forEach(db => { if (db.isOpen) db.close(); }); fs.rmSync(directory,{recursive:true,force:true}); } };
+  }, __useFreshInstallation: () => { installation++; },
+  __cleanup: () => { handles.forEach(db => { if (db.isOpen) db.close(); }); fs.rmSync(directory,{recursive:true,force:true}); } };
 });
 jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID(), CryptoDigestAlgorithm: { SHA256:'sha256' },
   digestStringAsync: async (_,text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex'),
@@ -96,6 +98,7 @@ function rpcSql(rpc,args) {
   if (rpc === 'sync_pilot_enroll_device_proof_v1') return `public.sync_pilot_enroll_device_proof_v1(${deviceArgs()},${sqlLiteral(args.p_key_hex)})`;
   if (rpc === 'sync_pilot_begin_rebind_v1') return `public.sync_pilot_begin_rebind_v1(${deviceArgs()})`;
   if (rpc === 'sync_pilot_finish_rebind_v1') return `public.sync_pilot_finish_rebind_v1(${deviceArgs()},${sqlLiteral(args.p_challenge_id)}::uuid,${sqlLiteral(args.p_proof_hex)})`;
+  if (rpc === 'sync_snapshot') return `public.sync_snapshot(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_generation)},${sqlLiteral(args.p_request_id)}::uuid,${args.p_snapshot_id ? sqlLiteral(args.p_snapshot_id) : 'null'}::uuid,${sqlLiteral(args.p_from_cursor)},${Number(args.p_limit)})`;
   if (rpc === 'approve_sync_device_transfer') return `public.approve_sync_device_transfer(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_target_device_id)}::uuid,${Number(args.p_expected_generation)},${Number(args.p_expected_frontier)},${args.p_lost_confirmation ? sqlLiteral(args.p_lost_confirmation) : 'null'})`;
   throw new Error(`RPC is not exposed by this harness: ${rpc}`);
 }
@@ -165,6 +168,7 @@ test('scoped financial pilot initializes, rebinds its session, and delivers dura
   const { createPilotDelivery } = require('../src/sync/pilotDelivery');
   const { loadPilotDevices } = require('../src/sync/pilotEligibility');
   const { prepareInitialPilot } = require('../src/sync/pilotProvisioning');
+  const { createProductionDelivery } = require('../src/sync/productionDelivery');
   const { useAccountSessionStore } = require('../src/stores/accountSessionStore');
   const { ReadableStream } = require('node:stream/web');
   const scope = { projectUrl, accountId };
@@ -302,6 +306,31 @@ test('scoped financial pilot initializes, rebinds its session, and delivers dura
     responseBodyBytes: wire.reduce((total, request) => total + request.responseBytes, 0),
     offlineDatabaseReopened: true, verifiedDeviceRebind: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
   };
+  const recoveryDelivery = createProductionDelivery({ auth, account, acceptedBusinesses: [id] });
+  const deviceScope = { businessId: id, deviceId: pending.deviceId, generation: 1 };
+  await expect(recoveryDelivery.recoverBusinessSnapshot(deviceScope, signal))
+    .rejects.toMatchObject({ code: 'existing_local_business_requires_reconciliation' });
+  expect(await getFinancialReport(id, '2026-12-01', '2026-12-31')).toEqual(local);
+  await localDb.detachAccountDatabase();
+  require('expo-sqlite').__useFreshInstallation();
+  await localDb.openAccountDatabase(projectUrl, accountId);
+  // The loopback server still sees the previously approved reader session.
+  // Opening an empty SQLite cache here does not enroll a replacement device.
+  const snapshotRequestStart = wire.length;
+  let recovery;
+  for (let batch = 0; batch < 5; batch++) {
+    recovery = await recoveryDelivery.recoverBusinessSnapshot(deviceScope, signal);
+    if (recovery.state === 'projection_checked') break;
+  }
+  expect(recovery).toMatchObject({ state: 'projection_checked', recovery: { ready: false, writable: false, projected: false } });
+  const checkpoint = await read(tx => tx.getFirstAsync(
+    'SELECT cursor FROM sync_download_checkpoints WHERE business_id=? AND account_id=?', id, accountId));
+  expect(checkpoint.cursor).toMatch(/^[1-9][0-9]*$/);
+  expect((await read(tx => tx.getFirstAsync('SELECT count(*) AS total FROM sync_server_records WHERE business_id=?', id))).total).toBeGreaterThan(0);
+  expect(await read(tx => tx.getFirstAsync('SELECT count(*) AS total FROM sync_outbox'))).toEqual({ total: 0 });
+  expect(await read(tx => tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', id))).toBeNull();
+  evidence.snapshotRequests = wire.length - snapshotRequestStart;
+  evidence.snapshotStayedReadOnly = true;
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
   process.stdout.write(`Scoped pilot evidence: ${JSON.stringify(evidence)}\n`);
 }, 120000);

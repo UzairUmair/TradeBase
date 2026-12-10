@@ -1,5 +1,30 @@
 # Current development checkpoint
 
+## Account startup and snapshot download
+
+Android cold startup verifies cloud membership before opening SQLite.
+A temporary membership failure can use the same account's saved offline
+grant after PIN or biometric unlock. SecureStore write failure preserves
+verified online access. Online credential loss removes the offline receipt.
+
+The scoped production transport can now download a frozen snapshot in
+bounded batches. It saves the request ID before the first server call
+and commits accepted pages with their cursors. It resumes after a lost
+response or SQLite reopen. Partial projections remain read-only.
+Connecting this path to the business list requires replacement-device
+reader authorization and complete mapping of financial history and number
+authority. Current device recovery and rollout status is tracked in
+[release blockers](PRODUCTION_RELEASE_BLOCKERS.md).
+
+The current pass covered 607 Jest tests across 51 suites, 41 isolated
+PostgreSQL checks, 24 Firebase bridge tests, 36 attachment gateway checks
+and six SQLite schema checks. TypeScript, Expo lint, web export and the
+redacted source and web scans passed. Seven broader financial integration
+scenarios passed. The migration 044 pilot also downloaded the existing
+PostgreSQL snapshot into an empty SQLite cache with an already-approved
+reader identity. The download created no outbox records and refused to
+expose the unsupported financial projection as a usable business.
+
 ## Restore a business after clearing app data
 
 The cloud membership can still appear after Android clears the local SQLite

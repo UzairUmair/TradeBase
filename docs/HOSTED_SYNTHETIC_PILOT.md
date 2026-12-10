@@ -2,6 +2,12 @@
 
 ## Hosted catalog evidence — December 10, 2026
 
+The later Chrome check confirmed the production project, its Free plan,
+the same two migration-history entries, and the absence of scheduled
+project backups on that plan. A protected logical database backup and
+separate Storage byte export still need verified restoration before
+deployment. No hosted changes were made during this check.
+
 The authenticated dashboard SQL editor for the existing Free project
 `rkwkthhdjbxkmypsvbic` executed read-only SQL transactions. The project
 reported a 14 MB database, 25 RLS-enabled public tables, 15 businesses,

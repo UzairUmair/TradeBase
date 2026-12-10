@@ -4,13 +4,15 @@ import { createDocumentNumberReservations, type NumberReservationRpc } from './d
 import { createProductionPersistence } from './productionPersistence';
 import { verifyPilotEligibility, type PilotDevice } from './pilotEligibility';
 import { createPilotDeviceProof, type PilotProofRpc } from './pilotDeviceProof';
+import { MAX_DOWNLOAD_PAGE_BYTES, type DownloadScope } from './download';
+import { recoverSnapshot } from './snapshotRecovery';
 import { SyncFailure, type SyncScope } from './types';
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_CONFLICT_BYTES = 4096;
 const MAX_RESERVATION_BYTES = 4096;
 type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc | PilotProofRpc |
-  'sync_pilot_eligibility_v1' | 'register_sync_device';
+  'sync_pilot_eligibility_v1' | 'register_sync_device' | 'sync_snapshot';
 
 /** Explicitly accepted account/business scopes only. This constructor does not
  * enroll a business, register a device, or turn on hosted synchronization. */
@@ -57,7 +59,8 @@ export function createProductionDelivery(input: {
         throw new SyncFailure(code, retryAfter(response.headers.get('Retry-After')), discrepancy);
       }
       if (!json) throw new SyncFailure('network');
-      const responseLimit = rpc === 'sync_post_command' || rpc === 'sync_post_reserved_document_v1' || rpc === 'sync_command_receipt'
+      const responseLimit = rpc === 'sync_snapshot' ? MAX_DOWNLOAD_PAGE_BYTES
+        : rpc === 'sync_post_command' || rpc === 'sync_post_reserved_document_v1' || rpc === 'sync_command_receipt'
         ? MAX_RECEIPT_BYTES : MAX_RESERVATION_BYTES;
       if (Number(response.headers.get('content-length')) > responseLimit) throw new SyncFailure('integrity');
       return await readReceipt(response.body, controller.signal, check, responseLimit);
@@ -101,6 +104,13 @@ export function createProductionDelivery(input: {
   const verifyDeviceProof = createPilotDeviceProof(scope, request, () => input.auth.assertAccount(account));
   return Object.assign(adapter, {
     numberReservations,
+    recoverBusinessSnapshot(device: Pick<DownloadScope, 'businessId' | 'deviceId' | 'generation'>, signal: AbortSignal) {
+      const { businessId, deviceId, generation } = device;
+      const assertCurrent = () => assertReservationScope(businessId);
+      assertCurrent();
+      return recoverSnapshot({ ...scope, businessId, deviceId, generation },
+        (args, requestSignal) => request('sync_snapshot', args, requestSignal), assertCurrent, signal);
+    },
     async verifyDeviceProof(device: Pick<PilotDevice, 'businessId' | 'deviceId' | 'generation'>, enroll: boolean, signal: AbortSignal) {
       assertReservationScope(device.businessId);
       await verifyDeviceProof(device, enroll, signal);

@@ -54,6 +54,25 @@ reconnect and the account-scoped **Restore from backup** screen.
 Signed-in Android recovery, real Google sign-in, and live Supabase
 synchronization still require acceptance.
 
+### Signed-in Android acceptance on a disposable device
+
+1. Record Android version, APK SHA-256, package and version code. Install as
+   an update if the existing certificate matches. Start the release APK
+   without Metro.
+2. Sign in using authorized synthetic email and Google accounts. Try an
+   incorrect password and cancel the Google chooser before completing the
+   valid flows. Record sanitized stage and status codes if the app exits.
+3. Open an authorized business and configure a local PIN. Disconnect, post
+   to the synthetic business, force-stop and reopen. Use the PIN to confirm
+   the same document number and pending count.
+4. Reconnect after the approved hosted pilot is active. Verify receipt,
+   original document number and exact SQLite and PostgreSQL totals. Confirm
+   that the unapproved business remains outside delivery.
+5. Restore a matching backup on a disposable fresh installation, verify
+   the displayed history and check that copied device authority cannot
+   issue a document. Sign out and verify that offline reopening requires
+   fresh online account verification.
+
 ## Earlier internal Android APK built on December 10, 2026
 
 OpenJDK 17, Android platform 37, build-tools 37.0.0, platform tools,

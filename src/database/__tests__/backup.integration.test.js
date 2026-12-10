@@ -490,6 +490,27 @@ test('managed business logos replace atomically and survive the attachment-inclu
     await expect(archiveAttachment(business.id, business.logoAttachmentId)).rejects.toThrow('Business settings');
     expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT count(*) AS total FROM attachment_sync_intents'))).toEqual({ total: 0 });
     const snapshot = await createWorkspaceBackup();
+    const { decodeWorkspaceArchive, encodeWorkspaceArchive } = require('@/services/workspaceArchive');
+    const { attachmentHash } = require('@/services/attachmentValidation');
+    const { BUSINESS_LOGO_SETTING } = require('@/services/businessLogoPolicy');
+    const archive = await decodeWorkspaceArchive(snapshot);
+    const invalid = await require('expo-sqlite').deserializeDatabaseAsync(archive.database);
+    try {
+      await invalid.runAsync('INSERT INTO business_settings(business_id,key,value_json,updated_at) VALUES(?,?,?,?)',
+        other.id, BUSINESS_LOGO_SETTING, JSON.stringify(business.logoAttachmentId), '2026-12-10');
+      const crossBusiness = await encodeWorkspaceArchive(await invalid.serializeAsync(), archive.files);
+      await expect(previewBackup(crossBusiness)).rejects.toThrow('invalid business logo reference');
+      await expect(restoreBackup(crossBusiness)).rejects.toThrow('invalid business logo reference');
+      await invalid.runAsync('DELETE FROM business_settings WHERE business_id=? AND key=?', other.id, BUSINESS_LOGO_SETTING);
+      const oversizedImage = original.slice();
+      new DataView(oversizedImage.buffer).setUint32(16, 513);
+      const hash = await attachmentHash(oversizedImage);
+      await invalid.runAsync('UPDATE attachments SET sha256=?,storage_key=? WHERE id=?', hash, hash, business.logoAttachmentId);
+      const invalidLogo = await encodeWorkspaceArchive(await invalid.serializeAsync(), [{ key: hash, bytes: oversizedImage }]);
+      await expect(previewBackup(invalidLogo)).rejects.toThrow('invalid business logo bytes');
+      await expect(restoreBackup(invalidLogo)).rejects.toThrow('invalid business logo bytes');
+      expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    } finally { await invalid.closeAsync(); }
     storage.storeAttachmentBytes.mockRejectedValueOnce(new Error('Disk is full'));
     await expect(updateBusiness(business.id, { name: 'Should roll back' }, undefined, replacement)).rejects.toThrow('Disk is full');
     expect((await listBusinesses()).find(row => row.id === business.id)).toMatchObject({

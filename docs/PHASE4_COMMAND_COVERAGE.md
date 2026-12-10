@@ -7,6 +7,18 @@ authorization boundary that stays closed until a specific pilot grant exists.
 The [pilot record](HOSTED_SYNTHETIC_PILOT.md) describes its narrower command
 scope and hosted approval prerequisites.
 
+## Current workflow evidence
+
+| Entry point | Account and connection | Executed evidence | Open acceptance |
+| --- | --- | --- | --- |
+| Sign in and register in `app/(auth)` | Initial online sign-in, expired or interrupted session, logout | Coordinator, Firebase provider and Firebase bridge regressions | Real Google and password flows on the reported physical phone |
+| `/businesses`, `/account/workspace-restore` | Verified membership with or without a local SQLite workspace | Business-list routing, account-scoped backup restore, wrong-account and incomplete-history checks | Existing business's authoritative recovery source and installed-device restore |
+| `/invoices`, `/purchases`, `/payments`, `/expenses`, `/reports` | Active synthetic scope, offline posting and online catch-up | SQLite-to-PostgreSQL pilot with reserved numbers, payments, expense, stock, and exact accounting totals | Hosted and Android process-restart evidence |
+| `/customers`, `/suppliers`, `/products`, `/services`, `/settings/master-records`, `/warehouses` | Authorized local business | Local outbox and command parity checks described below | Strict revisions for remaining value-comparison updates and supported hosted surfaces |
+| `/accounts`, `/inventory`, `/accounting-periods`, `/returns` | Authorized local business | File-backed financial, stock, lifecycle, and opening-balance scenarios | Installed-device and public-release acceptance |
+| `/settings/business-edit`, `/settings/attachments`, `/backup/restore` | Account-scoped local data and managed files | File-backed logo backup integrity and controlled gateway boundary checks | Hosted automatic logo upload and retrieval on another device |
+| `/security`, `/settings/synchronization` | Configured local lock and durable queue | Local receipt expiry, offline PIN ordering, and scheduler regressions | Physical biometric, secure database migration, and hosted confirmation UX |
+
 | Local surface | Atomic new-operation capture | Delivery requirement |
 | --- | --- | --- |
 | Owner contribution, withdrawal, accounts and transfers | Shared/direct operation hooks | Seeded ledger/account mapping, funds and reversal parity |

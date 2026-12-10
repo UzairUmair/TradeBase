@@ -229,15 +229,16 @@ async function verifyPlan(tx: DatabaseTransaction, plan: Insert[], businessId: s
 /** Readiness is intentionally fail-closed until the entire financial schema and
  * document-number authority have a reviewed projection. A staging count alone
  * can never establish a usable business. Call from the existing sync runtime. */
-export function createBusinessRecovery(requestedScope: DownloadScope) {
-  const scope = { ...requestedScope }, write = scopedDownloadWrite(scope);
+export function createBusinessRecovery(requestedScope: DownloadScope, assertCurrent?: () => void) {
+  const scope = { ...requestedScope }, write = scopedDownloadWrite(scope, assertCurrent);
   const params = [scope.projectUrl, scope.accountId, scope.businessId] as const;
   const load = async (tx: DatabaseTransaction) => {
     await assertDownloadDevice(tx, scope);
     const recovery = await tx.getFirstAsync<RecoveryRow>('SELECT state,schema_version,snapshot_cursor,manifest_json FROM sync_recovery_state WHERE project_url=? AND account_id=? AND business_id=?', ...params);
     if (!recovery || recovery.schema_version !== 1) unsupported('recovery_not_staged');
     const manifest = JSON.parse(recovery!.manifest_json) as RecoveryManifest;
-    if (manifest.snapshot && manifest.snapshot.ordinal !== manifest.snapshot.rowCount) unsupported('download_incomplete_or_scope_changed');
+    if ((manifest.snapshotRequest && !manifest.snapshot) ||
+      (manifest.snapshot && manifest.snapshot.ordinal !== manifest.snapshot.rowCount)) unsupported('download_incomplete_or_scope_changed');
     const checkpoint = await tx.getFirstAsync<{ cursor: string; schema_version: number; device_id: string; device_generation: number }>('SELECT cursor,schema_version,device_id,device_generation FROM sync_download_checkpoints WHERE project_url=? AND account_id=? AND business_id=?', ...params);
     if (!checkpoint || checkpoint.schema_version !== 1 || checkpoint.device_id !== scope.deviceId || checkpoint.device_generation !== scope.generation || !manifest.download?.complete || manifest.download.cursor !== checkpoint.cursor || manifest.download.deviceId !== scope.deviceId || manifest.download.generation !== scope.generation) unsupported('download_incomplete_or_scope_changed');
     if (!manifest.download?.snapshotCursor || manifest.download.snapshotCursor !== checkpoint!.cursor || recovery!.snapshot_cursor !== checkpoint!.cursor) unsupported('consistent_snapshot_required');

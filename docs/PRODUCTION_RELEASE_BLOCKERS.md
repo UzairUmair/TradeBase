@@ -1,5 +1,16 @@
 # Production release blockers
 
+## Current Android and hosted acceptance
+
+| User-visible workflow | Reproduction and change | Acceptance |
+| --- | --- | --- |
+| Sign-in appeared to close the app once | The reported phone and failing binary are unavailable. The coordinator regressions exercise interrupted startup, membership failures, retry, and late logout. | **Blocked** on a physical-device reproduction or genuine provider acceptance. |
+| Cold startup after connectivity drops during membership verification | Simulated a restored Firebase session followed by a failed membership request. Startup now offers the same account's valid offline grant and waits for the configured PIN or biometrics before opening SQLite. | **Passed** in the Android coordinator regression. Physical cold-start unlock remains unexercised. |
+| Online business opening when secure storage fails | Simulated SecureStore rejecting the offline grant write. The verified online business list now remains available. Offline access depends on a valid saved grant. | **Passed** in the coordinator regression. |
+| Uzair Fashion opens after clearing app data | Membership can still be visible without the accounting workspace. The app can restore a matching backup. Cloud history completeness for this business still requires evidence. | **Blocked** on an authoritative source for the financial history. |
+| Live Supabase posting and recovery | Chrome showed the production project on the Free plan and only the two existing Firebase bridge migrations in the migration ledger. The empty synthetic business pilot requires the exact approval scope and a verified hosted restore. | **Blocked** on hosted rollout prerequisites. |
+| Business logo survives local backup and restore | File-backed backup regression rejects cross-business logo references and oversized encoded dimensions while preserving the current logo. | **Passed** locally. Hosted logo transfer and retrieval remain unexercised. |
+
 ## December 10 release engineering update
 
 | Gate | Local evidence | Remaining release acceptance |

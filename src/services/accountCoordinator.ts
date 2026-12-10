@@ -32,7 +32,8 @@ let secureWrites: Promise<unknown> = Promise.resolve();
 function transientAuthFailure(error: unknown) {
   const kind = cloudErrorCategory(error);
   return kind === 'network' || kind === 'rate-limited' || (error instanceof AuthError && error.status >= 500) ||
-    (error instanceof AuthFlowError && (error.issue === 'networkFailure' || error.issue === 'rateLimited' || (error.status ?? 0) >= 500));
+    (error instanceof AuthFlowError && (error.issue === 'networkFailure' || error.issue === 'rateLimited' ||
+      error.status === 0 || error.status === 429 || (error.status ?? 0) >= 500));
 }
 function serializeSecure<T>(work: () => Promise<T>): Promise<T> {
   const result = secureWrites.then(work);
@@ -86,8 +87,14 @@ export function initializeAccount(): Promise<void> {
       const current = session.getState();
       if (current.online && current.user && !cloudAuth.getStatus().user) {
         clearVisibleData();
+        offline = null;
         session.setState({ phase: 'auth_required', user: null, businesses: [], online: false });
         void detachAccountDatabase().catch(() => undefined);
+        if (Platform.OS !== 'web') {
+          void serializeSecure(() => SecureStore.deleteItemAsync(OFFLINE_KEY, secureOptions)).catch(() => {
+            authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_clear_failed' });
+          });
+        }
       }
     });
   }
@@ -114,10 +121,12 @@ export function initializeAccount(): Promise<void> {
           const saved = await serializeSecure(() => SecureStore.getItemAsync(OFFLINE_KEY, secureOptions));
           assertAccountAccess(epoch);
           offline = validateOfflineAuthorization(saved ? JSON.parse(saved) : null, cloudConfig.url, Date.now());
+          const restoredUser = cloudAuth.getStatus().user;
+          if (restoredUser && restoredUser.id !== offline.user.id) throw new Error('Offline account changed.');
           const lock = await loadSecurityConfig({ projectUrl: cloudConfig.url, userId: offline.user.id });
           assertAccountAccess(epoch);
           if (!lock) throw new Error('Offline access requires a configured device unlock.');
-          session.setState({ phase: 'offline_unlock', user: offline.user, online: false });
+          session.setState({ phase: 'offline_unlock', user: offline.user, online: false, businesses: [], error: null });
           return;
         } catch {
           if (epoch !== captureAccountAccess()) return;
@@ -150,12 +159,25 @@ async function acceptOnlineAccount(epoch: number) {
     window.location.replace('/businesses');
     return;
   }
+  let memberships: Awaited<ReturnType<typeof fetchBusinessMemberships>>;
+  try { memberships = await fetchBusinessMemberships(epoch); }
+  catch (error) {
+    assertAccountAccess(epoch);
+    session.setState({ phase: 'error', error: 'businessLoadFailed' });
+    if (error instanceof AuthFlowError) throw error;
+    throw new AuthFlowError('businessLoadFailed', 'memberships', 'membership_load_failed',
+      error instanceof AuthError ? error.status : undefined);
+  }
   authDiagnostic({ stage: 'local_workspace', state: 'started' });
   try { await openAccountDatabase(cloudConfig.url, user.id); authDiagnostic({ stage: 'local_workspace', state: 'succeeded' }); }
   catch { assertAccountAccess(epoch); authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'workspace_open_failed' }); session.setState({ phase: 'error', error: 'workspaceFailed' }); throw new AuthFlowError('workspaceFailed', 'local_workspace', 'workspace_open_failed'); }
   assertAccountAccess(epoch);
-  try { await refreshBusinesses(); }
-  catch (error) { assertAccountAccess(epoch); session.setState({ phase: 'error', error: 'businessLoadFailed' }); throw error instanceof AuthFlowError ? error : new AuthFlowError('businessLoadFailed', 'memberships', 'membership_load_failed'); }
+  try { await publishBusinessAvailability(epoch, memberships); }
+  catch {
+    assertAccountAccess(epoch);
+    session.setState({ phase: 'error', error: 'workspaceFailed' });
+    throw new AuthFlowError('workspaceFailed', 'local_workspace', 'workspace_read_failed');
+  }
 }
 
 async function authenticatePassword(email: string, password: string, signup: boolean, name?: string, legacy?: { email: string; password: string }) {
@@ -184,20 +206,32 @@ export function register(name: string, email: string, password: string) {
 }
 
 export async function refreshBusinesses() {
-  authDiagnostic({ stage: 'memberships', state: 'started' });
   const epoch = captureAccountAccess();
+  const memberships = await fetchBusinessMemberships(epoch);
+  await publishBusinessAvailability(epoch, memberships);
+}
+
+async function fetchBusinessMemberships(epoch: number) {
+  authDiagnostic({ stage: 'memberships', state: 'started' });
   const scope = cloudAuth.captureAccount();
-  const cloudBusinesses = await cloudAuth.listBusinesses();
+  const memberships = await cloudAuth.listBusinesses();
   cloudAuth.assertAccount(scope);
+  assertAccountAccess(epoch);
+  authDiagnostic({ stage: 'memberships', state: 'succeeded' });
+  return memberships;
+}
+
+async function publishBusinessAvailability(epoch: number, cloudBusinesses: Awaited<ReturnType<typeof fetchBusinessMemberships>>) {
   assertAccountAccess(epoch);
   setAuthorizedBusinesses(cloudBusinesses.filter(business => !business.archivedAt).map(business => business.id));
   const local = await listBusinesses();
   assertAccountAccess(epoch);
   const businesses = cloudBusinesses.map(business => ({ ...business, localAvailable: !business.archivedAt && local.some(row => row.id === business.id) }));
-  await persistOffline(epoch, businesses);
+  await persistOffline(epoch, businesses).catch(() => {
+    authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_write_failed' });
+  });
   assertAccountAccess(epoch);
   session.setState({ businesses, online: true, phase: businesses.length ? 'business_selection' : 'no_businesses', error: null });
-  authDiagnostic({ stage: 'memberships', state: 'succeeded' });
 }
 
 /** Update local availability after a verified backup import without changing memberships. */
@@ -384,12 +418,13 @@ async function checkAccountLifetime() {
     const memberships = await cloudAuth.listBusinesses();
     assertAccountAccess(epoch);
     const active = new Set(memberships.filter(business => !business.archivedAt).map(business => business.id));
-    if (state.businesses.some(business => business.localAvailable && !active.has(business.id))) {
+    const current = session.getState();
+    if (current.businesses.some(business => business.localAvailable && !active.has(business.id))) {
       await signOut();
       return;
     }
     setAuthorizedBusinesses([...active]);
-    session.setState({ businesses: memberships.map(business => ({ ...business, localAvailable: !business.archivedAt && state.businesses.some(previous => previous.id === business.id && previous.localAvailable) })) });
+    session.setState({ businesses: memberships.map(business => ({ ...business, localAvailable: !business.archivedAt && current.businesses.some(previous => previous.id === business.id && previous.localAvailable) })) });
     await persistOffline(epoch).catch(() => {
       authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'offline_authorization_write_failed' });
     });

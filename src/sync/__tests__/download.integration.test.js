@@ -30,9 +30,11 @@ jest.mock('expo-crypto', () => ({
 }));
 
 const { randomUUID: uuid } = require('node:crypto');
+const { Buffer } = require('node:buffer');
 const db = require('@/database/client');
 const { createDownloadStore, validateDownloadPage, DOWNLOAD_TABLES } = require('../download');
 const { createBusinessRecovery } = require('../recovery');
+const { createProductionDelivery } = require('../productionDelivery');
 const { getFinancialReport } = require('@/services/reportService');
 const now = '2026-12-08T10:00:00.000Z';
 let scope;
@@ -249,6 +251,115 @@ function nativeBase() {
 function nativeRecords(changes) {
   return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table, key: table === 'ledger_accounts' ? { business_id: scope.businessId, key: row.key } : { id: row.id }, row, deleted: false }));
 }
+
+function snapshotTransport(records, pages = [3, records.length]) {
+  const snapshotId = uuid(), frontier = '9007199254740993';
+  const expiresAt = new Date(Date.now() + 60000).toISOString();
+  const { businessId, deviceId, generation: deviceGeneration } = nativeBase();
+  const sent = [];
+  const reply = args => {
+    sent.push(args);
+    const after = Number(args.p_from_cursor);
+    const next = pages.find(value => value > after) ?? after;
+    return { schemaVersion: 1, cursorVersion: 1, recordFormat: 'raw_postgres_rows',
+      businessId, deviceId, deviceGeneration, snapshotId, frontier, expiresAt, accountId: scope.accountId,
+      rowCount: String(records.length), tables: [...DOWNLOAD_TABLES], fromCursor: args.p_from_cursor,
+      nextCursor: String(next), hasMore: next < records.length,
+      changes: records.slice(after, next).map(record => ({
+        ordinal: record.ordinal, table: record.table, key: record.key, row: record.row, revision: frontier,
+      })),
+    };
+  };
+  const deliver = (handle = reply, acceptedBusinesses = [scope.businessId]) => createProductionDelivery({
+    account: { userId: scope.accountId, url: scope.projectUrl, revision: 1 },
+    auth: {
+      assertAccount() {},
+      async requestSyncRpc(_account, rpc, args) {
+        expect(rpc).toBe('sync_snapshot');
+        const body = JSON.stringify(await handle(args));
+        const Stream = require('node:stream/web').ReadableStream;
+        return { ok: true, headers: { get: name => name === 'content-type' ? 'application/json' : null },
+          body: new Stream({ start(controller) { controller.enqueue(Buffer.from(body)); controller.close(); } }) };
+      },
+    },
+    acceptedBusinesses,
+  });
+  return { snapshotId, frontier, sent, reply, deliver };
+}
+
+test('authenticated snapshot delivery resumes the same server request after response loss and SQLite restart', async () => {
+  const fixture = snapshotTransport(nativeRecords(capitalSnapshot().changes));
+  const signal = new AbortController().signal;
+  const start = fixture.deliver(args => { fixture.reply(args); throw new Error('Response lost'); });
+  await expect(start.recoverBusinessSnapshot(scope, signal)).rejects.toMatchObject({ code: 'network' });
+  expect(await createDownloadStore(scope).checkpoint()).toBe('0');
+  const interrupted = fixture.deliver(args => {
+    const response = fixture.reply(args);
+    if (args.p_from_cursor === '3') throw new Error('Second response lost');
+    return response;
+  });
+  await expect(interrupted.recoverBusinessSnapshot(scope, signal)).rejects.toMatchObject({ code: 'network' });
+  expect((await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records')))).toHaveLength(3);
+  expect(await createDownloadStore(scope).checkpoint()).toBe('0');
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  await expect(fixture.deliver().recoverBusinessSnapshot(scope, signal)).resolves.toMatchObject({
+    state: 'projection_checked', recovery: { projected: true, ready: false, writable: false },
+  });
+  expect(new Set(fixture.sent.map(args => args.p_request_id)).size).toBe(1);
+  expect(fixture.sent.map(args => [args.p_snapshot_id, args.p_from_cursor])).toEqual([
+    [null, '0'], [null, '0'], [fixture.snapshotId, '3'], [fixture.snapshotId, '3'],
+  ]);
+  expect(await createDownloadStore(scope).checkpoint()).toBe(fixture.frontier);
+  expect((await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).closingCashMinor).toBe(12000);
+  expect(await read(tx => tx.getAllAsync('SELECT status FROM sync_outbox'))).toEqual([]);
+});
+
+test('snapshot delivery rejects a foreign account before staging and rolls back a malformed page with its manifest', async () => {
+  const fixture = snapshotTransport(nativeRecords(capitalSnapshot().changes));
+  const signal = new AbortController().signal;
+  expect(() => fixture.deliver(fixture.reply, []).recoverBusinessSnapshot(scope, signal)).toThrow('authorization');
+  expect(fixture.sent).toEqual([]);
+  const foreign = fixture.deliver(args => ({ ...fixture.reply(args), accountId: uuid() }));
+  await expect(foreign.recoverBusinessSnapshot(scope, signal)).rejects.toThrow('snapshot_scope_or_cursor_mismatch');
+  const malformed = fixture.deliver(args => ({ ...fixture.reply(args), nextCursor: '7' }));
+  await expect(malformed.recoverBusinessSnapshot(scope, signal)).rejects.toThrow('invalid_snapshot_page');
+  const wrongCount = fixture.deliver(args => ({ ...fixture.reply(args), rowCount: '1' }));
+  await expect(wrongCount.recoverBusinessSnapshot(scope, signal)).rejects.toThrow('snapshot_row_count_mismatch');
+  const row = await read(tx => tx.getFirstAsync('SELECT manifest_json FROM sync_recovery_state'));
+  expect(JSON.parse(row.manifest_json)).not.toHaveProperty('snapshot');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+  expect(await createDownloadStore(scope).checkpoint()).toBe('0');
+});
+
+test('an expired partial snapshot restarts at ordinal zero with a new request and no stale rows', async () => {
+  const frozen = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(frozen);
+  try {
+    const original = snapshotTransport(nativeRecords(capitalSnapshot().changes));
+    const signal = new AbortController().signal;
+    const interrupted = original.deliver(args => {
+      if (args.p_from_cursor === '3') throw new Error('Disconnected');
+      return original.reply(args);
+    });
+    await expect(interrupted.recoverBusinessSnapshot(scope, signal)).rejects.toMatchObject({ code: 'network' });
+    const partial = await read(tx => tx.getAllAsync('SELECT record_key FROM sync_server_records'));
+    expect(partial).toHaveLength(3);
+    clock.mockReturnValue(frozen + 61000);
+    const replacementRecords = nativeRecords(capitalSnapshot().changes);
+    const replacement = snapshotTransport(replacementRecords);
+    await expect(replacement.deliver().recoverBusinessSnapshot(scope, signal)).resolves.toMatchObject({
+      recovery: { projected: true, writable: false, records: expect.any(Number) },
+    });
+    expect(replacement.sent[0].p_request_id).not.toBe(original.sent[0].p_request_id);
+    expect(replacement.sent[0]).toMatchObject({ p_from_cursor: '0', p_snapshot_id: null });
+    const finalRows = await read(tx => tx.getAllAsync('SELECT record_key FROM sync_server_records'));
+    expect(finalRows).toHaveLength(replacementRecords.length);
+    expect(finalRows.map(row => row.record_key)).toContain(JSON.stringify(replacementRecords[3].key));
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 test('migration016 materialized snapshot ordinals remain distinct from the revision frontier and resume after restart', async () => {
   const fixture = capitalSnapshot();
