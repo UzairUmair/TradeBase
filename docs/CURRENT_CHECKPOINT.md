@@ -13,9 +13,13 @@ On 10 December 2026 at 15:54 Asia/Karachi, a 772,947-byte encrypted fixture
 archive restored into a fresh PostgreSQL database. The rehearsal verified
 ledger totals and metadata and decrypted one Storage object with a Unicode
 path and verified its SHA-256. A subsequent missing-object run failed and
-preserved the only successful recovery point. The hosted first export,
-matching isolated restore, separate off-machine copy, and task registration
-still require owner-side configuration.
+preserved the only successful recovery point. The owner Windows configuration,
+protected archive folder, separate age identity, and PostgreSQL tools are
+prepared. The PostgreSQL client reached the confirmed Supabase session
+pooler's password challenge over verified TLS. Both masked credential prompts
+were round-trip tested with synthetic values. The two actual credentials
+must be entered locally before the first hosted export, isolated rehearsal,
+off-machine copy, and daily task registration.
 
 A read-only hosted query on 10 December 2026 found two business rows named
 Uzair Fashion and zero operations and financial documents across them. The

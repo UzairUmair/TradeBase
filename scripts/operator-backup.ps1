@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Config,
-  [ValidateSet('backup','restore','status','schedule')][string]$Mode = 'backup',
+  [ValidateSet('backup','restore','status','schedule','credentials')][string]$Mode = 'backup',
+  [ValidateSet('both','database','storage')][string]$Credential = 'both',
   [string]$BackupId,
   [string]$Identity
 )
@@ -31,9 +32,37 @@ function Assert-PrivateAcl([string]$Path) {
 Assert-PrivateAcl $rootPath
 Assert-PrivateAcl $configPath
 
+if ($Mode -eq 'credentials') {
+  if ([Console]::IsInputRedirected) { throw 'Enter credentials from an interactive PowerShell terminal.' }
+  function Save-ProtectedSecret([string]$Path, [string]$Prompt) {
+    $parent = Assert-PrivatePath (Split-Path -LiteralPath $Path)
+    Assert-PrivateAcl $parent
+    $destination = Join-Path $parent ([IO.Path]::GetFileName($Path))
+    if (Test-Path -LiteralPath $destination) { Assert-PrivateAcl (Assert-PrivatePath $destination) }
+    $secret = Read-Host $Prompt -AsSecureString
+    if (!$secret.Length) { throw 'A credential is required.' }
+    $pending = Join-Path $parent ('.credential-' + [guid]::NewGuid() + '.xml')
+    try {
+      $secret | Export-Clixml -LiteralPath $pending
+      Assert-PrivateAcl $pending
+      [IO.File]::Move($pending, $destination, $true)
+    } finally {
+      $secret.Dispose()
+      Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue
+    }
+  }
+  if ($Credential -in 'both','database') {
+    Save-ProtectedSecret $settings.databasePasswordFile 'Supabase database password'
+  }
+  if ($Credential -in 'both','storage') {
+    Save-ProtectedSecret $settings.storageKeyFile 'Supabase Storage service-role credential'
+  }
+  return
+}
+
 if ($Mode -eq 'schedule') {
-  $null = Assert-PrivatePath $settings.databasePasswordFile
-  $null = Assert-PrivatePath $settings.storageKeyFile
+  Assert-PrivateAcl (Assert-PrivatePath $settings.databasePasswordFile)
+  Assert-PrivateAcl (Assert-PrivatePath $settings.storageKeyFile)
   $taskName = 'TradeBase Free Plan Backup'
   if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw 'The TradeBase backup task already exists. Review its settings before replacing it.' }
   $powershellPath = (Get-Process -Id $PID).Path

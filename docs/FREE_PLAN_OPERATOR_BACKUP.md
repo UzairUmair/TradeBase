@@ -8,6 +8,27 @@ app's regular save, sync, and portable workspace backup features.
 
 ## Configure the owner machine
 
+This Windows machine has a prepared configuration at
+`%LOCALAPPDATA%\TradeBaseOperatorBackup\config\operator.json`, an empty
+protected archive directory, and a separate recovery identity under
+`%LOCALAPPDATA%\TradeBaseOperatorRecovery`. The PostgreSQL 17 client
+verified the Supabase session pooler's identity with the downloaded
+project CA and reached the password challenge. Use the existing database
+password if available. If you rotate it, update any direct database
+clients before running the backup and update this job's stored password.
+
+From the TradeBase repository in your PowerShell terminal, enter the
+credentials into the masked prompts. The file remains readable by the
+Windows account that saved it. After a password rotation, pass
+`-Credential database` to update only the database password.
+
+```powershell
+$config = Join-Path $env:LOCALAPPDATA 'TradeBaseOperatorBackup\config\operator.json'
+pwsh -NoProfile -File scripts/operator-backup.ps1 -Config $config -Mode credentials
+```
+
+### Set up another Windows operator machine
+
 1. Create a backup directory and a separate configuration directory outside
    Git, preferably on an encrypted local volume. Restrict both directories
    to the scheduled Windows user and SYSTEM. Keep the operator configuration
