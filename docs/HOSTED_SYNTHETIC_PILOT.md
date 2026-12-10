@@ -7,8 +7,7 @@ The authenticated dashboard SQL editor for the existing Free project
 reported a 14 MB database, 25 RLS-enabled public tables, 15 businesses,
 53 operations, 18 financial documents, 41 journals, and one Storage
 object with 68 bytes in its metadata. Existing records are outside the
-pilot. These aggregates describe the observed project state. Organization
-egress, authentication and function usage still require the usage dashboard.
+pilot. These aggregates describe the observed project state.
 
 The migration ledger has `20261207150513 firebase_identity_bridge` and
 `20261207152128 firebase_session_revocation`. The schema contains the
@@ -21,9 +20,49 @@ master creation receipts were also absent. The Edge Function list showed
 The public legacy command and master routines observed in the catalog
 are executable by authenticated users and have no anonymous execution grant.
 
+### Targeted definition comparison
+
+A read-only catalog query compared normalized function-body fingerprints,
+security-definer flags, and authenticated and anonymous execution access
+against disposable PostgreSQL references through migrations 008 and 014.
+Of nine hosted routines returned, seven matched the corresponding
+reference body and tested access. Those included the four Firebase
+identity RPCs through 014, and `public.post_command`,
+`app_private.post_command_financial` and `public.update_master`
+through 008. The hosted posting functions differ from the 014 reference,
+which includes the subsequent lifecycle changes.
+
+The hosted bodies of `public.create_business` and
+`app_private.is_signed_in` differ from both references. These routines
+require definition-level reconciliation before selecting deployment SQL.
+`public.resolve_private_attachment_download`, present in the 014
+reference, was absent from the hosted sample. The comparison did not
+include every role grant, policy, trigger, or constraint.
+
 [Migration history](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/database/migrations) ·
 [SQL Editor](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/sql) ·
 [Edge Functions](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/functions)
+
+## Free-plan capacity — December 10, 2026
+
+The December 5 to January 5 billing cycle's dashboard reported the
+following usage in the organization that hosts TradeBase.
+
+| Meter | Dashboard usage | Free-plan allowance |
+| --- | ---: | ---: |
+| Database size | 28.68 MB for TradeBase | 0.5 GB per project |
+| Uncached egress | 0.005 GB | 5 GB |
+| Cached egress | 0 GB | 5 GB |
+| Monthly active users | 8 | 50,000 |
+| Monthly active third-party users | 4 | 50,000 |
+| Edge Function invocations | 71 | 500,000 |
+| Storage size | 0 GB displayed | 1 GB |
+
+The dashboard database meter and the SQL catalog check were separate
+measurements. The dashboard counters were collected before pilot activation
+and include existing use. Recheck the current cycle immediately before
+activation and record the synthetic pilot's measured delta afterward.
+[Supabase organization usage](https://supabase.com/dashboard/org/mkqhofrouhpuwdgzjgws/usage)
 
 ## Migration reconciliation
 
@@ -86,8 +125,8 @@ This is a planning ceiling. Hosted measurements are pending.
    mint a new Supabase session on refresh. The billing device is
    bound to the original Supabase session and must stay fenced until
    a reviewed proof of possession can safely rebind it.
-3. Verify the remaining rollout prerequisites, inspect current Free
-   usage and finalize the bundle, synthetic identities and approval.
+3. Verify the remaining rollout prerequisites, recheck Free usage
+   and finalize the bundle, synthetic identities and approval.
    [Supabase migration workflow](https://supabase.com/docs/guides/deployment/database-migrations) ·
    [Supabase usage and billing](https://supabase.com/docs/guides/platform/billing-on-supabase)
 4. After the exact host changes are approved, install and verify

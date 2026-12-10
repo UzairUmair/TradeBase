@@ -20,8 +20,10 @@ The broad financial scenarios exercise behaviors outside the restricted pilot
 and the separate 043 suite verifies the new server boundary.
 
 The [hosted catalog evidence and pilot prerequisites](HOSTED_SYNTHETIC_PILOT.md)
-record the existing deployed state. Hosted activation remains pending definition
-reconciliation, a verified restore, exact pilot scope and owner approval.
+record the deployed state and verified Free-plan usage. The scoped catalog
+comparison found hosted differences in business creation and signed-in access
+checks. Hosted activation remains pending definition reconciliation, a verified
+restore, exact pilot scope and owner approval.
 The next activation blocker is preserving billing-device authority across an
 authenticated Firebase bridge session rotation using verified device possession.
 Writable recovery and native acceptance remain open.
