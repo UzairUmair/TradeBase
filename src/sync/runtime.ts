@@ -13,7 +13,7 @@ import { SyncWorker } from './worker';
 import { loadPilotDevices, nextPilotDeliveryDelay } from './pilotEligibility';
 import { createPilotDelivery } from './pilotDelivery';
 import { cloudAuth } from '@/cloud/runtime';
-import { resumePilotAccount } from '@/services/accountCoordinator';
+import { resumeOnlineAccount } from '@/services/accountCoordinator';
 import { AutomaticAttachmentSync } from './attachments';
 import { TransferError, type AuthorizedRequest } from '@/cloud/attachments/types';
 
@@ -31,9 +31,10 @@ export function startAutomaticSync(): () => void {
   let workerKey = '';
   let attachments: AutomaticAttachmentSync | null = null;
   let workspaceGeneration: number | null = null;
+  let accountRetryAt = 0;
   const canTransfer = () => active && connected === true;
   const clearWorker = () => { worker?.stop(); worker = null; pilot = null; workerKey = ''; };
-  const reset = () => { clearWorker(); attachments?.stop(); attachments = null; workspaceGeneration = null; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
+  const reset = () => { clearWorker(); attachments?.stop(); attachments = null; workspaceGeneration = null; accountRetryAt = 0; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
   const scheduler = new SyncScheduler(async () => {
     const account = getAccountScope();
     const session = useAccountSessionStore.getState();
@@ -46,23 +47,25 @@ export function startAutomaticSync(): () => void {
     const isCurrent = () => !stopped && getAccountScope()?.generation === account.generation &&
       useAccountSessionStore.getState().user?.id === scope.accountId;
     const readDevices = () => loadPilotDevices(scope, account.generation, useAccountSessionStore.getState().businesses);
-    if (canTransfer()) {
+    if (!session.online) {
+      if (worker) clearWorker();
+      if (canTransfer() && accountRetryAt <= Date.now()) {
+        try { await resumeOnlineAccount(scope); accountRetryAt = 0; }
+        catch (error) {
+          if (!isCurrent()) return null;
+          if (error instanceof SyncFailure && error.code === 'network') {
+            accountRetryAt = Date.now() + 30_000;
+          }
+        }
+        if (!isCurrent()) return null;
+      }
+    } else if (canTransfer()) {
       const devices = await readDevices();
       if (!isCurrent()) return null;
       if (!devices.length) {
         clearWorker();
       } else {
         if (!isCurrent() || !canTransfer()) return null;
-        if (!session.online) {
-          try { await resumePilotAccount(scope); }
-          catch (error) {
-            if (!isCurrent()) return null;
-            if (error instanceof SyncFailure && error.code === 'network') return 30_000;
-            return null;
-          }
-          // The membership refresh schedules another pass with the fresh scope.
-          return null;
-        }
         const accountBinding = cloudAuth.captureAccount();
         if (accountBinding.userId !== scope.accountId || accountBinding.url !== scope.projectUrl) return null;
         const key = JSON.stringify([accountBinding.revision, devices.map(device => [device.businessId, device.deviceId, device.generation])]);
@@ -110,7 +113,9 @@ export function startAutomaticSync(): () => void {
     const accepted = pilot?.acceptedBusinesses().includes(businessId) ?? false;
     useSyncStatus.setState({ businessId, summary: summary ?? EMPTY_SUMMARY,
       state: synchronizationState(summary ?? EMPTY_SUMMARY, connected, accepted, false, accepted), connected, accepted });
-    if (!pilot || !canTransfer()) return null;
+    if (!canTransfer()) return null;
+    if (!useAccountSessionStore.getState().online) return accountRetryAt > Date.now() ? accountRetryAt - Date.now() : null;
+    if (!pilot) return null;
     if (worker?.needsAnotherBatch()) return 0;
     const deliveryRetry = await nextPilotDeliveryDelay(scope, pilot.eligibleBusinesses(), Date.now());
     const wakeups = [attachmentRetry, deliveryRetry, worker?.nextNumberRetryDelay() ?? null, pilot.nextRetryDelay()]
@@ -118,7 +123,9 @@ export function startAutomaticSync(): () => void {
     return wakeups.length ? Math.min(...wakeups) : null;
   }, () => { if (!stopped) useSyncStatus.setState({ state: 'local', accepted: false }); });
   const network = (state: Network.NetworkState) => {
+    const previous = connected;
     connected = state.isConnected === false || state.isInternetReachable === false ? false : state.isConnected === true ? true : null;
+    if (connected === true && previous !== true) accountRetryAt = 0;
     useSyncStatus.setState({ connected });
     if (connected === false) { worker?.stop(); pilot?.clearApproval(); attachments?.stop(); attachments = null; }
     // Still refresh local durable status when offline. The worker itself performs no HTTP.

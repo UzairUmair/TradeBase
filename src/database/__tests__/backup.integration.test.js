@@ -466,3 +466,47 @@ test('legacy local-only billing resumes on its original installation and stays g
     useAccountSessionStore.setState({ businesses: [] });
   }
 });
+
+test('managed business logos replace atomically and survive the attachment-inclusive backup', async () => {
+  const { Buffer } = require('node:buffer');
+  const db = require('@/database/client');
+  const storage = require('@/services/attachmentStorage');
+  const { updateBusiness } = require('@/services/businessService');
+  const { readBusinessLogoDataUri } = require('@/services/businessLogo');
+  const { archiveAttachment } = require('@/services/attachmentService');
+  const { randomUUID } = require('node:crypto');
+  const original = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwkHnOAAAC5wE0sbO7hgAAAABJRU5ErkJggg==', 'base64'));
+  const replacement = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQqxD9DwADDgGrbclbTQAAAABJRU5ErkJggg==', 'base64'));
+  try {
+    await db.openAccountDatabase('https://logo-fixture.supabase.co', randomUUID());
+    const business = await createBusiness({ name: 'Logo business', logoBytes: original });
+    const other = await createBusiness({ name: 'Another business' });
+    const { useAccountSessionStore } = require('@/stores/accountSessionStore');
+    useAccountSessionStore.setState({ businesses: [{ id: business.id }, { id: other.id }] });
+    db.setAuthorizedBusinesses([business.id, other.id]);
+    const expected = `data:image/png;base64,${Buffer.from(original).toString('base64')}`;
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    expect(await readBusinessLogoDataUri(other.id, business.logoAttachmentId)).toBeNull();
+    await expect(archiveAttachment(business.id, business.logoAttachmentId)).rejects.toThrow('Business settings');
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT count(*) AS total FROM attachment_sync_intents'))).toEqual({ total: 0 });
+    const snapshot = await createWorkspaceBackup();
+    storage.storeAttachmentBytes.mockRejectedValueOnce(new Error('Disk is full'));
+    await expect(updateBusiness(business.id, { name: 'Should roll back' }, undefined, replacement)).rejects.toThrow('Disk is full');
+    expect((await listBusinesses()).find(row => row.id === business.id)).toMatchObject({
+      name: 'Logo business', logoAttachmentId: business.logoAttachmentId,
+    });
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    await restoreBackup(snapshot);
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    await updateBusiness(business.id, {}, undefined, replacement);
+    const next = (await listBusinesses()).find(row => row.id === business.id);
+    expect(next.logoAttachmentId).not.toBe(business.logoAttachmentId);
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBeNull();
+    await updateBusiness(business.id, {}, undefined, null);
+    expect((await listBusinesses()).find(row => row.id === business.id).logoAttachmentId).toBeNull();
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT count(*) AS total FROM attachments WHERE archived_at IS NOT NULL'))).toEqual({ total: 2 });
+  } finally {
+    await db.detachAccountDatabase();
+    require('@/stores/accountSessionStore').useAccountSessionStore.setState({ businesses: [] });
+  }
+});

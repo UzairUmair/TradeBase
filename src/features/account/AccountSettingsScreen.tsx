@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { router } from 'expo-router';
+import { Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { AppButton, AppText, AppTextInput, Card } from '@/components/ui';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
@@ -10,12 +11,15 @@ import { useAccountAction } from './useAccountAction';
 export function AccountSettingsScreen({ security = false }: { security?: boolean }) {
   const { t } = useTranslation('account');
   const user = useAccountSessionStore((s) => s.user);
+  const ready = useAccountSessionStore((s) => s.phase === 'ready');
   const [name, setName] = useState(user?.fullName ?? '');
   const [saved, setSaved] = useState(false);
   const { busy, error, setError, run } = useAccountAction();
   return <AccountFrame title={t(security ? 'securityTitle' : 'profileTitle')} subtitle={t(security ? 'securitySubtitle' : 'profileSubtitle')}>
     {security ? <>
       <Card tone="mint" style={{ gap: 8 }}><AppText variant="h2">{t('accountProtection')}</AppText><AppText>{t('securityHint')}</AppText></Card>
+      {Platform.OS !== 'web' && <AppText color="textSecondary">{t('offlineSecurityHint')}</AppText>}
+      {Platform.OS !== 'web' && ready && <AppButton label={t('devicePin')} variant="secondary" onPress={() => router.push('/security/pin-setup')} />}
       <AppText variant="caption" color="textSecondary">{t('passwordSignOutHint')}</AppText>
       <AppButton label={t('changePassword')} disabled={busy} onPress={() => void run(async () => { await signOut(); router.replace('/(auth)/forgot-password'); })} />
       <AppButton label={t('revalidate')} variant="secondary" loading={busy} disabled={busy} onPress={() => void run(revalidateAccount)} />

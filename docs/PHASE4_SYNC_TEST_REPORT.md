@@ -8,6 +8,24 @@ preference revision checks, and the essential ledger totals before returns.
 Hosted financial delivery remains gated. Independent financial and
 security reviews are retained under `docs/evidence/phase4b/`.
 
+## December 10 offline reconnect validation
+
+The local pilot through migration 044 used the application worker, an
+account-scoped SQLite database, synthetic session attestations and a loopback
+PostgreSQL adapter. It enrolled the reviewed device, reserved both numbering
+ranges, posted a deposit, then recorded an invoice, purchase, two payments and
+an expense offline. After reopening SQLite and rotating the bridged session,
+it verified device possession before confirming the original queued operations.
+Both document numbers matched PostgreSQL. Stock reconciled at 90 units and
+PKR 72,000. Profit reconciled at PKR 2,500. The run used 36 requests, 19,327
+request-body bytes and 71,403 response-body bytes.
+
+The isolated SQL suite also verified enrollment and rebind authorization,
+preserved receipts and reserved numbers, and rejected wrong scope, stale
+session and unauthorized proof attempts. The Firebase bridge's 24 checks
+passed. These checks use synthetic data and local transports. Installed
+mobile and hosted acceptance are tracked in the release blockers.
+
 ## Executed checks
 
 | Evidence | Result and limits |

@@ -3,8 +3,8 @@ import { NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { Fragment, useEffect } from 'react';
-import { AppState, View } from 'react-native';
+import { useEffect } from 'react';
+import { AppState, Platform, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { CreateSheet, DrawerNavigation } from '@/components/navigation';
 import { ToastHost } from '@/components/ui';
@@ -17,6 +17,7 @@ import { captureAccountAccess, assertAccountAccess } from '@/services/accountAcc
 import { colors } from '@/theme';
 import { AppLockBoundary } from '@/components/auth/AppLockBoundary';
 import { startAutomaticSync } from '@/sync/runtime';
+import { authDiagnostic } from '@/cloud/authDiagnostics';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -28,12 +29,18 @@ export default function RootLayout() {
   const phase = useAccountSessionStore(state => state.phase);
   const user = useAccountSessionStore(state => state.user);
   const ready = phase === 'ready';
+  const accountReady = ['business_selection', 'no_businesses', 'authorized_offline', 'opening_business'].includes(phase);
 
-  useEffect(() => { initializeAccount().catch(() => useAccountSessionStore.setState({ phase: 'auth_required', error: 'unknown' })); }, []);
+  useEffect(() => {
+    void initializeAccount().catch(() => authDiagnostic({ stage: 'firebase_init', state: 'failed', code: 'initialization_failed' }));
+  }, []);
   useEffect(() => startAutomaticSync(), []);
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => { if (state === 'active') void enforceAccountLifetime(); });
-    const timer = setInterval(() => { void enforceAccountLifetime(); }, 60_000);
+    const verify = () => void enforceAccountLifetime().catch(() => {
+      authDiagnostic({ stage: 'supabase_session', state: 'failed', code: 'account_lifetime_check_failed' });
+    });
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') verify(); });
+    const timer = setInterval(() => { if (AppState.currentState === 'active') verify(); }, 60_000);
     return () => { subscription.remove(); clearInterval(timer); };
   }, []);
   useEffect(() => { if (i18n.language !== language) i18n.changeLanguage(language); }, [language]);
@@ -50,17 +57,16 @@ export default function RootLayout() {
     });
   }, [ready]);
   if (!fontsLoaded && !fontError) return null;
-  const Lock = ready ? AppLockBoundary : Fragment;
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <Lock>
+      <AppLockBoundary enabled={ready}>
         <View style={{ flex: 1, backgroundColor: colors.background, direction: language === 'ur' ? 'rtl' : 'ltr' }}>
           <StatusBar style="dark" />
           <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'slide_from_right', animationDuration: 260 }}>
             <Stack.Screen name="index" options={{ animation: 'fade' }} />
             <Stack.Screen name="cloud/oauth" />
             <Stack.Screen name="auth-callback" />
-            <Stack.Protected guard={!ready}>
+            <Stack.Protected guard={!ready && (Platform.OS === 'web' || !accountReady)}>
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="cloud/recovery" />
             </Stack.Protected>
@@ -77,7 +83,7 @@ export default function RootLayout() {
           {ready ? <><DrawerNavigation /><CreateSheet /></> : null}
           <ToastHost />
         </View>
-      </Lock>
+      </AppLockBoundary>
     </GestureHandlerRootView>
   );
 }

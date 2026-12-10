@@ -2,6 +2,7 @@
 export type BridgeConfig = {
   supabaseUrl: string; publicKey: string; serviceKey: string;
   firebaseProject: string; firebaseApiKey: string; allowedOrigins: readonly string[];
+  pilotAccountId?: string;
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -52,7 +53,8 @@ export function createFirebaseBridge(config: BridgeConfig, transport: typeof fet
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     if (request.method !== 'POST') return reply(405, { error: 'method_not_allowed' });
     if (config.supabaseUrl !== 'https://rkwkthhdjbxkmypsvbic.supabase.co' || config.firebaseProject !== 'tradebase-5a52c'
-      || !config.publicKey || !config.serviceKey || !config.firebaseApiKey) return reply(503, { error: 'bridge_unavailable' });
+      || !config.publicKey || !config.serviceKey || !config.firebaseApiKey
+      || (config.pilotAccountId !== undefined && !UUID.test(config.pilotAccountId))) return reply(503, { error: 'bridge_unavailable' });
     if (new URL(request.url).search || request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') return reply(400, { error: 'invalid_request' });
     const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
     if (!token || !JWT.test(token) || token.length > 16384) return reply(401, { error: 'unauthorized' });
@@ -172,12 +174,35 @@ export function createFirebaseBridge(config: BridgeConfig, transport: typeof fet
       if (sessionUser?.id !== userId || typeof session.access_token !== 'string' || !JWT.test(session.access_token)
         || typeof session.refresh_token !== 'string' || !session.refresh_token || typeof session.expires_in !== 'number'
         || session.expires_in <= 0) throw new Error('invalid_session');
+      const rejectSession = async () => {
+        try { await call(`${config.supabaseUrl}/auth/v1/logout?scope=local`, config.publicKey, {}, session.access_token); }
+        catch { /* Never return credentials when revocation cannot be confirmed. */ }
+      };
       // Revocation or a conflicting link during upstream calls must not release
       // the session just created. Revoke that session before rejecting it.
       if (await rpc('resolve_firebase_identity', identity) !== userId) {
-        try { await call(`${config.supabaseUrl}/auth/v1/logout?scope=local`, config.publicKey, {}, session.access_token); }
-        catch { /* Never return credentials when revocation cannot be confirmed. */ }
+        await rejectSession();
         return reply(403, { error: 'identity_unavailable' });
+      }
+      if (config.pilotAccountId === userId) {
+        try {
+          // The access token came directly from this project's verified Auth
+          // response. PostgreSQL verifies its live session/account relation.
+          const issued = claims(session.access_token);
+          if (issued.sub !== userId || issued.role !== 'authenticated' ||
+            typeof issued.session_id !== 'string' || !UUID.test(issued.session_id) ||
+            typeof issued.exp !== 'number' || !Number.isSafeInteger(issued.exp) ||
+            issued.exp * 1000 <= Date.now() || issued.exp * 1000 > Date.now() + 86_400_000) {
+            throw new Error('invalid_pilot_session');
+          }
+          if (await rpc('record_sync_pilot_firebase_session_v1', {
+            ...identity, p_account_id: userId, p_session_id: issued.session_id,
+            p_access_expires_at: new Date(issued.exp * 1000).toISOString(),
+          }) !== true) throw new Error('unrecorded_pilot_session');
+        } catch {
+          await rejectSession();
+          return reply(502, { error: 'pilot_session_unavailable' });
+        }
       }
       // Never release a reusable Supabase refresh credential: every renewal must
       // prove Firebase identity again. The client uses this opaque marker only

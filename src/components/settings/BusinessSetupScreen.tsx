@@ -9,6 +9,8 @@ import { loadDataset } from '@/repositories/localDatasetRepository';
 import { parseMinorUnits } from '@/domain/money';
 import { EntityAttachmentImages } from '@/components/attachments/EntityAttachmentImages';
 import { useFoundationTranslation } from '@/components/onboarding/foundation';
+import { BusinessLogoField } from './BusinessLogoField';
+import { captureAccountAccess, assertAccountAccess } from '@/services/accountAccessEpoch';
 
 export function BusinessSetupScreen({ addAnother = false, edit = false }: { addAnother?: boolean; edit?: boolean }) {
   const { t } = useFoundationTranslation();
@@ -26,6 +28,8 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
   const [fiscalYearStart, setFiscalYearStart] = useState(edit ? business.financialYearStart : '01-01');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [logoProcessing, setLogoProcessing] = useState(false);
+  const [logo, setLogo] = useState<Uint8Array | null | undefined>();
   const [committed, setCommitted] = useState(false);
   const [contactOpen, setContactOpen] = useState(edit);
   const [defaultsOpen, setDefaultsOpen] = useState(edit);
@@ -50,20 +54,28 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
     if (!/^\d{2}-\d{2}$/.test(fiscalStart) || !Number.isInteger(month) || !Number.isInteger(day) || fiscalDate.getUTCMonth() !== month - 1 || fiscalDate.getUTCDate() !== day) { setDefaultsOpen(true); return setError(t('fiscalError')); }
     busy.current = true;
     setSaving(true); setError('');
+    const epoch = captureAccountAccess();
     try {
       if (edit) {
         if (activeBusinessId !== formBusinessId) throw new Error(t('businessChanged'));
-        await updateBusiness(activeBusinessId, { name, ownerName, phone, email, address, city, invoicePrefix: prefix, defaultTaxRateBps: rate, fiscalYearStart: fiscalStart });
+        await updateBusiness(activeBusinessId, { name, ownerName, phone, email, address, city, invoicePrefix: prefix, defaultTaxRateBps: rate, fiscalYearStart: fiscalStart }, undefined, logo);
+        assertAccountAccess(epoch);
         const stored = (await listBusinesses()).find((item) => item.id === activeBusinessId);
         if (!stored) throw new Error(t('reloadError'));
-        useDataStore.getState().replaceDataset(activeBusinessId, await loadDataset(stored));
+        const dataset = await loadDataset(stored);
+        assertAccountAccess(epoch);
+        if (useAppStore.getState().activeBusinessId !== formBusinessId) return;
+        useDataStore.getState().replaceDataset(activeBusinessId, dataset);
         router.back();
         return;
       }
-      const stored = created.current ?? await createBusiness({ name, ownerName, phone, email, address, city, currencyCode, invoicePrefix: prefix, defaultTaxRateBps: rate, fiscalYearStart: fiscalStart });
+      const stored = created.current ?? await createBusiness({ name, ownerName, phone, email, address, city, currencyCode,
+        invoicePrefix: prefix, defaultTaxRateBps: rate, fiscalYearStart: fiscalStart, logoBytes: logo ?? undefined });
+      assertAccountAccess(epoch);
       created.current = stored;
       setCommitted(true);
       const dataset = await loadDataset(stored);
+      assertAccountAccess(epoch);
       useDataStore.getState().replaceDataset(stored.id, dataset);
       active(stored.id); startup('ready');
       router.replace(addAnother ? '/settings/businesses' : '/(tabs)');
@@ -74,11 +86,13 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
 
   const editable = !saving && !committed;
   return <ScreenContainer hideBanner header={<AppHeader title={t(edit ? 'profile' : addAnother ? 'addBusiness' : 'setup')} />}
-    footer={<StickyFooter><AppButton block style={{ flex: 1 }} label={t(committed ? 'retry' : edit ? 'save' : 'create')} loading={saving} onPress={save} /></StickyFooter>}>
+    footer={<StickyFooter><AppButton block style={{ flex: 1 }} label={t(committed ? 'retry' : edit ? 'save' : 'create')} loading={saving} disabled={logoProcessing} onPress={save} /></StickyFooter>}>
     <Card tone="mint"><AppText>{t('local')}</AppText></Card>
     {!edit && <AppText color="textSecondary">{t('setupDetail')}</AppText>}
     {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label={t('attachments')} variant="secondary" onPress={() => router.push('/settings/attachments' as Href)}/></>}
     <AppTextInput label={t('name')} placeholder={t('namePlaceholder')} required value={name} editable={editable} onChangeText={setName} autoCapitalize="words" />
+    {(!edit || activeBusinessId === formBusinessId) && <BusinessLogoField
+      business={edit ? business : undefined} disabled={!editable} onChange={setLogo} onProcessing={setLogoProcessing} />}
     {!edit && <SelectField label={t('currency')} required value={currencyCode} options={['PKR', 'USD', 'AED', 'SAR', 'GBP'].map(value => ({ value, label: value }))} onChange={setCurrencyCode} disabled={!editable} helper={t('currencyHelp')} />}
     <AppButton label={t('contact')} variant="secondary" accessibilityState={{ expanded: contactOpen }} disabled={!editable} onPress={() => setContactOpen(!contactOpen)} />
     {contactOpen && <>

@@ -3,12 +3,13 @@ import { createProductionAdapter, type ProductionAdapterOptions } from './produc
 import { createDocumentNumberReservations, type NumberReservationRpc } from './documentNumberReservations';
 import { createProductionPersistence } from './productionPersistence';
 import { verifyPilotEligibility, type PilotDevice } from './pilotEligibility';
+import { createPilotDeviceProof, type PilotProofRpc } from './pilotDeviceProof';
 import { SyncFailure, type SyncScope } from './types';
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_CONFLICT_BYTES = 4096;
 const MAX_RESERVATION_BYTES = 4096;
-type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc |
+type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc | PilotProofRpc |
   'sync_pilot_eligibility_v1' | 'register_sync_device';
 
 /** Explicitly accepted account/business scopes only. This constructor does not
@@ -97,8 +98,13 @@ export function createProductionDelivery(input: {
       await reservations.replenish(businessId, signal);
     },
   };
+  const verifyDeviceProof = createPilotDeviceProof(scope, request, () => input.auth.assertAccount(account));
   return Object.assign(adapter, {
     numberReservations,
+    async verifyDeviceProof(device: Pick<PilotDevice, 'businessId' | 'deviceId' | 'generation'>, enroll: boolean, signal: AbortSignal) {
+      assertReservationScope(device.businessId);
+      await verifyDeviceProof(device, enroll, signal);
+    },
     async verifyPilot(device: PilotDevice, signal: AbortSignal): Promise<boolean> {
       assertReservationScope(device.businessId);
       const result = await request('sync_pilot_eligibility_v1', {

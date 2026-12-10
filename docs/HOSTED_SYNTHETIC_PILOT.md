@@ -85,6 +85,7 @@ reference databases before selecting a deployment bundle.
 | 022–036 command parity, inventory, periods and master data | Receipt executor absent | Use reviewed dependency order. Validate the pilot command set and preservation of historical financial records in a disposable copy. High impact |
 | 037–042 numbering, preferences and period metadata | Versioned number RPCs and authority tables absent | Apply only after verified executor migration. Preserve historical numbers and original receipt bytes. High impact |
 | 043 financial pilot authorization | Local candidate, awaiting acceptance | Explicit grant with one account, empty business, pending initial device, exact initialization operation and expiry. Test closed-by-default behavior. High impact |
+| 044 Firebase pilot session rebind | Local SQL, bridge and client checks passed | Deploy the reviewed migration before the Edge Function attestation change. Scope attestation to the approved canonical account with `SYNC_PILOT_ACCOUNT_ID`. Enroll the initial device while its original session is current. High impact |
 
 The exact migration filenames are versioned under
 [`supabase/migrations`](../supabase/migrations). The final approval
@@ -134,6 +135,11 @@ matched PostgreSQL. The run made 30 loopback RPCs with 18,041 request
 body bytes and 69,718 response body bytes. It used synthetic Auth and
 plain loopback HTTP.
 
+The migration-044 rerun used the same financial scenario and rotated the
+Firebase bridge session before uploading the offline queue. Device
+possession rebind and the original document numbers passed. It used 36
+loopback requests, 19,327 request-body bytes and 71,403 response-body bytes.
+
 The synthetic pilot must reject unapproved businesses, foreign
 device generations, excluded commands, duplicate claims and altered
 receipts. Estimate under 10 MB of financial request/response bodies for
@@ -148,9 +154,10 @@ This is a planning ceiling. Hosted measurements are pending.
    not contain Storage object bytes. [Supabase backup scope](https://supabase.com/docs/guides/platform/backups)
 2. Verify fresh Firebase login, session rotation on offline restart,
    device possession and revocation. The current Firebase bridge can
-   mint a new Supabase session on refresh. The billing device is
-   bound to the original Supabase session and must stay fenced until
-   a reviewed proof of possession can safely rebind it.
+   mint a new Supabase session on refresh. Migration 044 requires the
+   approved installation to prove possession before the new session
+   can use billing authority. Repeat the isolated result with the
+   reviewed hosted scope and installed app.
 3. Verify the remaining rollout prerequisites, recheck Free usage
    and finalize the bundle, synthetic identities and approval.
    [Supabase migration workflow](https://supabase.com/docs/guides/deployment/database-migrations) ·

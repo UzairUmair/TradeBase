@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { AppButton, AppHeader, AppText, BusinessSwitcher, Card, FinancialAmount, IconTile, ListGroup, ListRow, MetricCard, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
 import { useData } from '@/hooks/useData';
+import { BusinessLogoPreview } from '@/components/settings/BusinessLogoField';
 import { dashboardSnapshot, recentActivity } from '@/mock';
 import { GettingStartedChecklist } from '@/components/onboarding/GettingStartedChecklist';
 import { colors, radius, spacing } from '@/theme';
@@ -27,6 +28,7 @@ export function SimpleDashboard() {
   const activity = recentActivity(db, 5);
   return <ScreenContainer inTabs width="wide" gap="xl" header={<AppHeader variant="root" />}>
     <BusinessSwitcher variant="card" />
+    <BusinessLogoPreview business={db.business} />
     <View style={{ gap: spacing.md }}>
       <SectionHeader title={t('today')} />
       <Card tone="mint"><AppText color="textSecondary">{t('sales')}</AppText><FinancialAmount value={metrics.sales} variant="amountLg" /></Card>

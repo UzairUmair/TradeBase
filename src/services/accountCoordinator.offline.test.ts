@@ -19,7 +19,8 @@ jest.mock('@/cloud/runtime', () => ({
     subscribe: jest.fn(), optIn: jest.fn(async () => undefined),
     restore: jest.fn(async () => { throw new TypeError('Network request failed'); }),
     getStatus: jest.fn(() => ({ optedIn: true, user: null })),
-    getUser: jest.fn(), authenticate: jest.fn(async () => { throw new TypeError('Network request failed'); }),
+    getUser: jest.fn(), listBusinesses: jest.fn(), captureAccount: jest.fn(), assertAccount: jest.fn(),
+    authenticate: jest.fn(async () => { throw new TypeError('Network request failed'); }),
     signOut: jest.fn(async () => undefined),
   },
   cloudBusinessCreation: {},
@@ -245,4 +246,86 @@ test('web never reads a native offline receipt, invokes native unlock, or attach
   expect(h.security.unlockWithPin).not.toHaveBeenCalled();
   expect(h.security.unlockWithBiometrics).not.toHaveBeenCalled();
   expect(h.db.openAccountDatabase).not.toHaveBeenCalled();
+});
+
+test('startup and interactive authentication cannot restore and sign in concurrently', async () => {
+  const h = harness('android');
+  const restoration = deferred();
+  h.auth.restore.mockImplementationOnce(() => restoration.promise);
+  const startup = h.initializeAccount();
+  await expect(h.login('fixture@example.test', 'fixture-password')).rejects.toMatchObject({
+    diagnosticCode: 'auth_transition_in_progress',
+  });
+  expect(h.auth.authenticate).not.toHaveBeenCalled();
+  restoration.resolve();
+  await startup;
+  expect(h.session.getState().phase).toBe('auth_required');
+});
+
+test('duplicate login cannot start a second workspace transition and logout owns a late response', async () => {
+  const h = harness('android');
+  const entered = deferred();
+  const response = deferred();
+  h.auth.authenticate.mockImplementationOnce(async () => { entered.resolve(); await response.promise; return 'signed-in'; });
+  const first = h.login('fixture@example.test', 'fixture-password');
+  await entered.promise;
+  await h.initializeAccount();
+  await expect(h.register('Fixture', 'duplicate@example.test', 'fixture-password')).rejects.toMatchObject({
+    diagnosticCode: 'auth_transition_in_progress',
+  });
+  expect(h.auth.restore).not.toHaveBeenCalled();
+  await h.signOut();
+  response.resolve();
+  await expect(first).rejects.toThrow('Account access changed');
+  expect(h.auth.authenticate).toHaveBeenCalledTimes(1);
+  expect(h.db.openAccountDatabase).not.toHaveBeenCalled();
+  expect(h.session.getState()).toMatchObject({ phase: 'auth_required', user: null, online: false });
+});
+
+test('a membership failure offers retry and does not repeat authentication', async () => {
+  const h = harness('android');
+  h.auth.authenticate.mockResolvedValueOnce('signed-in');
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  h.auth.getUser.mockResolvedValue(user);
+  h.auth.listBusinesses.mockRejectedValueOnce(new Error('Temporary membership failure')).mockResolvedValueOnce([business]);
+  await expect(h.login('fixture@example.test', 'fixture-password')).rejects.toMatchObject({ stage: 'memberships' });
+  expect(h.session.getState()).toMatchObject({ phase: 'error', error: 'businessLoadFailed', businesses: [] });
+  await h.revalidateAccount();
+  expect(h.auth.authenticate).toHaveBeenCalledTimes(1);
+  expect(h.session.getState()).toMatchObject({ phase: 'business_selection', online: true, businesses: [{ id: business.id }] });
+});
+
+test('an open Android workspace survives network loss and verifies the same account on reconnect', async () => {
+  const h = harness('android');
+  const local = { ...business, localAvailable: true };
+  await h.secure.setItemAsync(receiptKey, JSON.stringify(h.receipt()));
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  const { AuthError } = jest.requireActual<typeof import('@/cloud/client')>('@/cloud/client');
+  h.auth.getUser.mockRejectedValueOnce(new AuthError(0)).mockResolvedValue(user);
+  h.auth.listBusinesses.mockResolvedValue([business]);
+  h.auth.captureAccount.mockReturnValue({ url: project, userId: user.id, revision: 1 });
+  h.session.setState({ phase: 'ready', user, online: true, businesses: [local] });
+  h.app.setState({ activeBusinessId: business.id, startupState: 'ready' });
+  await h.enforceAccountLifetime();
+  expect(h.session.getState()).toMatchObject({ phase: 'ready', user, online: false, businesses: [local] });
+  expect(h.app.getState().activeBusinessId).toBe(business.id);
+  expect(JSON.parse((await h.secure.getItemAsync(receiptKey))!).verifiedAt).toBe(h.receipt().verifiedAt);
+  await h.resumeOnlineAccount({ accountId: user.id, projectUrl: project });
+  expect(h.session.getState()).toMatchObject({ phase: 'ready', user, online: true, businesses: [local] });
+  expect(h.app.getState().activeBusinessId).toBe(business.id);
+  expect(JSON.parse((await h.secure.getItemAsync(receiptKey))!).verifiedAt).toBe(now);
+  expect(h.db.detachAccountDatabase).not.toHaveBeenCalled();
+  expect(h.db.openAccountDatabase).not.toHaveBeenCalled();
+  expect(h.auth.authenticate).not.toHaveBeenCalled();
+});
+
+test('an expired saved authorization cannot keep the open workspace accessible during a network outage', async () => {
+  const h = harness('android');
+  await h.secure.setItemAsync(receiptKey, JSON.stringify(h.receipt({ verifiedAt: now - OFFLINE_ACCESS_MS })));
+  const { AuthError } = jest.requireActual<typeof import('@/cloud/client')>('@/cloud/client');
+  h.auth.getUser.mockRejectedValueOnce(new AuthError(0));
+  h.session.setState({ phase: 'ready', user, online: true, businesses: [{ ...business, localAvailable: true }] });
+  await h.enforceAccountLifetime();
+  expect(h.session.getState()).toMatchObject({ phase: 'auth_required', user: null, online: false });
+  expect(h.db.detachAccountDatabase).toHaveBeenCalled();
 });

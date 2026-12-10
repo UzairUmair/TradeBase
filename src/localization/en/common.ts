@@ -7,6 +7,12 @@ export default {
   simulated: 'Simulated',
   simulatedNote: 'This action is simulated in the prototype.',
   optional: 'Optional',
+  businessLogo: {
+    label: 'Business logo', limit: 'Logo files must be 1 MB or smaller after processing. Choose a JPEG, PNG or WebP image.',
+    choose: 'Choose logo', replace: 'Replace logo', remove: 'Remove logo', processing: 'Processing image',
+    optimized: 'The image was optimized for your business logo.', invalid: 'Choose a valid JPEG, PNG or WebP image.',
+    tooLarge: 'Please choose a smaller image. The logo must be 1 MB or smaller.', chooseAgain: 'The image could not be processed. Choose it again or try another image.',
+  },
   required: 'Required',
   walkIn: 'Walk-in customer',
   all: 'All',

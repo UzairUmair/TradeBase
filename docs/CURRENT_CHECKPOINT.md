@@ -1,5 +1,34 @@
 # Current development checkpoint
 
+## Remembered sign-in and reconnect
+
+This checkpoint continues from `14b5f9a` on `feature/sync-foundation`.
+The stacked review remains draft PR #6.
+
+After an online sign-in, native TradeBase retains the Firebase refresh session in
+platform secure storage. The offline authorization records the verified account,
+project, and business memberships for seven days from the last online check. An
+open workspace keeps its SQLite connection and unsaved forms during a temporary
+network or service outage. When reopened offline, the user unlocks locally with
+the configured PIN or biometrics before the account database attaches.
+
+On reconnect the active app verifies the same account and memberships without
+reopening the business. Financial changes continue to use the existing atomic
+SQLite and outbox transaction. Once the server approves a pilot installation,
+its device proof is kept in SecureStore and is required to bind a later attested
+Firebase bridge session. Migration 044 leaves operation IDs, document number
+reservations, device generation, and existing receipts intact during rebind.
+The file-backed local pilot verified the session rotation and upload of an
+offline invoice, purchase, two payments and an expense after reopening SQLite.
+It confirmed both document numbers and reconciled stock and financial reports.
+All 41 isolated PostgreSQL suites, 24 Firebase bridge checks and six SQLite
+schema checks passed.
+
+The next activation step is to finish native acceptance and reconcile the exact
+hosted pilot manifest against the deployed catalog and a verified backup restore
+before obtaining approval for the deployment. Attachment uploads and general
+hosted financial delivery remain gated.
+
 ## Internal Android build
 
 The release-format Android build of `aa2696e` succeeded for
@@ -40,9 +69,9 @@ comparison matched nine routines after normalizing whitespace in business
 creation and signed-in access checks. Hosted activation remains pending
 definition reconciliation, a verified restore, exact pilot scope and owner
 approval.
-The next activation blocker is preserving billing-device authority across an
-authenticated Firebase bridge session rotation using verified device possession.
-Writable recovery and native acceptance remain open.
+Migration 044 implements local pilot device possession across Firebase bridge
+session rotation. Writable recovery, native acceptance, and hosted verification
+remain open.
 
 ## Strict document preference revisions
 

@@ -52,6 +52,9 @@ try {
   Invoke-SyncSql (Join-Path $syncRepo 'supabase/tests/sync-financial-pilot-gate.sql')
   $syncResults += @{ suite='sync-financial-pilot-gate.sql'; phase='financial-pilot'; result='passed' }
   Write-Output 'PASS financial pilot: sync-financial-pilot-gate.sql'
+  Invoke-SyncSql (Join-Path $syncRepo 'supabase/tests/sync-pilot-session-rebind.sql')
+  $syncResults += @{ suite='sync-pilot-session-rebind.sql'; phase='financial-pilot'; result='passed' }
+  Write-Output 'PASS financial pilot: sync-pilot-session-rebind.sql'
   $syncRecord = @{ database=$syncDb; host='127.0.0.1'; port=$Port; suites=$syncResults; hosted=$false; migrations=@($syncMigrations.Name) }
   if ($EvidenceFile) { $syncRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $EvidenceFile -Encoding UTF8 }
   Write-Output "Retained isolated production-sync database: $syncDb"

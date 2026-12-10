@@ -7,6 +7,7 @@ import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
 import { ATTACHMENT_ENTITIES, attachmentHash, attachmentName, attachmentType, verifyAttachment, type AttachmentEntity, type AttachmentRecord } from './attachmentValidation';
 import { captureAttachmentUpload, fitsAttachmentQuota } from '@/sync/attachments';
 import { markCommandChanged } from '@/sync/events';
+import { BUSINESS_LOGO_SETTING } from './businessLogoPolicy';
 
 export async function assertAttachmentEntity(db: Database, businessId: string, entityType: AttachmentEntity, entityId: string): Promise<void> {
   if (!Object.hasOwn(ATTACHMENT_ENTITIES, entityType)) throw new Error('Unsupported attachment entity.');
@@ -47,6 +48,10 @@ export async function archiveAttachment(businessId: string, id: string): Promise
     await assertBusinessWritable(db, businessId);
     const row = await db.getFirstAsync<AttachmentRecord>('SELECT * FROM attachments WHERE business_id=? AND id=?', businessId,id);
     if (!row) throw new Error('Attachment does not belong to this business.');
+    if (await db.getFirstAsync(
+      "SELECT 1 FROM business_settings WHERE business_id=? AND key=? AND json_extract(value_json, '$')=?",
+      businessId, BUSINESS_LOGO_SETTING, id,
+    )) throw new Error('Remove the current logo in Business settings.');
     await db.runAsync('UPDATE attachments SET archived_at=? WHERE business_id=? AND id=?',new Date().toISOString(),businessId,id);
     markCommandChanged(db);
   });

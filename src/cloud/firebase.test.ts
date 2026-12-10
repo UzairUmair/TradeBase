@@ -24,7 +24,7 @@ function fixture() {
     if (url.endsWith('/firebase-session')) return reply(data);
     return reply(identity);
   });
-  const google = jest.fn(async () => ({ ...identity, uid: identity.localId }));
+  const google = { getIdToken: jest.fn(async () => 'synthetic-google-id'), clearCredentialState: jest.fn(async () => {}) };
   const provider = new FirebaseAuthProvider(config, storage, google, transport);
   return { storage, transport, provider, google, setVerified: (next: boolean) => { verified = next; } };
 }
@@ -100,8 +100,83 @@ test('logout during authentication prevents delayed credentials and data access'
 
 test('Google sign-in verifies the returned Firebase account before canonical exchange', async () => {
   const h = fixture(); expect(await h.provider.signInWithGoogle()).toEqual(data);
-  expect(h.google).toHaveBeenCalledTimes(1);
-  expect(h.transport.mock.calls[0][0]).toContain('accounts:lookup');
+  expect(h.google.getIdToken).toHaveBeenCalledTimes(1);
+  expect(h.transport.mock.calls.map(([url]) => url.split('?')[0])).toEqual([
+    'https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp',
+    'https://identitytoolkit.googleapis.com/v1/accounts:lookup',
+    `${config.supabaseUrl}/functions/v1/firebase-session`,
+  ]);
+  const request = JSON.parse(h.transport.mock.calls[0][1]!.body as string);
+  expect(request).toMatchObject({
+    requestUri: `https://${config.projectId}.firebaseapp.com/__/auth/handler`,
+    returnSecureToken: true, returnIdpCredential: false,
+  });
+  expect(Object.fromEntries(new URLSearchParams(request.postBody))).toEqual({
+    id_token: 'synthetic-google-id', providerId: 'google.com',
+  });
+  expect(h.transport.mock.calls[2][1]?.headers).toMatchObject({ Authorization: `Bearer ${identity.idToken}` });
+  expect(JSON.parse((await h.storage.read())!)).toEqual({
+    project: config.projectId, uid: identity.localId, refresh: identity.refreshToken,
+  });
+});
+
+test('Google account conflicts cannot provision a canonical account or save credentials', async () => {
+  const h = fixture();
+  h.transport.mockResolvedValueOnce(reply({ ...identity, providerId: 'google.com', needConfirmation: true }));
+  await expect(h.provider.signInWithGoogle()).rejects.toMatchObject({ issue: 'invalidCredentials', stage: 'firebase_result' });
+  expect(h.transport).toHaveBeenCalledTimes(1);
+  expect(await h.storage.read()).toBeNull();
+});
+
+test('logout invalidates a late native Google account selection before Firebase exchange', async () => {
+  const h = fixture();
+  const token = deferred<string>();
+  const started = deferred<void>();
+  h.google.getIdToken.mockImplementationOnce(() => { started.resolve(); return token.promise; });
+  const login = h.provider.signInWithGoogle();
+  const rejected = expect(login).rejects.toThrow('Authentication cancelled');
+  await started.promise;
+  await h.provider.signOut();
+  token.resolve('late-google-credential');
+  await rejected;
+  expect(h.google.clearCredentialState).toHaveBeenCalledTimes(1);
+  expect(h.transport).not.toHaveBeenCalled();
+  expect(await h.storage.read()).toBeNull();
+});
+
+test('an interactive bridge failure preserves Firebase refresh credentials for a sanitized retry', async () => {
+  const h = fixture();
+  const original = h.transport.getMockImplementation()!;
+  h.transport.mockImplementation((url, init) => url.endsWith('/firebase-session') ? Promise.resolve(reply({}, 503)) : original(url, init));
+  await expect(h.provider.authenticate('synthetic@example.invalid', 'password', false)).rejects.toMatchObject({
+    issue: 'accountSetupFailed', stage: 'canonical_identity', diagnosticCode: 'firebase_bridge_failed', status: 503,
+  });
+  expect(JSON.parse((await h.storage.read())!)).toEqual({
+    project: config.projectId, refresh: identity.refreshToken, uid: identity.localId,
+  });
+  h.transport.mockImplementation(original);
+  await expect(h.provider.restore()).resolves.toEqual(data);
+});
+
+test('logout during the Google bridge exchange rejects its late session and clears saved Firebase credentials', async () => {
+  const h = fixture();
+  const bridge = deferred<Response>();
+  const started = deferred<void>();
+  const original = h.transport.getMockImplementation()!;
+  h.transport.mockImplementation((url, init) => {
+    if (!url.endsWith('/firebase-session')) return original(url, init);
+    started.resolve();
+    return bridge.promise;
+  });
+  const login = h.provider.signInWithGoogle();
+  const rejected = expect(login).rejects.toThrow('Authentication cancelled');
+  await started.promise;
+  expect(await h.storage.read()).not.toBeNull();
+  await h.provider.signOut();
+  bridge.resolve(reply(data));
+  await rejected;
+  expect(await h.storage.read()).toBeNull();
+  expect(() => h.provider.profile({ id: canonical })).toThrow(AuthError);
 });
 
 test('a stale refresh failure cannot clear credentials from a newer sign-in', async () => {

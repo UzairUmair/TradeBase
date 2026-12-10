@@ -1,10 +1,14 @@
 import { AuthError, type CloudUser, type CloudTransport } from './client';
 import type { ExternalAuthProvider } from './externalAuth';
 import type { CredentialStorage } from './storage';
+import { AuthFlowError, authDiagnostic } from './authDiagnostics';
 
 type Config = { apiKey: string; projectId: string; supabaseUrl: string; supabaseKey: string; googleCallback?: string };
 type FirebaseSession = { idToken: string; refreshToken: string; uid: string };
-type GoogleSignIn = () => Promise<{ idToken: string; refreshToken: string; uid: string }>;
+type GoogleSignIn = {
+  getIdToken(): Promise<string>;
+  clearCredentialState(): Promise<void>;
+};
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid authentication response.');
   return value as Record<string, unknown>;
@@ -101,6 +105,19 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
     this.check(revision);
     return data;
   }
+  private async exchangeInteractive(revision: number) {
+    authDiagnostic({ stage: 'canonical_identity', state: 'started' });
+    try {
+      const session = await this.exchange(revision);
+      authDiagnostic({ stage: 'canonical_identity', state: 'succeeded' });
+      return session;
+    } catch (error) {
+      this.check(revision);
+      const status = error instanceof AuthError ? error.status : undefined;
+      authDiagnostic({ stage: 'canonical_identity', state: 'failed', code: 'firebase_bridge_failed', status });
+      throw new AuthFlowError('accountSetupFailed', 'canonical_identity', 'firebase_bridge_failed', status);
+    }
+  }
   async authenticate(email: string, password: string, signup: boolean, fullName?: string, legacy?: { email: string; password: string }) {
     const revision = this.invalidate();
     await this.persist(() => this.storage.clear()); await this.clearGoogleTransaction(); this.check(revision);
@@ -118,7 +135,7 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
       try { return await this.linkExistingAccount(legacy.email, legacy.password); }
       catch (error) { if (revision === this.revision) await this.signOut(); throw error; }
     }
-    return this.exchange(revision);
+    return this.exchangeInteractive(revision);
   }
   async restore() {
     const revision = this.invalidate();
@@ -154,6 +171,12 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
   async signOut() {
     this.invalidate();
     await Promise.all([this.persist(() => this.storage.clear()), this.clearGoogleTransaction()]);
+    if (this.google) {
+      // Local sign-out has completed even when Android's credential provider
+      // is unavailable. Never return native provider details to the UI.
+      void this.google.clearCredentialState().catch(() =>
+        authDiagnostic({ stage: 'google_provider', state: 'failed', code: 'clear_credential_state_failed' }));
+    }
   }
   async updateProfile(name: string) {
     const revision = this.revision;
@@ -181,12 +204,23 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
     await this.call(this.endpoint('sendOobCode'), { requestType: 'VERIFY_EMAIL', idToken: this.session.idToken });
   }
   async signInWithGoogle() {
-    if (!this.google) throw new Error('Use the Google browser sign-in flow.');
+    if (!this.google) throw new AuthFlowError('providerUnavailable', 'google_provider', 'native_google_unavailable');
     const revision = this.invalidate();
     await this.persist(() => this.storage.clear()); await this.clearGoogleTransaction(); this.check(revision);
-    const result = await this.google(); this.check(revision);
-    await this.accept({ ...result, localId: result.uid }, revision);
-    return this.exchange(revision);
+    const token = await this.google.getIdToken();
+    this.check(revision);
+    const result = await this.call(this.endpoint('signInWithIdp'), {
+      requestUri: `https://${this.config.projectId}.firebaseapp.com/__/auth/handler`,
+      postBody: new URLSearchParams({ id_token: token, providerId: 'google.com' }).toString(),
+      returnSecureToken: true,
+      returnIdpCredential: false,
+    });
+    this.check(revision);
+    if (result.providerId !== 'google.com' || result.needConfirmation === true) {
+      throw new AuthFlowError('invalidCredentials', 'firebase_result', 'google_identity_rejected');
+    }
+    await this.accept(result, revision);
+    return this.exchangeInteractive(revision);
   }
   async beginGoogleSignIn() {
     const callback = this.config.googleCallback;

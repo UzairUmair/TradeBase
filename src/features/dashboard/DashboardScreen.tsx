@@ -46,6 +46,7 @@ import {
   usePeriod,
 } from '@/components/ui';
 import { useData, useFormatters, useSimulatedLoad, useSimulatedRefresh } from '@/hooks/useData';
+import { BusinessLogoPreview } from '@/components/settings/BusinessLogoField';
 import { useResponsive } from '@/hooks/useResponsive';
 import { autoBucket, dashboardSnapshot, lowStockProducts, outOfStockProducts, recentActivity, timeSeries } from '@/mock';
 import { useAppStore } from '@/stores/appStore';
@@ -97,6 +98,7 @@ function AdvancedDashboard() {
       </View>
       <View style={styles.controls}>
         <BusinessSwitcher />
+        <BusinessLogoPreview business={db.business} />
         {isNew ? null : <DateRangePicker showRange={!isCompact} />}
       </View>
     </View>

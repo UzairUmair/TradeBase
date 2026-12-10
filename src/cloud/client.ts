@@ -52,9 +52,14 @@ function verifiedUser(user: Json): CloudUser {
 const attachmentUuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const attachmentUpload = new RegExp(`^/storage/v1/object/tradebase-attachments-gateway/v1/${attachmentUuid}/${attachmentUuid}$`);
 const attachmentMetadata = new RegExp(`^/rest/v1/attachment_metadata\\?business_id=eq\\.${attachmentUuid}&id=eq\\.${attachmentUuid}&select=\\*$`);
+const syncRpcs = ['sync_post_command', 'sync_post_reserved_document_v1', 'sync_command_receipt',
+  'reserve_sync_document_numbers_v1', 'sync_document_numbering_status_v1', 'sync_pilot_eligibility_v1',
+  'sync_pilot_enroll_device_proof_v1', 'sync_pilot_begin_rebind_v1', 'sync_pilot_finish_rebind_v1',
+  'register_sync_device', 'transfer_sync_device', 'sync_changes', 'sync_snapshot'] as const;
 
 export class CloudAuthClient {
   private session: Session | null = null;
+  private sessionRevision = 0;
   private state: CloudStatus = { optedIn: false, user: null };
   private generation = 0;
   private recoveryGeneration = 0;
@@ -142,6 +147,7 @@ export class CloudAuthClient {
     });
     check();
     this.session = session;
+    this.sessionRevision++;
     this.publish(this.external ? this.external.profile(verifiedUser(user)) : verifiedUser(user));
   }
   async optIn() {
@@ -586,11 +592,18 @@ export class CloudAuthClient {
     // Fetch resolves at headers. Keep abort linked while the bounded worker reads
     // the body; its attempt signal is always aborted when the attempt settles.
   }
+  /** Renew before checking a pilot grant, keeping the cached decision scoped to the exchanged session. */
+  async preparePilotSession(scope: CloudAccountScope): Promise<number> {
+    this.assertAccount(scope);
+    if (this.session!.expires <= Date.now() + 60_000) await this.refresh();
+    this.assertAccount(scope);
+    return this.sessionRevision;
+  }
   /** Fixed versioned RPC boundary; never accepts a caller-controlled REST path. */
-  async requestSyncRpc(scope: CloudAccountScope, rpc: 'sync_post_command' | 'sync_post_reserved_document_v1' | 'sync_command_receipt' | 'reserve_sync_document_numbers_v1' | 'sync_document_numbering_status_v1' | 'sync_pilot_eligibility_v1' | 'register_sync_device' | 'transfer_sync_device' | 'sync_changes' | 'sync_snapshot', input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+  async requestSyncRpc(scope: CloudAccountScope, rpc: typeof syncRpcs[number], input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
     const account = { ...scope };
     this.assertAccount(account);
-    if (!['sync_post_command','sync_post_reserved_document_v1','sync_command_receipt','reserve_sync_document_numbers_v1','sync_document_numbering_status_v1','sync_pilot_eligibility_v1','register_sync_device','transfer_sync_device','sync_changes','sync_snapshot'].includes(rpc) || signal.aborted) throw new Error('Invalid synchronization RPC.');
+    if (!syncRpcs.includes(rpc) || signal.aborted) throw new Error('Invalid synchronization RPC.');
     const body = canonicalJson(input);
     if (utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
     if (this.session!.expires <= Date.now() + 30000) await this.refresh();

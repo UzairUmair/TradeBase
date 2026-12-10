@@ -18,10 +18,12 @@ function fixture() {
   const verifyPilot = jest.fn().mockResolvedValue(true);
   const upload = jest.fn().mockResolvedValue({ receipt: true });
   const replenish = jest.fn().mockResolvedValue(undefined);
-  (createProductionDelivery as jest.Mock).mockReturnValue({ assertCurrent, verifyPilot, upload, numberReservations: { replenish } });
+  const verifyDeviceProof = jest.fn().mockResolvedValue(undefined);
+  const preparePilotSession = jest.fn().mockResolvedValue(1);
+  (createProductionDelivery as jest.Mock).mockReturnValue({ assertCurrent, verifyPilot, verifyDeviceProof, upload, numberReservations: { replenish } });
   const readDevices = jest.fn().mockResolvedValue([device]);
-  const pilot = createPilotDelivery({ auth: {} as CloudAuthClient, account, devices: [device], readDevices, assertCurrent });
-  return { ...pilot, signal, verifyPilot, upload, replenish, readDevices };
+  const pilot = createPilotDelivery({ auth: { preparePilotSession } as unknown as CloudAuthClient, account, devices: [device], readDevices, assertCurrent });
+  return { ...pilot, signal, verifyPilot, verifyDeviceProof, preparePilotSession, upload, replenish, readDevices };
 }
 
 test('only the exact initial operation can post before both number ranges exist', async () => {
@@ -50,6 +52,18 @@ test('denied or stale server approval cannot claim, upload or replenish', async 
   await expect(async () => f.delivery.upload(initialize, f.signal)).rejects.toMatchObject({ code: 'authorization' });
   expect(f.upload).not.toHaveBeenCalled();
   expect(f.replenish).not.toHaveBeenCalled();
+});
+
+test('a new cloud session must prove device possession before reusing pilot eligibility', async () => {
+  const f = fixture();
+  await expect(f.delivery.eligibleBusinesses(f.signal)).resolves.toEqual(['business']);
+  f.preparePilotSession.mockResolvedValue(2);
+  f.verifyDeviceProof.mockRejectedValueOnce(new SyncFailure('authorization'));
+  await expect(f.delivery.eligibleBusinesses(f.signal)).resolves.toEqual([]);
+  expect(f.verifyPilot).toHaveBeenCalledTimes(1);
+  f.readDevices.mockResolvedValueOnce([{ ...device, initialized: true, hasInitialRanges: true }]);
+  await expect(f.delivery.eligibleBusinesses(f.signal)).resolves.toEqual(['business']);
+  expect(f.verifyPilot).toHaveBeenCalledTimes(2);
 });
 
 test('a transient grant failure schedules bounded retry without claiming the queue', async () => {

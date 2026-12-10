@@ -42,7 +42,7 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
       if (signup) await register(name.trim(), email.trim(), password);
       else await login(email.trim(), password);
       setPassword(''); setConfirm('');
-      if (useAccountSessionStore.getState().phase !== 'authenticated_online') router.replace('/');
+      if (Platform.OS === 'web' && useAccountSessionStore.getState().phase !== 'authenticated_online') router.replace('/');
     });
   };
   const visibility = <IconButton icon={visible ? EyeOff : Eye} label={t(visible ? 'hidePassword' : 'showPassword')} size={44} disabled={disabled} onPress={() => setVisible(value => !value)} />;
@@ -50,8 +50,8 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
   if (phase === 'offline_unlock') return <AccountFrame title={t('offlineTitle')} subtitle={t('offlineSubtitle')}>
     <AppTextInput label={t('devicePin')} value={pin} onChangeText={setPin} keyboardType="number-pad" secureTextEntry autoComplete="off" maxLength={12} editable={!busy} />
     {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
-    <AppButton label={t('unlockOffline')} loading={busy} disabled={busy || !pin} onPress={() => void run(async () => { try { await unlockOfflineAccount(pin); router.replace('/businesses'); } finally { setPin(''); } })} />
-    <AppButton label={t('unlockBiometric')} variant="secondary" disabled={busy} onPress={() => void run(async () => { await unlockOfflineAccount(); router.replace('/businesses'); })} />
+    <AppButton label={t('unlockOffline')} loading={busy} disabled={busy || !pin} onPress={() => void run(async () => { try { await unlockOfflineAccount(pin); } finally { setPin(''); } })} />
+    <AppButton label={t('unlockBiometric')} variant="secondary" disabled={busy} onPress={() => void run(unlockOfflineAccount)} />
     <AppButton label={t('signOut')} variant="ghost" disabled={busy} onPress={() => void run(signOut)} />
   </AccountFrame>;
   return <AccountFrame title={t(signup ? 'signupTitle' : 'loginTitle')} subtitle={t(signup ? 'signupSubtitle' : 'loginSubtitle')}>
@@ -68,7 +68,7 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
     {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
     <AppButton block label={t(signup ? 'createAccount' : 'login')} loading={busy} disabled={disabled} onPress={submit} />
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 2 }}><View style={{ flex: 1, height: 1, backgroundColor: '#E3EBE7' }} /><AppText variant="caption" color="textMuted">{t('or')}</AppText><View style={{ flex: 1, height: 1, backgroundColor: '#E3EBE7' }} /></View>
-    <GoogleButton label={t('google')} disabled={disabled} onPress={() => void run(async () => { await startGoogle(); if (['business_selection', 'no_businesses', 'ready'].includes(useAccountSessionStore.getState().phase)) router.replace('/'); })} />
+    <GoogleButton label={t('google')} disabled={disabled} onPress={() => void run(async () => { await startGoogle(); if (Platform.OS === 'web' && ['business_selection', 'no_businesses', 'ready'].includes(useAccountSessionStore.getState().phase)) router.replace('/'); })} />
     {!signup ? <AppText variant="caption" align="center" color="textSecondary">{t('noAccount')}</AppText> : null}
     <AppButton size="sm" variant="ghost" label={t(signup ? 'backToLogin' : 'signupLink')} disabled={busy} onPress={() => router.replace(signup ? '/(auth)/sign-in' : '/(auth)/register')} />
   </AccountFrame>;

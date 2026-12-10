@@ -14,7 +14,14 @@ jest.mock('expo-sqlite', () => {
   }, __cleanup: () => { handles.forEach(db => { if (db.isOpen) db.close(); }); fs.rmSync(directory,{recursive:true,force:true}); } };
 });
 jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID(), CryptoDigestAlgorithm: { SHA256:'sha256' },
-  digestStringAsync: async (_,text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex') }));
+  digestStringAsync: async (_,text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex'),
+  digest: async (_,bytes) => Uint8Array.from(jest.requireActual('node:crypto').createHash('sha256').update(bytes).digest()).buffer,
+  getRandomBytesAsync: async length => jest.requireActual('node:crypto').randomBytes(length) }));
+jest.mock('expo-secure-store', () => {
+  const values = new Map();
+  return { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1, getItemAsync: async key => values.get(key) ?? null,
+    setItemAsync: async (key, value) => { values.set(key, value); } };
+});
 
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
@@ -52,7 +59,7 @@ const pgPort = Number(process.env.TRADEBASE_SYNC_PG_PORT); const pgBin = process
 const database = process.env.TRADEBASE_SYNC_PG_DB; const evidencePath = process.env.TRADEBASE_SYNC_EVIDENCE;
 const psql = path.join(pgBin,'psql.exe'); const password = process.env.PGPASSWORD;
 const projectUrl = 'https://sync-harness.invalid';
-const accountId = randomUUID(); const sessionId = randomUUID(); const registrationId = randomUUID();
+const accountId = randomUUID(); let sessionId = randomUUID(); const registrationId = randomUUID();
 let device; let businessId; let server; let serverPort; let loseNextPost = false; let tamperOperationId = null;
 let loseNextReservation = false; let tamperNumberOperationId = null;
 const wire = []; let sqlCalls = 0;
@@ -85,6 +92,10 @@ function rpcSql(rpc,args) {
   if (rpc === 'sync_document_numbering_status_v1') return `public.sync_document_numbering_status_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)})`;
   if (rpc === 'register_sync_device') return `public.register_sync_device(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_registration_id)}::uuid,${sqlLiteral(args.p_label)})`;
   if (rpc === 'sync_pilot_eligibility_v1') return `public.sync_pilot_eligibility_v1(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_device_generation)})`;
+  const deviceArgs = () => `${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_device_generation)}`;
+  if (rpc === 'sync_pilot_enroll_device_proof_v1') return `public.sync_pilot_enroll_device_proof_v1(${deviceArgs()},${sqlLiteral(args.p_key_hex)})`;
+  if (rpc === 'sync_pilot_begin_rebind_v1') return `public.sync_pilot_begin_rebind_v1(${deviceArgs()})`;
+  if (rpc === 'sync_pilot_finish_rebind_v1') return `public.sync_pilot_finish_rebind_v1(${deviceArgs()},${sqlLiteral(args.p_challenge_id)}::uuid,${sqlLiteral(args.p_proof_hex)})`;
   if (rpc === 'approve_sync_device_transfer') return `public.approve_sync_device_transfer(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_target_device_id)}::uuid,${Number(args.p_expected_generation)},${Number(args.p_expected_frontier)},${args.p_lost_confirmation ? sqlLiteral(args.p_lost_confirmation) : 'null'})`;
   throw new Error(`RPC is not exposed by this harness: ${rpc}`);
 }
@@ -150,7 +161,7 @@ beforeAll(async()=>{
 
 afterAll(async()=>{ await localDb.detachAccountDatabase().catch(()=>{}); require('expo-sqlite').__cleanup(); if(server) await new Promise(resolve=>server.close(resolve)); });
 
-test('scoped financial pilot initializes, reserves numbers and delivers durable offline postings through migration 043', async () => {
+test('scoped financial pilot initializes, rebinds its session, and delivers durable offline postings through migration 044', async () => {
   const { createPilotDelivery } = require('../src/sync/pilotDelivery');
   const { loadPilotDevices } = require('../src/sync/pilotEligibility');
   const { prepareInitialPilot } = require('../src/sync/pilotProvisioning');
@@ -160,6 +171,8 @@ test('scoped financial pilot initializes, reserves numbers and delivers durable 
   const account = { url: projectUrl, userId: accountId, revision: 1 };
   const signal = new AbortController().signal;
   const sqlUuid = id => `${sqlLiteral(id)}::uuid`;
+  const attest = id => query(`set role service_role; select public.record_sync_pilot_firebase_session_v1(
+    ${sqlUuid(id)},${sqlUuid(accountId)},'tradebase-5a52c','synthetic-pilot',clock_timestamp()+interval '1 hour'); reset role;`);
   await localDb.openAccountDatabase(projectUrl, accountId);
   const initializationOperationId = randomUUID();
   const { id } = await createBusiness({
@@ -170,14 +183,19 @@ test('scoped financial pilot initializes, reserves numbers and delivers durable 
   useAccountSessionStore.setState({ user: { id: accountId }, online: true, businesses: [membership] });
   query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
     insert into auth.users(id,email) values(${sqlUuid(accountId)},'pilot-fixture@example.invalid');
-    insert into auth.sessions(id,user_id) values(${sqlUuid(sessionId)},${sqlUuid(accountId)});
+    alter table auth.sessions add column if not exists created_at timestamptz not null default clock_timestamp();
+    alter table auth.sessions add column if not exists not_after timestamptz;
+    insert into auth.sessions(id,user_id,created_at) values(${sqlUuid(sessionId)},${sqlUuid(accountId)},clock_timestamp()-interval '1 minute');
     insert into app_private.firebase_identities(project_id,subject,user_id)
       values('tradebase-5a52c','synthetic-pilot',${sqlUuid(accountId)});
     insert into public.businesses(id,name,owner_user_id) values(${sqlUuid(id)},'Synthetic pilot workspace',${sqlUuid(accountId)});
     insert into public.business_members(business_id,user_id,role,active)
       values(${sqlUuid(id)},${sqlUuid(accountId)},'owner',true);`);
+  attest(sessionId);
+  let sessionRevision = 1;
   const auth = {
     captureAccount: () => account,
+    preparePilotSession: async () => sessionRevision,
     assertAccount: candidate => expect(candidate).toEqual(account),
     async requestSyncRpc(_account, rpc, args, requestSignal) {
       const result = await callRpc(rpc, args, requestSignal).catch(error => {
@@ -251,8 +269,13 @@ test('scoped financial pilot initializes, reserves numbers and delivers durable 
   expect(query(`select count(*) from public.financial_documents where business_id=${sqlUuid(id)};`)).toBe('0');
   await localDb.detachAccountDatabase();
   await localDb.openAccountDatabase(projectUrl, accountId);
+  sessionId = randomUUID();
+  query(`insert into auth.sessions(id,user_id) values(${sqlUuid(sessionId)},${sqlUuid(accountId)});`);
+  attest(sessionId);
+  sessionRevision++;
   useAccountSessionStore.setState({ online: true });
   await sync();
+  expect(wire.filter(request => request.rpc === 'sync_pilot_finish_rebind_v1')).toMatchObject([{ status: 200 }]);
   expect(await read(tx => tx.getAllAsync("SELECT command_type,last_error_code FROM sync_outbox WHERE business_id=? AND status<>'confirmed'", id)))
     .toEqual([]);
   expect(query(`select document_number from public.financial_documents
@@ -273,11 +296,11 @@ test('scoped financial pilot initializes, reserves numbers and delivers durable 
   expect(serverBalances).toMatchObject({ cash: 9050000, inventory: 7200000, sales_revenue: -1200000,
     cost_of_goods_sold: 800000, expense: 150000, accounts_receivable: 0, accounts_payable: -6000000, owner_equity: -10000000 });
   const evidence = {
-    kind: 'scoped_financial_pilot_worker', migration: '043', hosted: false, tls: false, syntheticAuthFixture: true,
+    kind: 'scoped_financial_pilot_worker', migration: '044', hosted: false, tls: false, syntheticAuthFixture: true,
     rpcRequestCount: wire.length,
     requestBodyBytes: wire.reduce((total, request) => total + request.requestBytes, 0),
     responseBodyBytes: wire.reduce((total, request) => total + request.responseBytes, 0),
-    offlineDatabaseReopened: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
+    offlineDatabaseReopened: true, verifiedDeviceRebind: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
   };
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
   process.stdout.write(`Scoped pilot evidence: ${JSON.stringify(evidence)}\n`);

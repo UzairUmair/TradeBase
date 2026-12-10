@@ -9,12 +9,14 @@ import { getAccountScope, inReadTransaction } from '@/database/client';
 import { markCommandChanged, publishCommittedCommands } from '../events';
 import { loadPilotDevices, nextPilotDeliveryDelay } from '../pilotEligibility';
 import { createPilotDelivery } from '../pilotDelivery';
+import { resumeOnlineAccount } from '@/services/accountCoordinator';
+import { SyncFailure } from '../types';
 
 jest.mock('expo-network', () => ({ getNetworkStateAsync: jest.fn().mockResolvedValue({ isConnected: true, isInternetReachable: true }), addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })) }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'synthetic-lease' }));
 jest.mock('@/database/client', () => ({ getAccountScope: jest.fn(), requireAccountScope: jest.fn(), inReadTransaction: jest.fn(), inWriteTransaction: jest.fn() }));
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: { captureAccount: () => ({ userId: 'actor', url: 'https://synthetic.test', revision: 1 }) } }));
-jest.mock('@/services/accountCoordinator', () => ({ resumePilotAccount: jest.fn() }));
+jest.mock('@/services/accountCoordinator', () => ({ resumeOnlineAccount: jest.fn() }));
 jest.mock('../pilotEligibility', () => ({ loadPilotDevices: jest.fn(), nextPilotDeliveryDelay: jest.fn() }));
 jest.mock('../pilotDelivery', () => ({ createPilotDelivery: jest.fn() }));
 const scope = { generation: 1, userId: 'actor', projectUrl: 'https://synthetic.test' };
@@ -120,4 +122,24 @@ test('only an eligible pilot enables financial delivery and connectivity resumes
   onNetwork({ isConnected: true, isInternetReachable: true });
   await jest.advanceTimersByTimeAsync(350);
   expect(eligibleBusinesses).toHaveBeenCalledTimes(2);
+});
+
+test('connectivity restores account access before discovering pilot devices and keeps the local status visible during retries', async () => {
+  useAccountSessionStore.setState({ online: false });
+  const resume = resumeOnlineAccount as jest.Mock;
+  resume.mockRejectedValueOnce(new SyncFailure('network')).mockImplementationOnce(async () => {
+    useAccountSessionStore.setState({ online: true });
+  });
+  stop = startAutomaticSync();
+  await jest.advanceTimersByTimeAsync(350);
+  expect(resume).toHaveBeenCalledWith({ accountId: scope.userId, projectUrl: scope.projectUrl });
+  expect(loadPilotDevices).not.toHaveBeenCalled();
+  expect(useSyncStatus.getState().summary).toEqual(summary);
+  requestAutomaticSyncCheck();
+  await jest.advanceTimersByTimeAsync(350);
+  expect(resume).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(31_000);
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(loadPilotDevices).toHaveBeenCalled();
+  expect(createPilotDelivery).not.toHaveBeenCalled();
 });

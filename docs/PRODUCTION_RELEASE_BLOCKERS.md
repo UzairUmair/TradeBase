@@ -1,5 +1,15 @@
 # Production release blockers
 
+## December 10 release engineering update
+
+| Gate | Local evidence | Remaining release acceptance |
+| --- | --- | --- |
+| Remembered native sign-in | Account-scoped secure receipt, PIN or biometric unlock, and in-place reconnect | Signed-in Android and iOS cold-start, airplane-mode posting, logout and revoked-session tests with synthetic data |
+| Native Google | Android package registered in Firebase with SHA-1 and SHA-256 from the internal signer. Android Credential Manager exchanges a Google credential through the existing Firebase identity bridge. | Real Google account selection and sign-in on installed Android, same UUID for existing account, and separate production certificate acceptance |
+| Hosted financial sync | SQLite-to-PostgreSQL pilot through migration 044 confirms same device after Firebase session rebind, offline outbox replay, document numbers, and financial parity | Hosted definition reconciliation, backup restore, owner approval of the scoped manifest, and the same scenario on the hosted pilot and installed APK |
+| Attachments and fresh-device recovery | Existing local attachment and backup flows remain available | Private attachment delivery and revocation acceptance, verified financial hydration, and number authority for writable recovery |
+| Public distribution | Internal Android signer and version code used for local testing | Production signing ownership, signed release artifacts, native permissions review and installed verification, distribution owner approval |
+
 > December 8 Phase 4 update: the user has authorized local foundation engineering.
 > A SQLite outbox, bounded worker and durable status are now implemented; see
 > [A–O status](PHASE4_COMPLETION_REPORT.md). The older Phase 4A PowerSync owner gate

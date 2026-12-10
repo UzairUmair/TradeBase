@@ -79,6 +79,10 @@ export async function prepareInitialPilot(input: SyncScope & {
   if (schemaVersion !== 1 || returnedBusiness !== businessId || typeof deviceId !== 'string' || !uuid.test(deviceId) ||
     typeof active !== 'boolean' || generation !== (active ? '1' : '0') ||
     typeof frontier !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(frontier)) throw new SyncFailure('integrity');
+  if (active) {
+    await delivery.verifyDeviceProof({ businessId, deviceId, generation: 1 }, true, signal);
+    guard();
+  }
   await inWriteTransaction(async tx => {
     guard();
     if (await initial(tx) !== registrationId) throw new SyncFailure('authorization');

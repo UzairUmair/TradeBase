@@ -1,4 +1,5 @@
-import type { CloudAccountScope, CloudAuthClient } from '@/cloud/client';
+import { AuthError, type CloudAccountScope, type CloudAuthClient } from '@/cloud/client';
+import { AuthFlowError } from '@/cloud/authDiagnostics';
 import { createProductionDelivery } from './productionDelivery';
 import type { PilotDevice } from './pilotEligibility';
 import { SyncFailure } from './types';
@@ -16,7 +17,7 @@ export function createPilotDelivery(input: {
 }) {
   const delivery = createProductionDelivery({ auth: input.auth, account: input.account,
     acceptedBusinesses: input.devices.map(device => device.businessId) });
-  const approvals = new Map<string, number>();
+  const approvals = new Map<string, { expiry: number; session: number }>();
   const bootstrap = new Map<string, string>();
   let accepted: string[] = [];
   let eligible: string[] = [];
@@ -42,12 +43,16 @@ export function createPilotDelivery(input: {
       if (retryAt !== null && Date.now() < retryAt) return [];
       for (const device of input.devices) {
         try {
-          const expiry = approvals.get(device.businessId) ?? 0;
-          if (expiry <= Date.now()) {
+          const session = await input.auth.preparePilotSession(input.account);
+          check();
+          const approval = approvals.get(device.businessId);
+          if (!approval || approval.expiry <= Date.now() || approval.session !== session) {
+            await delivery.verifyDeviceProof(device, false, signal);
+            check();
             const approved = await delivery.verifyPilot(device, signal);
             check();
             if (!approved) { approvals.delete(device.businessId); continue; }
-            approvals.set(device.businessId, Date.now() + approvalLifetimeMs);
+            approvals.set(device.businessId, { expiry: Date.now() + approvalLifetimeMs, session });
           }
           // The ranges may have all been spent offline. Established ranges
           // still permit delivery of those postings before replenishment.
@@ -72,6 +77,10 @@ export function createPilotDelivery(input: {
           approvals.delete(device.businessId);
           if (error instanceof SyncFailure && transient.includes(error.code)) {
             retryAfter = Math.max(retryAfter ?? 0, error.retryAfterMs);
+          }
+          if ((error instanceof AuthError && (error.status === 0 || error.status === 429 || error.status >= 500)) ||
+            (error instanceof AuthFlowError && (['networkFailure', 'rateLimited'].includes(error.issue) || (error.status ?? 0) >= 500))) {
+            retryAfter ??= 0;
           }
         }
       }
