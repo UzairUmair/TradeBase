@@ -36,7 +36,25 @@ report](SYNC_TEST_REPORT.md) track separate cloud and device gates.
 
 Biometric setup requires enrolled strong biometrics, matching the strong-only unlock prompt. Settings PIN fields are cleared when the security store locks and when AppState leaves active, including before a lock has been configured. Strings already passed to an in-flight service call cannot be securely erased from JavaScript memory. Device behavior still requires verification.
 
-## Internal Android APK built on December 10, 2026
+## Current internal Android APK
+
+Built from `194f22a` on December 10, 2026. This includes offline account
+reconnect and the account-scoped **Restore from backup** screen.
+
+| Check | Verified result |
+| --- | --- |
+| Artifact | `%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-internal-194f22a.apk` |
+| Package | `app.tradebase.mobile` 0.1.0, version code 2 |
+| Architectures | `arm64-v8a`, `x86_64` |
+| Size | 67,944,686 bytes |
+| SHA-256 | `23ceb3d320f8105df2791a04aa8ec9bce5d77dcdc3d3856dd3c2aa166200a685` |
+| Signing and manifest | Matches the internal certificate registered in Firebase. Android backup and the overlay permission are disabled. |
+| Bundle scan | Passed after excluding the exact public app configuration values. |
+
+Signed-in Android recovery, real Google sign-in, and live Supabase
+synchronization still require acceptance.
+
+## Earlier internal Android APK built on December 10, 2026
 
 OpenJDK 17, Android platform 37, build-tools 37.0.0, platform tools,
 NDK 27.1.12297006, CMake 3.22.1 and Gradle 9.4.1 are installed in
