@@ -1,5 +1,31 @@
 # Current development checkpoint
 
+## Scoped hosted financial pilot
+
+The checkpoint following `b32e602` on `feature/sync-foundation` adds
+migration 043 and connects the existing outbox scheduler to a server-approved
+financial pilot. Eligibility is limited to one approved account, an empty
+business, its initial billing device, and an exact initialization operation.
+The server requires separate verified invoice and purchase ranges before
+normal financial delivery. Attachment delivery remains disabled.
+
+Same-device backup restore preserves the pending operation IDs and issued
+numbers. An account-bound backup restored on a different installation cannot
+inherit device authority or number ranges and opens read-only for review.
+
+Validation passed with 581 Jest tests in 49 suites, 40 isolated PostgreSQL
+suites through migration 043, seven file-backed SQLite/PostgreSQL scenarios
+through 042, six SQLite schema checks, TypeScript, Expo lint and web export.
+The broad financial scenarios exercise behaviors outside the restricted pilot
+and the separate 043 suite verifies the new server boundary.
+
+The [hosted catalog evidence and pilot prerequisites](HOSTED_SYNTHETIC_PILOT.md)
+record the existing deployed state. Hosted activation remains pending definition
+reconciliation, a verified restore, exact pilot scope and owner approval.
+The next activation blocker is preserving billing-device authority across an
+authenticated Firebase bridge session rotation using verified device possession.
+Writable recovery and native acceptance remain open.
+
 ## Strict document preference revisions
 
 Migration 042 adds a versioned standalone preference command. Local edits

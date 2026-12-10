@@ -587,10 +587,10 @@ export class CloudAuthClient {
     // the body; its attempt signal is always aborted when the attempt settles.
   }
   /** Fixed versioned RPC boundary; never accepts a caller-controlled REST path. */
-  async requestSyncRpc(scope: CloudAccountScope, rpc: 'sync_post_command' | 'sync_post_reserved_document_v1' | 'sync_command_receipt' | 'reserve_sync_document_numbers_v1' | 'sync_document_numbering_status_v1' | 'register_sync_device' | 'transfer_sync_device' | 'sync_changes' | 'sync_snapshot', input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+  async requestSyncRpc(scope: CloudAccountScope, rpc: 'sync_post_command' | 'sync_post_reserved_document_v1' | 'sync_command_receipt' | 'reserve_sync_document_numbers_v1' | 'sync_document_numbering_status_v1' | 'sync_pilot_eligibility_v1' | 'register_sync_device' | 'transfer_sync_device' | 'sync_changes' | 'sync_snapshot', input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
     const account = { ...scope };
     this.assertAccount(account);
-    if (!['sync_post_command','sync_post_reserved_document_v1','sync_command_receipt','reserve_sync_document_numbers_v1','sync_document_numbering_status_v1','register_sync_device','transfer_sync_device','sync_changes','sync_snapshot'].includes(rpc) || signal.aborted) throw new Error('Invalid synchronization RPC.');
+    if (!['sync_post_command','sync_post_reserved_document_v1','sync_command_receipt','reserve_sync_document_numbers_v1','sync_document_numbering_status_v1','sync_pilot_eligibility_v1','register_sync_device','transfer_sync_device','sync_changes','sync_snapshot'].includes(rpc) || signal.aborted) throw new Error('Invalid synchronization RPC.');
     const body = canonicalJson(input);
     if (utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
     if (this.session!.expires <= Date.now() + 30000) await this.refresh();

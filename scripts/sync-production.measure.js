@@ -30,7 +30,11 @@ const connection = ['-X', '-w', '-h', '127.0.0.1', '-p', String(runtime.port), '
 run(createdb, ['-w', '-h', '127.0.0.1', '-p', String(runtime.port), '-U', 'postgres', dbName], 'createdb');
 try {
   run(psql, [...connection, '-f', path.join(repo, 'supabase/tests/bootstrap-native.sql')], 'native bootstrap');
-  const migrations = fs.readdirSync(path.join(repo, 'supabase/migrations')).filter(file => file.endsWith('.sql')).sort();
+  // These broad development scenarios deliberately exercise transfers and
+  // commands outside the first pilot allowlist. The SQL harness separately
+  // installs and tests the default-deny 043 production scope.
+  const migrations = fs.readdirSync(path.join(repo, 'supabase/migrations'))
+    .filter(file => file.endsWith('.sql') && file < '202612100043_sync_financial_pilot_gate.sql').sort();
   for (const file of migrations) {
     run(psql, [...connection, '-f', path.join(repo, 'supabase/migrations', file)], file);
   }

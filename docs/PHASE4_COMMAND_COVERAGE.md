@@ -1,8 +1,11 @@
 # Phase 4 capture and delivery coverage
 
-December 9, 2026. **Hosted automatic delivery is disabled for every row.** Captured
-input is durable evidence of local intent; only the bounded subset below has passed
-the production adapter against isolated PostgreSQL.
+December 10, 2026. **Hosted automatic delivery remains inactive.** Captured input
+is durable evidence of local intent. The bounded subset below has been exercised
+against isolated PostgreSQL. Migration 043 adds a separate financial-only
+authorization boundary that stays closed until a specific pilot grant exists.
+The [pilot record](HOSTED_SYNTHETIC_PILOT.md) describes its narrower command
+scope and hosted approval prerequisites.
 
 | Local surface | Atomic new-operation capture | Delivery requirement |
 | --- | --- | --- |

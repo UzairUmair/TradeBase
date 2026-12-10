@@ -10,6 +10,7 @@ export interface SyncDelivery {
   /** Verify durable receipt, IDs and authoritative effects before returning. */
   reconcile(row: OutboxCommand, response: unknown, signal: AbortSignal): Promise<SyncReceipt>;
   replenishNumberReservations?(businesses: readonly string[], signal: AbortSignal): Promise<void | number>;
+  pauseBusinessAfterConfirmation?(row: OutboxCommand): boolean;
   assertCurrent(): void;
 }
 export function retryDelay(attempt: number, random: number, retryAfter = 0): number {
@@ -70,6 +71,10 @@ export class SyncWorker {
           });
           check();
           await this.store.confirm(row, receipt, this.options.now());
+          if (this.delivery.pauseBusinessAfterConfirmation?.(row)) {
+            paused.add(row.businessId);
+            this.hasFullBatch = true;
+          }
           if (count === limit - 1) this.hasFullBatch = true;
         } catch (error) {
           // Account transitions leave the old lease recoverable; never write another workspace.

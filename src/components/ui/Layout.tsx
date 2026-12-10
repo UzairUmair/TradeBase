@@ -51,10 +51,10 @@ const SYNC: Record<SyncState, { icon: LucideIcon; fg: ColorToken; bg: string; sh
   synced: { icon: CircleCheck, fg: 'success', bg: colors.successBg, short: 'sync.syncedShort', long: 'sync.synced' },
   saving: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.savingShort', long: 'sync.saving' },
   offline: { icon: CloudOff, fg: 'warning', bg: colors.warningBg, short: 'sync.offlineShort', long: 'sync.offline' },
-  pending: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
-  syncing: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
+  pending: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.pilotPendingShort', long: 'sync.pilotPending' },
+  syncing: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.syncingShort', long: 'sync.syncing' },
   failed: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
-  conflicts: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
+  conflicts: { icon: HardDriveDownload, fg: 'warning', bg: colors.warningBg, short: 'sync.pilotReviewShort', long: 'sync.pilotReview' },
 };
 
 /** Durable parent commands belonging to the currently displayed business. */
@@ -68,7 +68,7 @@ function useDurableSyncState(): SyncState {
   return useSyncStatus(s => {
     if (s.businessId !== businessId) return 'local';
     if (s.connected === false) return 'offline';
-    if (!s.accepted && s.state !== 'saving') return 'local';
+    if (!s.accepted && s.state !== 'saving' && s.state !== 'conflicts') return 'local';
     return s.state;
   });
 }

@@ -17,6 +17,7 @@ import { loadPreferences } from './preferenceService';
 import { assertAccountAccess, captureAccountAccess, invalidateAccountAccess } from './accountAccessEpoch';
 import { validateOfflineAuthorization, type OfflineAuthorization } from './offlineAccountPolicy';
 import { loadSecurityConfig, unlockWithBiometrics, unlockWithPin } from './securityService';
+import { SyncFailure, type SyncScope } from '@/sync/types';
 
 const OFFLINE_KEY = 'tradebase.account-offline.v1';
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
@@ -263,6 +264,49 @@ export async function revalidateAccount() {
   const epoch = captureAccountAccess();
   try { if (!cloudAuth.getStatus().user) await cloudAuth.restore(); assertAccountAccess(epoch); await acceptOnlineAccount(epoch); }
   catch (error) { assertAccountAccess(epoch); fail(error); throw error; }
+}
+
+/** Restore online credentials after a pilot installation has been opened
+ * offline, preserving the current business and any unsaved form. */
+export async function resumePilotAccount(scope: SyncScope): Promise<void> {
+  const before = session.getState();
+  if (before.user?.id !== scope.accountId || before.online || !cloudConfig.enabled || cloudConfig.url !== scope.projectUrl) {
+    throw new SyncFailure('authorization');
+  }
+  const epoch = captureAccountAccess();
+  try {
+    validateOfflineAuthorization(offline, scope.projectUrl, Date.now());
+    if (!cloudAuth.getStatus().user) await cloudAuth.restore();
+    assertAccountAccess(epoch);
+    const account = cloudAuth.captureAccount();
+    const user = await cloudAuth.getUser();
+    assertAccountAccess(epoch);
+    if (account.url !== scope.projectUrl || account.userId !== scope.accountId || user.id !== scope.accountId) {
+      throw new SyncFailure('authorization');
+    }
+    const memberships = await cloudAuth.listBusinesses();
+    cloudAuth.assertAccount(account);
+    assertAccountAccess(epoch);
+    const current = session.getState();
+    if (current.user?.id !== scope.accountId || current.online) return;
+    const local = new Set(current.businesses.filter(business => business.localAvailable).map(business => business.id));
+    const active = memberships.filter(business => !business.archivedAt);
+    const authorized = new Set(active.map(business => business.id));
+    if ([...local].some(businessId => !authorized.has(businessId))) {
+      await signOut();
+      return;
+    }
+    setAuthorizedBusinesses([...authorized]);
+    session.setState({ user, online: true, error: null,
+      businesses: memberships.map(business => ({ ...business, localAvailable: authorized.has(business.id) && local.has(business.id) })) });
+    await persistOffline(epoch);
+  } catch (error) {
+    assertAccountAccess(epoch);
+    const kind = cloudErrorCategory(error);
+    if (kind === 'network' || kind === 'rate-limited') throw new SyncFailure('network');
+    if (error instanceof SyncFailure || kind === 'credentials' || !cloudAuth.getStatus().user) await signOut();
+    throw new SyncFailure('authorization');
+  }
 }
 
 /** Called on foreground and periodically; offline permission never extends itself. */

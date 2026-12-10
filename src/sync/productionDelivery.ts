@@ -2,12 +2,14 @@ import { AuthError, type CloudAccountScope, type CloudAuthClient } from '@/cloud
 import { createProductionAdapter, type ProductionAdapterOptions } from './productionAdapter';
 import { createDocumentNumberReservations, type NumberReservationRpc } from './documentNumberReservations';
 import { createProductionPersistence } from './productionPersistence';
+import { verifyPilotEligibility, type PilotDevice } from './pilotEligibility';
 import { SyncFailure, type SyncScope } from './types';
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_CONFLICT_BYTES = 4096;
 const MAX_RESERVATION_BYTES = 4096;
-type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc;
+type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc |
+  'sync_pilot_eligibility_v1' | 'register_sync_device';
 
 /** Explicitly accepted account/business scopes only. This constructor does not
  * enroll a business, register a device, or turn on hosted synchronization. */
@@ -54,8 +56,8 @@ export function createProductionDelivery(input: {
         throw new SyncFailure(code, retryAfter(response.headers.get('Retry-After')), discrepancy);
       }
       if (!json) throw new SyncFailure('network');
-      const responseLimit = rpc === 'reserve_sync_document_numbers_v1' || rpc === 'sync_document_numbering_status_v1'
-        ? MAX_RESERVATION_BYTES : MAX_RECEIPT_BYTES;
+      const responseLimit = rpc === 'sync_post_command' || rpc === 'sync_post_reserved_document_v1' || rpc === 'sync_command_receipt'
+        ? MAX_RECEIPT_BYTES : MAX_RESERVATION_BYTES;
       if (Number(response.headers.get('content-length')) > responseLimit) throw new SyncFailure('integrity');
       return await readReceipt(response.body, controller.signal, check, responseLimit);
     } finally {
@@ -97,6 +99,19 @@ export function createProductionDelivery(input: {
   };
   return Object.assign(adapter, {
     numberReservations,
+    async verifyPilot(device: PilotDevice, signal: AbortSignal): Promise<boolean> {
+      assertReservationScope(device.businessId);
+      const result = await request('sync_pilot_eligibility_v1', {
+        p_business_id: device.businessId, p_device_id: device.deviceId, p_device_generation: device.generation,
+      }, signal);
+      return verifyPilotEligibility(result, scope.accountId, device);
+    },
+    async registerPilotDevice(businessId: string, registrationId: string, signal: AbortSignal): Promise<unknown> {
+      assertReservationScope(businessId);
+      return request('register_sync_device', {
+        p_business_id: businessId, p_registration_id: registrationId, p_label: 'TradeBase financial pilot',
+      }, signal);
+    },
     async replenishNumberReservations(businesses: readonly string[], signal: AbortSignal): Promise<number | undefined> {
       let retryAfter: number | undefined;
       for (const businessId of new Set(businesses)) {

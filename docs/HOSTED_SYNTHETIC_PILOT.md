@@ -1,0 +1,104 @@
+# TradeBase hosted synthetic pilot
+
+## Hosted catalog evidence — December 10, 2026
+
+The authenticated dashboard SQL editor for the existing Free project
+`rkwkthhdjbxkmypsvbic` executed read-only SQL transactions. The project
+reported a 14 MB database, 25 RLS-enabled public tables, 15 businesses,
+53 operations, 18 financial documents, 41 journals, and one Storage
+object with 68 bytes in its metadata. Existing records are outside the
+pilot. These aggregates describe the observed project state. Organization
+egress, authentication and function usage still require the usage dashboard.
+
+The migration ledger has `20261207150513 firebase_identity_bridge` and
+`20261207152128 firebase_session_revocation`. The schema contains the
+legacy financial command and Firebase identity table. The inspected
+versioned device, receipt, feed, snapshot, reservation and numbered
+posting RPCs were absent. The device/receipt/numbering tables, supported
+Firebase revocation table, financial drafts/corrections, and idempotent
+master creation receipts were also absent. The Edge Function list showed
+`firebase-session`. The Storage policies include legacy attachment policies.
+The public legacy command and master routines observed in the catalog
+are executable by authenticated users and have no anonymous execution grant.
+
+[Migration history](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/database/migrations) ·
+[SQL Editor](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/sql) ·
+[Edge Functions](https://supabase.com/dashboard/project/rkwkthhdjbxkmypsvbic/functions)
+
+## Migration reconciliation
+
+This is preparation for the approval manifest. Hosted equivalents remain
+provisional wherever only catalog markers were observed. Compare exact
+definitions, ownership, grants, policies and trigger order with disposable
+reference databases before selecting a deployment bundle.
+
+| Repository migrations | Hosted evidence | Required action and dependency |
+|---|---|---|
+| 001 ownership, 002 financial, 003 Storage, 004 lifecycle | Legacy ownership, financial relations and attachment policies exist | Match definitions before accepting the base. Preserve existing business, operation and object IDs. High impact |
+| 005 expansion, 006 master parity, 007 attachments, 008 reporting | Existing expansion/masters/attachments markers. Prior dashboard evidence recorded reporting | Compare functions, table constraints, triggers and scopes. Stage additive corrections only for discrepancies. High impact |
+| 009 private gateway | Legacy Storage policies and single Firebase Edge Function observed | Identify dependencies on shared private helpers before migration selection. Keep private attachment delivery disabled for this pilot. High impact |
+| 010 restricted roles | Exact policy diff pending | Review effects on every existing role before applying dependent changes. High impact |
+| 011 financial lifecycle, 012 master parity completion | Draft and correction tables and master create receipts absent | Validate the reviewed upgrades against a preserved copy of the hosted base. High impact |
+| 013 Firebase identity bridge, 014 Firebase revocation | Alternate migration identifiers above. Identity table observed | Compare function bodies, private schema and grants. Retain the existing deployed history rows. High impact |
+| 015–021 receipts, device feed, supported revocation, write fence and compatibility | Key RPCs and tables absent from project | Verify dependencies and install new routes with the 043 gate already effective before clients can call them. Review Firebase Edge Function compatibility with supported revocation. High impact |
+| 022–036 command parity, inventory, periods and master data | Receipt executor absent | Use reviewed dependency order. Validate the pilot command set and preservation of historical financial records in a disposable copy. High impact |
+| 037–042 numbering, preferences and period metadata | Versioned number RPCs and authority tables absent | Apply only after verified executor migration. Preserve historical numbers and original receipt bytes. High impact |
+| 043 financial pilot authorization | Local candidate, awaiting acceptance | Explicit grant with one account, empty business, pending initial device, exact initialization operation and expiry. Test closed-by-default behavior. High impact |
+
+The exact migration filenames are versioned under
+[`supabase/migrations`](../supabase/migrations). The final approval
+manifest must list individual hashes of the specific hosted deployment
+files, dependencies, expected catalog deltas and restore evidence.
+
+## Proposed financial-only scope
+
+One synthetic Firebase account mapped to its canonical UUID, one
+new business, and one initial billing device at generation 1. Exact
+identities and the initialization operation ID are pending approved
+provisioning and must be bound before the grant can be activated.
+The grant expires after at most seven days. Private attachments,
+replacement-device enrollment and writable recovery remain outside this scope.
+
+The candidate supports empty business initialization, customer/supplier
+and catalog creation, financial account creation, owner deposits and
+withdrawals, purchases, invoices and cash sales, customer and supplier
+payments, expenses, and scoped party/catalog edits. The first command is
+the exact staged initialization operation. Normal delivery requires both
+verified document-number ranges on the same device generation.
+
+Expected essential fixture totals are 90 stock units, PKR 72,000 stock
+value, PKR 90,500 cash, zero receivables, PKR 60,000 payables,
+PKR 2,500 net profit, PKR 162,500 assets and PKR 102,500 equity.
+The synthetic pilot must reject unapproved businesses, foreign
+device generations, excluded commands, duplicate claims and altered
+receipts. Estimate under 10 MB of financial request/response bodies for
+the initial functional checks, excluding app download and auth.
+This is a planning ceiling. Hosted measurements are pending.
+
+## Approval prerequisites and stop conditions
+
+1. Obtain the exact definition diff and verify a recoverable backup of
+   affected application data, Auth identity references and Storage
+   objects using a disposable restore. A database backup alone does
+   not contain Storage object bytes. [Supabase backup scope](https://supabase.com/docs/guides/platform/backups)
+2. Verify fresh Firebase login, session rotation on offline restart,
+   device possession and revocation. The current Firebase bridge can
+   mint a new Supabase session on refresh. The billing device is
+   bound to the original Supabase session and must stay fenced until
+   a reviewed proof of possession can safely rebind it.
+3. Verify the remaining rollout prerequisites, inspect current Free
+   usage and finalize the bundle, synthetic identities and approval.
+   [Supabase migration workflow](https://supabase.com/docs/guides/deployment/database-migrations) ·
+   [Supabase usage and billing](https://supabase.com/docs/guides/platform/billing-on-supabase)
+4. After the exact host changes are approved, install and verify
+   the gated bundle, provision the named account and business,
+   bind the initial device, and run online and offline-to-online
+   scenarios through the normal app. Collect only sanitized evidence.
+
+Stop on catalog drift, any unexpected existing-record change, an
+authorization failure, numbers that differ across local and cloud,
+duplicate financial effects, or insufficient Free-plan capacity.
+Disable client eligibility and revoke the pilot grant under the
+business lock. Preserve all local intents, sealed receipts and records.
+Use a reviewed forward correction for deployment issues. Keep the
+verified recovery material for a separately authorized restoration.

@@ -8,9 +8,22 @@ Android automatic backup is explicitly disabled through `android.allowBackup: fa
 
 The native app lock protects UI access. The live SQLite database remains unencrypted; it is opened and datasets are loaded before the lock boundary mounts. Portable `.tbbackup` exports already implement authenticated AES-256-GCM with a separate generated recovery key (`src/services/encryptedBackupService.ts`); this does not encrypt live SQLite. Explicit plaintext `.tbworkspace`/legacy database exports and the pre-restore local recovery archive remain unencrypted. Native encrypted export/restore behavior is still unexecuted and not accepted. No SQLCipher configuration or database client changes are included. Web has no app lock.
 
-All native device/build verification in this report remains **UNEXECUTED / NOT ACCEPTED**. Read-only prerequisite checks are evidence of environment availability only. [Production release blockers](PRODUCTION_RELEASE_BLOCKERS.md) and [sync execution report](SYNC_TEST_REPORT.md) keep the gates separate; Phase 4A requires cloud service acceptance plus explicit owner PowerSync-environment authorization before PowerSync implementation or connection.
+Installed-device verification remains pending. The [production release
+blockers](PRODUCTION_RELEASE_BLOCKERS.md) and [sync execution
+report](SYNC_TEST_REPORT.md) track separate cloud and device gates.
 
 Biometric setup requires enrolled strong biometrics, matching the strong-only unlock prompt. Settings PIN fields are cleared when the security store locks and when AppState leaves active, including before a lock has been configured. Strings already passed to an in-flight service call cannot be securely erased from JavaScript memory. Device behavior still requires verification.
+
+## Android build resumed on December 10, 2026
+
+OpenJDK 17, Android platform 37, build-tools 37.0.0, platform tools,
+NDK 27.1.12297006, CMake 3.22.1 and Gradle 9.4.1 are installed in
+`%LOCALAPPDATA%\TradeBaseBuild`. Android SDK license acceptance was
+authorized for the local build. The native project was generated with
+Expo prebuild. The internal release-format build targets `arm64-v8a` and
+`x86_64`. Gradle reached Expo and React Native plugin compilation.
+APK signature, package, manifest and installed flows require the finished
+artifact. ADB found no connected device.
 
 ## Environment observed on 2026-12-04
 

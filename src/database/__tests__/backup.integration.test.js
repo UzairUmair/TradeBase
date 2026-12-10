@@ -34,8 +34,16 @@ jest.mock('expo-sqlite', () => {
     adapters.push(db); return db;
   }
   const current = adapter(path.join(directory, 'workspace.db'));
+  const accounts = new Map();
   return {
-    openDatabaseAsync: async () => current,
+    openDatabaseAsync: async name => {
+      if (name === 'tradebase.db') return current;
+      if (!accounts.has(name)) accounts.set(name, adapter(path.join(directory, `account-${++sequence}.db`)));
+      const selected = accounts.get(name);
+      if (!selected.native.isOpen) selected.reopen();
+      return selected;
+    },
+    __moveToFreshInstallationForTest: (name) => { accounts.delete(name); },
     deserializeDatabaseAsync: async bytes => {
       const file = path.join(directory, `candidate-${++sequence}.db`);
       fs.writeFileSync(file, bytes); return adapter(file);
@@ -371,4 +379,90 @@ test('stale archives cannot erase retry/rejection evidence or regress durable co
   await restoreBackup(await createWorkspaceBackup());
   expect(await inReadTransaction(db => db.getFirstAsync('SELECT status,server_commit_reference FROM sync_outbox WHERE operation_id=?', row.operation_id)))
     .toEqual({ status: 'confirmed', server_commit_reference: 'synthetic-reconciled' });
+});
+
+test('legacy local-only billing resumes on its original installation and stays gated on a fresh one', async () => {
+  const db = require('@/database/client');
+  const sqlite = require('expo-sqlite');
+  const { useAccountSessionStore } = require('@/stores/accountSessionStore');
+  const { createOrUpdateParty, createOrUpdateCatalogItem } = require('@/services/masterDataService');
+  const { postInvoice } = require('@/services/invoiceService');
+  const { postPurchase } = require('@/services/purchaseService');
+  const { randomUUID: uuid } = require('node:crypto');
+  const project = 'https://backup-synthetic.supabase.co';
+  const userId = uuid();
+  try {
+    const scope = await db.openAccountDatabase(project, userId);
+    const { id: businessId } = await createBusiness({ name: 'Local legacy billing' });
+    useAccountSessionStore.setState({ businesses: [{ id: businessId }] });
+    db.setAuthorizedBusinesses([businessId]);
+    const originalInstallation = await inReadTransaction(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation'));
+    const [customerId, supplierId] = await Promise.all([
+      createOrUpdateParty(businessId, 'customer', { name: 'Customer' }),
+      createOrUpdateParty(businessId, 'supplier', { name: 'Supplier' }),
+    ]);
+    const unit = await inReadTransaction(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', businessId));
+    const product = await createOrUpdateCatalogItem(businessId, { name: 'Stock', itemType: 'product', unitId: unit.id, tracksInventory: true });
+    const invoiceInput = { businessId, transactionDate: '2026-12-08', customerId,
+      items: [{ catalogItemId: product, quantityMilli: 1000, unitPriceMinor: 30000 }] };
+    const purchaseInput = { businessId, transactionDate: '2026-12-08', supplierId,
+      items: [{ catalogItemId: product, quantityMilli: 3000, unitCostMinor: 10000 }] };
+    const invoiceOperation = uuid();
+    const purchase = await postPurchase({ ...purchaseInput, operationId: uuid() });
+    const invoice = await postInvoice({ ...invoiceInput, operationId: invoiceOperation });
+    const invoiceIntent = await inReadTransaction(tx => tx.getFirstAsync('SELECT * FROM sync_outbox WHERE operation_id=?', invoiceOperation));
+    expect(invoiceIntent.status).toBe('pending');
+    const currentArchive = await createBackup();
+    const source = await sqlite.deserializeDatabaseAsync(currentArchive);
+    let legacy;
+    try {
+      await source.execAsync(`
+        DROP TABLE sync_document_number_claims;
+        DROP TABLE sync_document_number_reservations;
+        DROP TABLE sync_document_number_authority;
+        DELETE FROM schema_migrations WHERE version=12;
+      `);
+      legacy = await source.serializeAsync();
+    } finally { await source.closeAsync(); }
+    expect(await previewBackup(legacy)).toMatchObject({ billingReviewIds: [] });
+    const renumbered = await sqlite.deserializeDatabaseAsync(currentArchive);
+    try {
+      await renumbered.runAsync("UPDATE invoices SET invoice_number='INV-000099' WHERE id=?", invoice.id);
+      await expect(previewBackup(await renumbered.serializeAsync())).rejects.toThrow('does not preserve the number issued');
+      await renumbered.runAsync('UPDATE invoices SET invoice_number=? WHERE id=?', invoice.number, invoice.id);
+      await renumbered.runAsync("UPDATE document_sequences SET next_number=1 WHERE business_id=? AND document_type='invoice'", businessId);
+      await expect(previewBackup(await renumbered.serializeAsync())).rejects.toThrow('would rewind a document number sequence');
+    } finally { await renumbered.closeAsync(); }
+    await restoreBackup(legacy);
+    expect(await postInvoice({ ...invoiceInput, operationId: invoiceOperation })).toEqual(invoice);
+    expect((await postInvoice({ ...invoiceInput, operationId: uuid() })).number).toBe('INV-000002');
+
+    await db.detachAccountDatabase();
+    sqlite.__moveToFreshInstallationForTest(scope.databaseName);
+    await db.openAccountDatabase(project, userId);
+    db.setAuthorizedBusinesses([businessId]);
+    const freshInstallation = await inReadTransaction(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation'));
+    expect(freshInstallation).not.toEqual(originalInstallation);
+    expect(await listBusinesses()).toEqual([]);
+    expect(await previewBackup(legacy)).toMatchObject({ billingReviewIds: [businessId] });
+    const foreign = await sqlite.deserializeDatabaseAsync(currentArchive);
+    try {
+      await foreign.runAsync(`INSERT INTO sync_device_authority
+        (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active','2026-12-08')`, businessId, userId, project, uuid());
+      await expect(previewBackup(await foreign.serializeAsync())).rejects.toThrow('would change document numbering authority');
+    } finally { await foreign.closeAsync(); }
+    expect(await restoreBackup(legacy)).toMatchObject({ billingReviewIds: [businessId] });
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation'))).toEqual(freshInstallation);
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT * FROM sync_outbox WHERE operation_id=?', invoiceOperation))).toEqual(invoiceIntent);
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT invoice_number FROM invoices WHERE id=?', invoice.id))).toEqual({ invoice_number: invoice.number });
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT purchase_number FROM purchases WHERE id=?', purchase.id))).toEqual({ purchase_number: purchase.number });
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT state FROM sync_business_state WHERE business_id=?', businessId))).toEqual({ state: 'review_required' });
+    const { createOutboxStore } = require('@/sync/store');
+    await expect(createOutboxStore({ accountId: userId, projectUrl: project }).claim(Date.now(), uuid(), [businessId])).resolves.toBeNull();
+    await expect(postInvoice({ ...invoiceInput, operationId: uuid() })).rejects.toThrow('restoring and verifying');
+    await expect(postPurchase({ ...purchaseInput, operationId: uuid() })).rejects.toThrow('restoring and verifying');
+  } finally {
+    await db.detachAccountDatabase();
+    useAccountSessionStore.setState({ businesses: [] });
+  }
 });

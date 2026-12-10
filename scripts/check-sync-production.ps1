@@ -35,7 +35,8 @@ try {
     $syncResults += @{ suite=$syncTest; phase='historical-001-014'; result='passed' }
     Write-Output "PASS historical: $syncTest"
   }
-  foreach ($syncMigration in $syncMigrations | Where-Object { $_.Name -ge '202612080015' }) { Invoke-SyncSql $syncMigration.FullName }
+  $syncPilotBoundary = '202612100043_sync_financial_pilot_gate.sql'
+  foreach ($syncMigration in $syncMigrations | Where-Object { $_.Name -ge '202612080015' -and $_.Name -lt $syncPilotBoundary }) { Invoke-SyncSql $syncMigration.FullName }
   foreach ($syncTest in @('sync-command-receipts.sql','device-feed.sql','supported-session-revocation.sql','sync-lookup-updates.sql','sync-catalog-updates.sql','sync-warehouse-lifecycle.sql','sync-catalog-lifecycle.sql','sync-business-profile.sql','sync-document-number-reservations.sql','sync-document-numbering-api.sql','sync-accounting-period-history.sql','sync-document-preference-revisions.sql')) {
     Invoke-SyncSql (Join-Path $syncRepo "supabase/tests/$syncTest")
     $syncResults += @{ suite=$syncTest; phase='production-sync'; result='passed' }
@@ -47,6 +48,10 @@ try {
     $syncResults += @{ suite=$syncTest; phase='post-upgrade'; result='passed' }
     Write-Output "PASS post-upgrade: $syncTest"
   }
+  foreach ($syncMigration in $syncMigrations | Where-Object { $_.Name -ge $syncPilotBoundary }) { Invoke-SyncSql $syncMigration.FullName }
+  Invoke-SyncSql (Join-Path $syncRepo 'supabase/tests/sync-financial-pilot-gate.sql')
+  $syncResults += @{ suite='sync-financial-pilot-gate.sql'; phase='financial-pilot'; result='passed' }
+  Write-Output 'PASS financial pilot: sync-financial-pilot-gate.sql'
   $syncRecord = @{ database=$syncDb; host='127.0.0.1'; port=$Port; suites=$syncResults; hosted=$false; migrations=@($syncMigrations.Name) }
   if ($EvidenceFile) { $syncRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $EvidenceFile -Encoding UTF8 }
   Write-Output "Retained isolated production-sync database: $syncDb"

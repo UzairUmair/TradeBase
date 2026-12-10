@@ -25,6 +25,7 @@ export function createOutboxStore(requestedScope: SyncScope): OutboxStore {
         o.installation_id AS installationId,o.command_type AS commandType,o.payload_version AS payloadVersion,o.payload_json AS payloadJson,o.payload_hash AS payloadHash,
         o.local_result_json AS localResultJson,o.local_sequence AS localSequence,o.attempt_count AS attemptCount
         FROM sync_outbox o WHERE o.account_id=? AND o.project_url=? AND o.parent_operation_id IS NULL
+          AND NOT EXISTS(SELECT 1 FROM sync_business_state g WHERE g.business_id=o.business_id)
           AND o.local_sequence IN (SELECT (SELECT p.local_sequence FROM sync_outbox p WHERE p.business_id=eligible.value AND p.parent_operation_id IS NULL AND p.status<>'confirmed' ORDER BY p.local_sequence LIMIT 1) FROM json_each(?) eligible)
           AND o.payload_json IS NOT NULL AND o.payload_hash IS NOT NULL AND o.local_result_json IS NOT NULL
           AND ((o.status IN ('pending','retry_scheduled') AND o.next_retry_at<=?) OR (o.status IN ('uploading','awaiting_confirmation') AND o.lease_expires_at<=?))

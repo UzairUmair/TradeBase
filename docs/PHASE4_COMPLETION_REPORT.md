@@ -5,6 +5,27 @@ financial-account baseline and subsequent stock and opening-entry validation.
 The original Phase 4 evidence below provides the historical comparison.
 Hosted delivery remains disabled.
 
+## December 10 pilot and recovery evidence
+
+Migration 043 and the app scheduler enforce scoped pilot enrollment, exact
+initialization, and confirmed invoice and purchase numbering authority before
+normal delivery. Isolated PostgreSQL verified the grant, denied unapproved
+access and excluded commands, detected an intervening legacy write, and denied
+delivery after revocation. The app tests verified reconnect wakeups and
+same-device backup compatibility. A fresh installation restoring an
+account-bound backup enters review with writes blocked.
+
+| Acceptance area | Current evidence |
+| --- | --- |
+| Local financial posting and replay | Locally verified in seven file-backed SQLite/PostgreSQL scenarios through 042. The dedicated 043 suite verifies the pilot gate |
+| Hosted migration inventory | Hosted read-only catalog evidence in the [pilot record](HOSTED_SYNTHETIC_PILOT.md). Exact definition reconciliation and a verified restore are pending |
+| Live online and reconnect delivery | Blocked on scoped activation authorization and verified session rotation. No hosted financial transaction was attempted |
+| Incremental application and full writable recovery | Incomplete. Staging and partial read-only recovery are locally verified |
+| Replacement device and private attachments | Incomplete. Neither is in the initial pilot |
+| Remaining master revisions | Incomplete. Strict protection covers standalone document preferences |
+| Firebase restart, native acceptance and encryption | Incomplete. The existing billing binding needs verified possession across session rotation |
+| Local validation | 581 Jest tests in 49 suites, 40 SQL suites, seven file-backed integration scenarios, six SQLite checks, typecheck, Expo lint and web export passed |
+
 | Area | Implemented result | Remaining work / evidence |
 | --- | --- | --- |
 | A — Preservation | Feature branch from Phase 3F `6dbf4ad`; prior migrations and drafts retained | Publication receipt records final branch/PR |

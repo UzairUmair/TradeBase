@@ -7,10 +7,16 @@ import * as Network from 'expo-network';
 import { AppState } from 'react-native';
 import { getAccountScope, inReadTransaction } from '@/database/client';
 import { markCommandChanged, publishCommittedCommands } from '../events';
+import { loadPilotDevices, nextPilotDeliveryDelay } from '../pilotEligibility';
+import { createPilotDelivery } from '../pilotDelivery';
 
 jest.mock('expo-network', () => ({ getNetworkStateAsync: jest.fn().mockResolvedValue({ isConnected: true, isInternetReachable: true }), addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })) }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'synthetic-lease' }));
 jest.mock('@/database/client', () => ({ getAccountScope: jest.fn(), requireAccountScope: jest.fn(), inReadTransaction: jest.fn(), inWriteTransaction: jest.fn() }));
+jest.mock('@/cloud/runtime', () => ({ cloudAuth: { captureAccount: () => ({ userId: 'actor', url: 'https://synthetic.test', revision: 1 }) } }));
+jest.mock('@/services/accountCoordinator', () => ({ resumePilotAccount: jest.fn() }));
+jest.mock('../pilotEligibility', () => ({ loadPilotDevices: jest.fn(), nextPilotDeliveryDelay: jest.fn() }));
+jest.mock('../pilotDelivery', () => ({ createPilotDelivery: jest.fn() }));
 const scope = { generation: 1, userId: 'actor', projectUrl: 'https://synthetic.test' };
 const summary = { pending: 3, review: 0, confirmed: 0, active: 0, unbound: 0, nextRetryAt: null };
 let stop: (() => void) | undefined;
@@ -19,9 +25,11 @@ beforeEach(() => {
   Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
   jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
   (getAccountScope as jest.Mock).mockReturnValue(scope);
+  (loadPilotDevices as jest.Mock).mockResolvedValue([]);
+  (nextPilotDeliveryDelay as jest.Mock).mockResolvedValue(null);
   (inReadTransaction as jest.Mock).mockResolvedValue(summary);
   jest.requireMock('@/database/client').requireAccountScope.mockReturnValue(scope);
-  useAccountSessionStore.setState({ user: { id: 'actor' }, phase: 'ready' });
+  useAccountSessionStore.setState({ user: { id: 'actor' }, phase: 'ready', online: true, businesses: [] });
   useAppStore.setState({ activeBusinessId: 'business' });
 });
 afterEach(() => { stop?.(); stop = undefined; jest.restoreAllMocks(); jest.useRealTimers(); });
@@ -79,4 +87,37 @@ test('attachment-only commits wake the gated runtime without HTTP or retry polli
     expect(inReadTransaction).toHaveBeenCalledTimes(calls + 1);
     expect(http).not.toHaveBeenCalled();
   } finally { http.mockRestore(); }
+});
+
+test('only an eligible pilot enables financial delivery and connectivity resumes it automatically', async () => {
+  const device = { businessId: 'business', deviceId: 'device', generation: 1,
+    hasInitialRanges: true, initializationOperationId: 'init', initialized: true };
+  (loadPilotDevices as jest.Mock).mockResolvedValue([device]);
+  const eligibleBusinesses = jest.fn().mockResolvedValue(['business']);
+  const clearApproval = jest.fn();
+  (createPilotDelivery as jest.Mock).mockReturnValue({
+    delivery: { eligibleBusinesses, assertCurrent: jest.fn() },
+    acceptedBusinesses: () => ['business'],
+    eligibleBusinesses: () => ['business'],
+    clearApproval,
+    nextRetryDelay: () => null,
+  });
+  jest.requireMock('@/database/client').inWriteTransaction.mockResolvedValue(null);
+  (Network.getNetworkStateAsync as jest.Mock).mockResolvedValue({ isConnected: true, isInternetReachable: true });
+  stop = startAutomaticSync();
+  await jest.advanceTimersByTimeAsync(350);
+  expect(createPilotDelivery).toHaveBeenCalledWith(expect.objectContaining({ devices: [device] }));
+  expect(eligibleBusinesses).toHaveBeenCalledTimes(1);
+  expect(useSyncStatus.getState()).toMatchObject({ accepted: true, state: 'pending' });
+
+  const onNetwork = (Network.addNetworkStateListener as jest.Mock).mock.calls.at(-1)[0];
+  onNetwork({ isConnected: false });
+  await jest.advanceTimersByTimeAsync(350);
+  expect(eligibleBusinesses).toHaveBeenCalledTimes(1);
+  expect(clearApproval).toHaveBeenCalledTimes(1);
+  expect(useSyncStatus.getState().state).toBe('offline');
+
+  onNetwork({ isConnected: true, isInternetReachable: true });
+  await jest.advanceTimersByTimeAsync(350);
+  expect(eligibleBusinesses).toHaveBeenCalledTimes(2);
 });

@@ -109,6 +109,7 @@ export function BackupPanel({ page }: { page: string }) {
         <AppText>{t('recovery.preview', { bytes: selected.preview.bytes, schema: selected.preview.schemaVersion, businesses: selected.preview.businesses.length, attachments: selected.preview.attachmentCount })}</AppText>
         {selected.preview.externalAttachments === 'excluded' && <><AppText>{t('recovery.legacyHelp')}</AppText><AppTextInput label={t('recovery.legacyLabel')} value={legacyConfirmation} onChangeText={setLegacyConfirmation}/></>}
         {selected.preview.businesses.map(b => <AppText key={b.id}>{b.name}</AppText>)}
+        {!!selected.preview.billingReviewIds?.length && <AppText>{t('recovery.billingReview')}</AppText>}
         <AppTextInput label={t('recovery.restoreLabel')} value={confirmation} onChangeText={setConfirmation}/>
         <AppButton label={t(wasRestored ? 'recovery.reload' : 'recovery.replace')} loading={busy} onPress={() => run(async () => {
           if (confirmation !== 'RESTORE') throw new Error(t('recovery.restoreRequired'));

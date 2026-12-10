@@ -26,8 +26,9 @@ function positiveDecimal(value: unknown): number {
 
 async function activeDevice(tx: DatabaseTransaction, scope: SyncScope, businessId: string): Promise<Device> {
   const found = await tx.getFirstAsync<Device>(
-    `SELECT device_id,generation FROM sync_device_authority
-      WHERE business_id=? AND account_id=? AND project_url=? AND state='active'`,
+    `SELECT d.device_id,d.generation FROM sync_device_authority d
+      WHERE d.business_id=? AND d.account_id=? AND d.project_url=? AND d.state='active'
+        AND NOT EXISTS(SELECT 1 FROM sync_business_state g WHERE g.business_id=d.business_id)`,
     businessId, scope.accountId, scope.projectUrl,
   );
   if (!found || !uuid.test(found.device_id) || !Number.isSafeInteger(found.generation) || found.generation < 1) {
