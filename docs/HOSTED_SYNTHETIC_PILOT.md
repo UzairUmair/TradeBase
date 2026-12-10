@@ -91,6 +91,8 @@ The exact migration filenames are versioned under
 [`supabase/migrations`](../supabase/migrations). The final approval
 manifest must list individual hashes of the specific hosted deployment
 files, dependencies, expected catalog deltas and restore evidence.
+The [deployment candidate](HOSTED_PILOT_CANDIDATE.md) records the source
+digests and the migration-order rehearsal through 044.
 
 ### Local upgrade rehearsals
 

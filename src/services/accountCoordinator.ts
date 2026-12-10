@@ -200,6 +200,19 @@ export async function refreshBusinesses() {
   authDiagnostic({ stage: 'memberships', state: 'succeeded' });
 }
 
+/** Update local availability after a verified backup import without changing memberships. */
+export async function refreshLocalBusinessAvailability() {
+  const epoch = captureAccountAccess();
+  if (!session.getState().user) throw new Error('Verify the account before restoring a workspace.');
+  const local = new Set((await listBusinesses()).map(business => business.id));
+  assertAccountAccess(epoch);
+  session.setState(state => ({
+    businesses: state.businesses.map(business => ({
+      ...business, localAvailable: !business.archivedAt && local.has(business.id),
+    })),
+  }));
+}
+
 export async function openBusiness(id: string) {
   const state = session.getState();
   const allowed = state.businesses.find(business => business.id === id && !business.archivedAt && business.localAvailable);

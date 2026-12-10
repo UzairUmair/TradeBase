@@ -36,8 +36,10 @@ export function MyBusinessesScreen() {
       <AppText variant="h2">{business.name}</AppText>
       <AppText color="textSecondary">{t('businessMetadata', { currency: business.currencyCode, role: t(`roles.${business.role}`, { defaultValue: t('roles.member') }) })}</AppText>
       <AppText variant="caption" color={business.archivedAt ? 'warning' : business.localAvailable ? 'primary' : 'textMuted'}>{t(business.archivedAt ? 'archived' : business.localAvailable ? 'availableLocally' : 'cloudOnly')}</AppText>
-      {!business.localAvailable && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('noSync')}</AppText> : null}
-      <AppButton label={t('openBusiness')} disabled={disabled || !business.localAvailable || !!business.archivedAt} loading={phase === 'opening_business'} onPress={() => void run(async () => { await openBusiness(business.id); router.replace('/(tabs)'); })} />
+      {business.localAvailable || business.archivedAt ? <AppButton label={t('openBusiness')} disabled={disabled || !!business.archivedAt} loading={phase === 'opening_business'} onPress={() => void run(async () => { await openBusiness(business.id); router.replace('/(tabs)'); })} /> : <>
+        <AppText variant="caption" color="textSecondary">{t('noSync')}</AppText>
+        <AppButton label={t('restoreWorkspace')} disabled={disabled} onPress={() => router.push('/account/workspace-restore')} />
+      </>}
       {mayManage(business.role) ? <>
         {business.localAvailable && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('archiveLocalBlocked')}</AppText> : null}
         {business.id === activeBusinessId && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('archiveActiveBlocked')}</AppText> : null}

@@ -1,5 +1,21 @@
 # Current development checkpoint
 
+## Restore a business after clearing app data
+
+The cloud membership can still appear after Android clears the local SQLite
+workspace. A cloud-only business now offers **Restore from backup** from
+the business list. The account restore screen previews the backup, checks
+the canonical account and business memberships, and refreshes which
+workspaces can open after the import. The workflow uses the existing
+backup validation, billing gate and rollback checks.
+
+Fresh-device cloud recovery still requires the deployed snapshot service and
+complete financial projection. The [hosted pilot candidate](HOSTED_PILOT_CANDIDATE.md)
+contains the reviewed source digests. Its migration order and both pilot
+authorization suites passed in disposable PostgreSQL. The planned pilot
+covers a synthetic empty business. Existing financial history needs a
+separate recovery and numbering acceptance path.
+
 ## Remembered sign-in and reconnect
 
 This checkpoint continues from `14b5f9a` on `feature/sync-foundation`.
@@ -21,8 +37,10 @@ reservations, device generation, and existing receipts intact during rebind.
 The file-backed local pilot verified the session rotation and upload of an
 offline invoice, purchase, two payments and an expense after reopening SQLite.
 It confirmed both document numbers and reconciled stock and financial reports.
-All 41 isolated PostgreSQL suites, 24 Firebase bridge checks and six SQLite
-schema checks passed.
+All 599 application tests in 51 suites, 41 isolated PostgreSQL suites, 24
+Firebase bridge checks and six SQLite schema checks passed. TypeScript, Expo
+lint and the web export also passed. Seven broader file-backed financial
+scenarios through migration 042 and the scoped pilot through 044 passed.
 
 The next activation step is to finish native acceptance and reconcile the exact
 hosted pilot manifest against the deployed catalog and a verified backup restore

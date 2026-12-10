@@ -14,7 +14,7 @@ import { useAppStore } from '@/stores/appStore';
 import { useExperienceStore } from '@/stores/experienceStore';
 import { decryptBackup, encryptBackup, generateRecoveryKey, MAX_PORTABLE_BACKUP_BYTES, validateBackupFilename } from '@/services/encryptedBackupService';
 
-export function BackupPanel({ page }: { page: string }) {
+export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () => Promise<void> }) {
   const { t } = useTranslation();
   const businessId = useAppStore(state => state.activeBusinessId);
   const [legacyConfirmation,setLegacyConfirmation] = useState('');
@@ -114,7 +114,7 @@ export function BackupPanel({ page }: { page: string }) {
         <AppButton label={t(wasRestored ? 'recovery.reload' : 'recovery.replace')} loading={busy} onPress={() => run(async () => {
           if (confirmation !== 'RESTORE') throw new Error(t('recovery.restoreRequired'));
           if (!restored.current) { await restoreBackup(selected.bytes,{ allowLegacyRaw: legacyConfirmation === 'LEGACY' }); restored.current = true; setWasRestored(true); await recordBackupEvent('restored', selected.name); }
-          await reload();
+          await (onRestore ?? reload)();
         })}/>
       </Card>}
     </>}

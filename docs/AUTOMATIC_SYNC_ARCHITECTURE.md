@@ -44,6 +44,14 @@ ranges on that generation. The worker wakes after local commits, on
 reconnection, and when the app returns to the foreground. Existing
 businesses without a pilot grant cannot use the new financial RPCs.
 
+Native TradeBase keeps the authenticated workspace open during a temporary
+connection failure. The account's verified business list is available for
+seven days from the last online check. After a cold offline start, the device
+PIN or enabled biometrics unlock that account-scoped SQLite workspace.
+Reconnection verifies the same account and memberships before the worker
+checks pilot device eligibility. The foreground worker uploads pending
+postings from the durable outbox when the server accepts the device.
+
 ## Durable local boundary
 
 Additive migrations 7–9 create `sync_outbox`, immutable operation evidence, prepared
@@ -117,9 +125,11 @@ transfer/release, feed revisions and bounded frozen snapshots. Follow-up migrati
 legacy financial/master RPCs, business archival, direct authenticated table writes,
 and Storage-object writes after a business registers a device. Isolated SQL tests
 verify pre-enrollment compatibility, denial after activation/release/transfer, and
-versioned command success. Migrations 018–020 are local only. They have not been deployed;
-device possession proof, offline expiry, second-party migration review and native
-acceptance remain open.
+versioned command success. The migration 044 pilot requires secure device
+possession before a newer attested Firebase bridge session can acquire the same
+generation. The local replay fixture verifies that pending postings, original
+operation IDs, reserved numbers and confirmed receipts survive the rebind.
+Hosted deployment review and installed-device acceptance remain open.
 
 The runtime wakes on launch, account state, foreground, committed operations and attachment intents,
 connectivity and explicit status checks. Scheduler tests cover coalescing and retry

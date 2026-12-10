@@ -1,4 +1,4 @@
-import { cancelGoogle, login, openBusiness, refreshBusinesses, register, revalidateAccount, signOut, startGoogle } from './accountCoordinator';
+import { cancelGoogle, login, openBusiness, refreshBusinesses, refreshLocalBusinessAvailability, register, revalidateAccount, signOut, startGoogle } from './accountCoordinator';
 import { AuthFlowError } from '@/cloud/authDiagnostics';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { useDataStore } from '@/stores/dataStore';
@@ -56,6 +56,15 @@ describe('account coordinator access boundary', () => {
     expect(useAccountSessionStore.getState().businesses[0].localAvailable).toBe(false);
     await expect(openBusiness(mockBusiness.id)).rejects.toThrow('unavailable');
     expect(loadDataset).not.toHaveBeenCalled();
+  });
+  it('makes the restored workspace available using existing verified memberships', async () => {
+    await login('synthetic@example.test', 'synthetic-password');
+    (listBusinesses as jest.Mock).mockResolvedValueOnce([{ id: mockBusiness.id }, { id: 'unlisted' }]);
+    await refreshLocalBusinessAvailability();
+    expect(useAccountSessionStore.getState()).toMatchObject({
+      phase: 'business_selection', user: mockUser, businesses: [{ ...mockBusiness, localAvailable: true }],
+    });
+    expect(mockAuth.listBusinesses).toHaveBeenCalledTimes(1);
   });
   it('registration opens businesses without requiring email confirmation', async () => {
     mockAuth.listBusinesses.mockResolvedValueOnce([]);

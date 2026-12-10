@@ -18,7 +18,7 @@ const mockCompleteGoogleBrowserSession = jest.fn();
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockAuth, cloudEmailCodesEnabled: false, cloudRecoveryCallback: 'http://localhost:8081/cloud/recovery', completeGoogleBrowserSession: mockCompleteGoogleBrowserSession }));
 jest.mock('@/cloud/config', () => ({ cloudConfig: { enabled: true } }));
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key) => key }) }));
-jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useFocusEffect: (effect) => require('react').useEffect(effect, [effect]), router: { replace: jest.fn() } }));
+jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useFocusEffect: (effect) => require('react').useEffect(effect, [effect]), router: { replace: jest.fn(), push: jest.fn() } }));
 jest.mock('react-native', () => ({ View: ({ children }) => require('react').createElement('div', null, children), Platform: { OS: 'web' }, AppState: { addEventListener: () => ({ remove() {} }) } }));
 const mockLoadPending = jest.fn();
 const mockCreateBusiness = jest.fn();
@@ -122,6 +122,14 @@ test('uncertain first business create reloads its saved operation and locks furt
   expect(container.textContent).not.toContain('private-provider-body');
 });
 const lifecycleBusiness = (extra = {}) => ({ id: 'business-one', name: 'Business one', currencyCode: 'PKR', role: 'owner', localAvailable: false, archivedAt: null, ...extra });
+test('a cloud-only listing offers backup recovery instead of an unavailable open action', async () => {
+  mockSession.businesses = [lifecycleBusiness()];
+  await act(async () => root.render(React.createElement(MyBusinessesScreen)));
+  expect(button('openBusiness')).toBeUndefined();
+  await click('restoreWorkspace');
+  expect(require('expo-router').router.push).toHaveBeenCalledWith('/account/workspace-restore');
+  expect(mockCreateBusiness).not.toHaveBeenCalled();
+});
 test('archive requires a separate confirmation and a reason; cancel does not mutate', async () => {
   mockSession.businesses = [lifecycleBusiness()];
   mockArchiveBusiness.mockResolvedValue(undefined);
