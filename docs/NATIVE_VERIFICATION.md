@@ -8,6 +8,28 @@ Android automatic backup is explicitly disabled through `android.allowBackup: fa
 
 The native app lock protects UI access. The live SQLite database remains unencrypted; it is opened and datasets are loaded before the lock boundary mounts. Portable `.tbbackup` exports already implement authenticated AES-256-GCM with a separate generated recovery key (`src/services/encryptedBackupService.ts`); this does not encrypt live SQLite. Explicit plaintext `.tbworkspace`/legacy database exports and the pre-restore local recovery archive remain unencrypted. Native encrypted export/restore behavior is still unexecuted and not accepted. No SQLCipher configuration or database client changes are included. Web has no app lock.
 
+### Native encryption implementation boundary
+
+Expo SDK 58 supports SQLCipher in rebuilt Android and iOS binaries. The
+workspace opener must verify `PRAGMA cipher_version` and set the
+account-scoped key before running migrations or loading ownership data.
+SQLite can silently ignore `PRAGMA key` in a binary built without
+SQLCipher. Store device-held keys through SecureStore and validate the
+missing-key path before any write.
+[Expo SQLite](https://docs.expo.dev/versions/v58.0.0/sdk/sqlite/#sqlcipher) ·
+[Expo SecureStore](https://docs.expo.dev/versions/v58.0.0/sdk/securestore/)
+
+An encrypted copy of a plaintext workspace requires
+`sqlcipher_export()` and a verified cutover. Before selecting the new
+file, compare ownership, schema, foreign keys, financial totals, mappings,
+prepared commands, outbox rows and number authority. Reopen with the
+expected key. Synthetic tests need to interrupt the copy before validation
+and again before the active file changes. The backup service's SQLite
+serialization and restore also require explicit interoperability tests.
+Managed attachments and automatic recovery archives need their own
+authenticated encryption and recovery checks.
+[SQLCipher export and integrity checks](https://www.zetetic.net/sqlcipher/sqlcipher-api/)
+
 Installed-device verification remains pending. The [production release
 blockers](PRODUCTION_RELEASE_BLOCKERS.md) and [sync execution
 report](SYNC_TEST_REPORT.md) track separate cloud and device gates.
@@ -21,9 +43,18 @@ NDK 27.1.12297006, CMake 3.22.1 and Gradle 9.4.1 are installed in
 `%LOCALAPPDATA%\TradeBaseBuild`. Android SDK license acceptance was
 authorized for the local build. The native project was generated with
 Expo prebuild. The internal release-format build targets `arm64-v8a` and
-`x86_64`. Gradle reached Expo and React Native plugin compilation.
-APK signature, package, manifest and installed flows require the finished
-artifact. ADB found no connected device.
+`x86_64`. A short local source and SDK path resolved earlier native-link
+failures. Worklets, Screens, Reanimated, and Expo Modules Core compiled
+for both architectures. App code generation and incremental Ninja
+builds exposed additional Windows path-length limits. A subsequent build
+uses a short physical Gradle cache and caps CMake object paths at 180
+characters for the generated application. The installed tool versions
+remain the same.
+
+The Android 36 x86_64 emulator image was checked against Google's
+published archive checksum. A dedicated TradeBase virtual device was
+created and WHPX acceleration was detected. Package, signature, manifest
+and installed-flow verification still require the completed APK.
 
 ## Environment observed on 2026-12-04
 

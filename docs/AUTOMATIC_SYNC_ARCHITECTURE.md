@@ -1,10 +1,10 @@
 # Phase 4 automatic synchronization foundation
 
-December 8, 2026. Phase 4B engineering is partially implemented on
-`feature/sync-foundation`, based on Phase 3F `6dbf4ad`. **Hosted financial delivery
-and full Phase 4 acceptance remain disabled.** This is not a completed cross-device
-sync release. See [completion matrix](PHASE4_COMPLETION_REPORT.md) and
-[test evidence](PHASE4_SYNC_TEST_REPORT.md).
+December 10, 2026. This foundation is on `feature/sync-foundation`.
+Hosted financial delivery remains inactive and Phase 4 acceptance is
+incomplete. See [completion matrix](PHASE4_COMPLETION_REPORT.md),
+[test evidence](PHASE4_SYNC_TEST_REPORT.md) and the
+[hosted pilot record](HOSTED_SYNTHETIC_PILOT.md).
 
 ## Architecture decision
 
@@ -35,10 +35,14 @@ flowchart LR
   Compare --> Confirm[Durable local confirmation]
 ```
 
-The runtime gate returns **zero eligible businesses**. Neither public environment
-flags nor connectivity can bypass this. `createProductionDelivery` is an explicit
-adapter factory; it does not enroll businesses, register a device, or activate hosted
-delivery. Installing the foundation does not migrate existing history.
+The runtime discovers candidates from the active account's local billing
+authority and numbering cutover. Migration 043 requires an unexpired server
+grant for the exact account, empty-history business, original device and
+generation. The first deliverable command is the approved initialization
+operation. Ordinary pilot delivery requires confirmed invoice and purchase
+ranges on that generation. The worker wakes after local commits, on
+reconnection, and when the app returns to the foreground. Existing
+businesses without a pilot grant cannot use the new financial RPCs.
 
 ## Durable local boundary
 
@@ -150,11 +154,11 @@ projection, plus authoritative document sequences, remain incomplete.
 
 Backup preview/restore requires exact preservation of every existing outbox row,
 including intent, retry/rejection/uncertainty evidence and confirmed receipts.
-Existing whole-workspace recovery capture, rollback
-and attachment-byte validation remain. Current backups still require matching
-schema; migrating older backup archives into version 7 is unfinished. Do not use
-an older archive as a device-transfer mechanism. Restoring an installation identity
-does not grant a new device permission to bill.
+Same-installation schema 11 backups can upgrade while retaining issued
+numbers and the original pending commands. A fresh installation restoring
+an account-bound workspace enters read-only review and cannot inherit
+billing authority or reusable ranges. Whole-workspace rollback and
+attachment-byte validation remain part of restore.
 
 ## Invoice and purchase numbering
 
@@ -184,20 +188,23 @@ Historical cutover and writable new-device recovery still need complete
 reconciliation. A backup cannot transfer billing authority or reset a known
 local cursor. Hosted eligibility and enrollment remain gated.
 
-## Engineering required before any hosted pilot
+## Hosted financial pilot acceptance
 
-1. Obtain accepted second-party review and rollout clearance for migrations 018–020
-   before any hosted rollout.
-2. Complete adapter coverage for supported initial-release commands, including
-   ordinary payments, transfers and controlled corrections. Preserve historical
-   refund/purchase-return compatibility and exact ledger/stock/allocation assertions;
-   their ordinary creation surfaces are excluded from the initial release.
-3. Implement complete fresh-device financial hydration and document sequence
-   authority. Keep restored businesses read-only until full reconciliation passes.
-4. Replace the scheduler's disabled attachment policy only after acknowledged entity
-   mappings, private gateway authorization and scoped acceptance are verified.
-5. Resolve Phase 3F Auth recovery, hosted migration-history/parity and legacy Storage
-   revocation issues. Keep hosted delivery disabled until a named synthetic pilot is
-   explicitly accepted after security review.
-6. Complete Android/iOS interruption, offline, background, recovery and encryption
-   acceptance; measure hosted traffic separately from loopback JSON body counts.
+Reconcile the exact deployed definitions and permissions, verify restoration
+of affected resources, and review the versioned posting and device fences
+for the selected deployment bundle. A Firebase session renewal can mint
+a new Supabase session ID. Verify device possession before rebinding the
+active generation across renewal and an offline restart. Activate only
+the business, commands and numbers named in the owner's approved pilot
+manifest. Record the online and reconnect results and hosted traffic.
+
+## Release acceptance still open
+
+Complete the remaining supported command and master revision coverage.
+Preserve historical refund and purchase-return replay while their
+ordinary creation workflows stay excluded from the initial release.
+Complete financial hydration and document sequence authority before
+enabling recovered workspaces to write. Private attachment delivery
+depends on acknowledged entity mappings and accepted gateway and
+revocation policies. Android and iOS still require installed interruption,
+recovery, and encryption evidence.
