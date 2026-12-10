@@ -12,7 +12,7 @@ const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_CONFLICT_BYTES = 4096;
 const MAX_RESERVATION_BYTES = 4096;
 type DeliveryRpc = Parameters<NonNullable<ProductionAdapterOptions['request']>>[0] | NumberReservationRpc | PilotProofRpc |
-  'sync_pilot_eligibility_v1' | 'register_sync_device' | 'sync_snapshot';
+  'sync_pilot_eligibility_v1' | 'sync_pilot_enrollment_status_v1' | 'register_sync_device' | 'sync_snapshot';
 
 /** Explicitly accepted account/business scopes only. This constructor does not
  * enroll a business, register a device, or turn on hosted synchronization. */
@@ -127,6 +127,19 @@ export function createProductionDelivery(input: {
       return request('register_sync_device', {
         p_business_id: businessId, p_registration_id: registrationId, p_label: 'TradeBase financial pilot',
       }, signal);
+    },
+    async pilotEnrollmentStatus(businessId: string, registrationId: string, operationId: string, signal: AbortSignal) {
+      assertReservationScope(businessId);
+      const value = await request('sync_pilot_enrollment_status_v1', {
+        p_business_id: businessId, p_registration_id: registrationId, p_initialization_operation_id: operationId,
+      }, signal);
+      const reply = value as Record<string, unknown> | null;
+      if (!reply || reply.schemaVersion !== 1 || reply.accountId !== scope.accountId || reply.businessId !== businessId ||
+        reply.registrationId !== registrationId || reply.initializationOperationId !== operationId || typeof reply.registrationAllowed !== 'boolean' ||
+        (reply.deviceId !== null && (typeof reply.deviceId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reply.deviceId)))) {
+        throw new SyncFailure('integrity');
+      }
+      return { deviceId: reply.deviceId as string | null, registrationAllowed: reply.registrationAllowed };
     },
     async replenishNumberReservations(businesses: readonly string[], signal: AbortSignal): Promise<number | undefined> {
       let retryAfter: number | undefined;

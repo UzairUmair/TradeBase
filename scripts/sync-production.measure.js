@@ -35,9 +35,9 @@ try {
   // The broad fixtures exercise transfers and commands outside the pilot.
   // The pilot fixture exercises the application against the closed-by-default gate.
   const pilotMigration = '202612100043_sync_financial_pilot_gate.sql';
-  const rebindMigration = '202612100044_sync_pilot_session_rebind.sql';
+  const enrollmentMigration = '202612100045_sync_pilot_enrollment_status.sql';
   const migrations = fs.readdirSync(path.join(repo, 'supabase/migrations'))
-    .filter(file => file.endsWith('.sql') && (pilot ? file <= rebindMigration : file < pilotMigration)).sort();
+    .filter(file => file.endsWith('.sql') && (pilot ? file <= enrollmentMigration : file < pilotMigration)).sort();
   for (const file of migrations) {
     run(psql, [...connection, '-f', path.join(repo, 'supabase/migrations', file)], file);
   }

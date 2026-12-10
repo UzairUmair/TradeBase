@@ -1,5 +1,34 @@
 # Current development checkpoint
 
+## Automatic cloud saving
+
+The active scope is automatic SQLite-to-Supabase synchronization and authorized
+cloud recovery. The existing operator backup code remains separate. No backup
+credential, scheduled job, manual file import, or sync control participates in
+the financial worker.
+
+The hosted dashboard recheck found two migration-history rows, no versioned
+sync RPCs, two Uzair Fashion records and zero financial documents under those
+records. Direct PostgreSQL authentication was rejected. The dashboard remained
+available for catalog inspection.
+
+Migration 045 closes the initial registration boundary. An unapproved
+registration previously could create a device row and engage the legacy-write
+fence. The application now checks the same account, business, installation,
+and canonical original operation against a server-approved intake. It wakes the
+worker automatically once the initial device and proof are established. The
+intake is empty by default. The candidate scope is one pre-approved synthetic
+business. Broader enrollment, replacement-device reading, full financial
+hydration and hosted private attachments still need implementation or
+acceptance. See the [hosted deployment candidate](HOSTED_PILOT_CANDIDATE.md).
+
+The isolated migration-045 pilot rejected unapproved registration without
+creating a device row. It established a single device transfer, resumed the
+same request, preserved invoice and purchase numbers after reopening SQLite
+and rebinding, and matched PostgreSQL financial reports. The incomplete
+download remained read-only. The hosted pilot still needs its real Firebase
+test identity, reviewed scope and deployed database and bridge changes.
+
 ## Android internal build and Free-plan recovery
 
 This work continues from `bba0a13` on `feature/sync-foundation` in draft PR #6.

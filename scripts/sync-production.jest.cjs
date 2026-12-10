@@ -94,6 +94,7 @@ function rpcSql(rpc,args) {
   if (rpc === 'sync_document_numbering_status_v1') return `public.sync_document_numbering_status_v1(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)})`;
   if (rpc === 'register_sync_device') return `public.register_sync_device(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_registration_id)}::uuid,${sqlLiteral(args.p_label)})`;
   if (rpc === 'sync_pilot_eligibility_v1') return `public.sync_pilot_eligibility_v1(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_device_generation)})`;
+  if (rpc === 'sync_pilot_enrollment_status_v1') return `public.sync_pilot_enrollment_status_v1(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_registration_id)}::uuid,${sqlLiteral(args.p_initialization_operation_id)}::uuid)`;
   const deviceArgs = () => `${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_device_generation)}`;
   if (rpc === 'sync_pilot_enroll_device_proof_v1') return `public.sync_pilot_enroll_device_proof_v1(${deviceArgs()},${sqlLiteral(args.p_key_hex)})`;
   if (rpc === 'sync_pilot_begin_rebind_v1') return `public.sync_pilot_begin_rebind_v1(${deviceArgs()})`;
@@ -164,7 +165,7 @@ beforeAll(async()=>{
 
 afterAll(async()=>{ await localDb.detachAccountDatabase().catch(()=>{}); require('expo-sqlite').__cleanup(); if(server) await new Promise(resolve=>server.close(resolve)); });
 
-test('scoped financial pilot initializes, rebinds its session, and delivers durable offline postings through migration 044', async () => {
+test('scoped financial pilot enrolls, rebinds its session and delivers durable offline postings', async () => {
   const { createPilotDelivery } = require('../src/sync/pilotDelivery');
   const { loadPilotDevices } = require('../src/sync/pilotEligibility');
   const { prepareInitialPilot } = require('../src/sync/pilotProvisioning');
@@ -194,7 +195,9 @@ test('scoped financial pilot initializes, rebinds its session, and delivers dura
       values('tradebase-5a52c','synthetic-pilot',${sqlUuid(accountId)});
     insert into public.businesses(id,name,owner_user_id) values(${sqlUuid(id)},'Synthetic pilot workspace',${sqlUuid(accountId)});
     insert into public.business_members(business_id,user_id,role,active)
-      values(${sqlUuid(id)},${sqlUuid(accountId)},'owner',true);`);
+      values(${sqlUuid(id)},${sqlUuid(accountId)},'owner',true);
+    insert into app_private.business_creation_operations(user_id,operation_id,business_id,name,currency_code)
+      values(${sqlUuid(accountId)},${sqlUuid(initializationOperationId)},${sqlUuid(id)},'Synthetic pilot workspace','PKR');`);
   attest(sessionId);
   let sessionRevision = 1;
   const auth = {
@@ -214,22 +217,27 @@ test('scoped financial pilot initializes, rebinds its session, and delivers dura
       };
     },
   };
-  const provision = () => prepareInitialPilot({ ...scope, businessId: id,
-    initializationOperationId, auth, signal });
-  const pending = await provision();
-  expect(pending.active).toBe(false);
-  expect(await loadPilotDevices(scope, localDb.getAccountScope().generation, [membership])).toEqual([]);
-  query(`insert into app_private.sync_financial_pilot_grants
-    (business_id,account_id,device_id,generation,initialization_operation_id,expires_at)
-    values(${sqlUuid(id)},${sqlUuid(accountId)},${sqlUuid(pending.deviceId)},1,
-      ${sqlUuid(initializationOperationId)},clock_timestamp()+interval '2 hours');`);
-  const activation = await callRpc('approve_sync_device_transfer', {
-    p_business_id: id, p_target_device_id: pending.deviceId,
-    p_expected_generation: 0, p_expected_frontier: Number(pending.frontier),
-  }, signal);
-  expect(activation.generation).toBe('1');
-  query(`select app_private.approve_empty_sync_document_numbering(${sqlUuid(id)});`);
-  expect(await provision()).toMatchObject({ active: true, deviceId: pending.deviceId });
+  const resume = () => prepareInitialPilot({ ...scope, businessId: id,
+    initializationOperationId, auth, signal, approvedOnly: true });
+  expect(await resume()).toBeNull();
+  expect(await read(tx => tx.getFirstAsync('SELECT 1 FROM sync_document_number_authority WHERE business_id=?', id))).toBeNull();
+  const installation = await read(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation WHERE singleton=1'));
+  const registrationId = installation.installation_id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+  const registrationArgs = { p_business_id: id, p_registration_id: registrationId, p_label: 'TradeBase financial pilot' };
+  await expect(callRpc('register_sync_device', registrationArgs, signal)).rejects.toBeDefined();
+  expect(query(`select count(*) from app_private.sync_devices where business_id=${sqlUuid(id)}`)).toBe('0');
+  query(`insert into app_private.sync_pilot_initial_intake
+    (business_id,account_id,registration_id,initialization_operation_id,expires_at)
+    values(${sqlUuid(id)},${sqlUuid(accountId)},${sqlUuid(registrationId)},${sqlUuid(initializationOperationId)},clock_timestamp()+interval '2 hours');`);
+  const statusArgs = { p_business_id: id, p_registration_id: registrationId, p_initialization_operation_id: initializationOperationId };
+  for (const key of Object.keys(statusArgs)) {
+    expect(await callRpc('sync_pilot_enrollment_status_v1', { ...statusArgs, [key]: randomUUID() }, signal))
+      .toMatchObject({ deviceId: null, registrationAllowed: false });
+  }
+  const active = await resume();
+  expect(active).toMatchObject({ active: true, generation: 1 });
+  expect(await resume()).toMatchObject({ active: true, deviceId: active.deviceId });
+  expect(query(`select count(*) from app_private.sync_device_transfers where business_id=${sqlUuid(id)}`)).toBe('1');
   const sync = async () => {
     const generation = localDb.getAccountScope().generation;
     const readDevices = () => loadPilotDevices(scope, generation, [membership]);
@@ -300,14 +308,14 @@ test('scoped financial pilot initializes, rebinds its session, and delivers dura
   expect(serverBalances).toMatchObject({ cash: 9050000, inventory: 7200000, sales_revenue: -1200000,
     cost_of_goods_sold: 800000, expense: 150000, accounts_receivable: 0, accounts_payable: -6000000, owner_equity: -10000000 });
   const evidence = {
-    kind: 'scoped_financial_pilot_worker', migration: '044', hosted: false, tls: false, syntheticAuthFixture: true,
+    kind: 'scoped_financial_pilot_worker', migration: '045', hosted: false, tls: false, syntheticAuthFixture: true,
     rpcRequestCount: wire.length,
     requestBodyBytes: wire.reduce((total, request) => total + request.requestBytes, 0),
     responseBodyBytes: wire.reduce((total, request) => total + request.responseBytes, 0),
     offlineDatabaseReopened: true, verifiedDeviceRebind: true, matchedDocumentNumbers: 2, serverStock, financialReportParity: true,
   };
   const recoveryDelivery = createProductionDelivery({ auth, account, acceptedBusinesses: [id] });
-  const deviceScope = { businessId: id, deviceId: pending.deviceId, generation: 1 };
+  const deviceScope = { businessId: id, deviceId: active.deviceId, generation: 1 };
   await expect(recoveryDelivery.recoverBusinessSnapshot(deviceScope, signal))
     .rejects.toMatchObject({ code: 'existing_local_business_requires_reconciliation' });
   expect(await getFinancialReport(id, '2026-12-01', '2026-12-31')).toEqual(local);

@@ -1,11 +1,25 @@
 import type { CloudAuthClient } from '@/cloud/client';
-import { getAccountScope, inWriteTransaction, type DatabaseTransaction } from '@/database/client';
+import { getAccountScope, inReadTransaction, inWriteTransaction, type DatabaseTransaction } from '@/database/client';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { markCommandChanged } from './events';
 import { createProductionDelivery } from './productionDelivery';
 import { SyncFailure, type SyncScope } from './types';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export async function findPilotEnrollmentCandidates(scope: SyncScope, businessIds: readonly string[]) {
+  if (!businessIds.length) return [];
+  return inReadTransaction(tx => tx.getAllAsync<{ businessId: string; operationId: string }>(
+    `SELECT i.business_id AS businessId,i.operation_id AS operationId
+      FROM sync_outbox i JOIN business_settings s ON s.business_id=i.business_id
+        AND s.key='canonical_initialization.v1' AND json_extract(s.value_json,'$.operationId')=i.operation_id
+      WHERE i.account_id=? AND i.project_url=? AND i.business_id IN (SELECT value FROM json_each(?))
+        AND i.command_type='business.create' AND i.status='pending' AND i.attempt_count=0
+        AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.business_id=i.business_id AND o.id<>i.operation_id)
+        AND NOT EXISTS (SELECT 1 FROM sync_device_authority d WHERE d.business_id=i.business_id AND d.state='active')
+      ORDER BY i.local_sequence`, scope.accountId, scope.projectUrl, JSON.stringify(businessIds),
+  ));
+}
 
 /** Internal pilot provisioning. Call for the reviewed synthetic business
  * only. The result supplies the IDs for the separately approved server grant.
@@ -15,6 +29,7 @@ export async function prepareInitialPilot(input: SyncScope & {
   businessId: string;
   initializationOperationId: string;
   signal: AbortSignal;
+  approvedOnly?: boolean;
 }) {
   const { auth, businessId, initializationOperationId, signal } = input;
   const account = auth.captureAccount();
@@ -57,11 +72,21 @@ export async function prepareInitialPilot(input: SyncScope & {
     return id.slice(1).join('-');
   };
   guard();
+  const delivery = createProductionDelivery({ auth, account, acceptedBusinesses: [businessId] });
+  const approvedRegistration = input.approvedOnly ? await inReadTransaction(async tx => {
+    guard();
+    return initial(tx);
+  }) : null;
+  const approval = approvedRegistration === null ? null :
+    await delivery.pilotEnrollmentStatus(businessId, approvedRegistration, initializationOperationId, signal);
+  if (approval && approval.deviceId === null && !approval.registrationAllowed) return null;
+  guard();
   // Freeze the reviewed empty workspace before registering. A lost registration
   // response retries the same installation ID with issuance still frozen.
   const registrationId = await inWriteTransaction(async tx => {
     guard();
     const id = await initial(tx);
+    if (approvedRegistration !== null && id !== approvedRegistration) throw new SyncFailure('authorization');
     await tx.runAsync(`INSERT INTO sync_document_number_authority(business_id,account_id,project_url)
       VALUES(?,?,?) ON CONFLICT(business_id) DO NOTHING`, businessId, input.accountId, input.projectUrl);
     if (!await tx.getFirstAsync(`SELECT 1 FROM sync_document_number_authority
@@ -71,13 +96,13 @@ export async function prepareInitialPilot(input: SyncScope & {
     guard();
     return id;
   });
-  const delivery = createProductionDelivery({ auth, account, acceptedBusinesses: [businessId] });
   const result = await delivery.registerPilotDevice(businessId, registrationId, signal);
   guard();
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new SyncFailure('integrity');
   const { schemaVersion, businessId: returnedBusiness, deviceId, generation, frontier, active } = result as Record<string, unknown>;
   if (schemaVersion !== 1 || returnedBusiness !== businessId || typeof deviceId !== 'string' || !uuid.test(deviceId) ||
     typeof active !== 'boolean' || generation !== (active ? '1' : '0') ||
+    (approval && (!active || (approval.deviceId !== null && deviceId !== approval.deviceId))) ||
     typeof frontier !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(frontier)) throw new SyncFailure('integrity');
   if (active) {
     await delivery.verifyDeviceProof({ businessId, deviceId, generation: 1 }, true, signal);

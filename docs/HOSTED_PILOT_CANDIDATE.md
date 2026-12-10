@@ -12,27 +12,37 @@ business shown in the Android screenshot needs a separate history recovery path.
   and the legacy financial routes. The versioned snapshot, receipt, device and
   numbering routes were absent. Finish the exact catalog and permissions
   comparison before selecting the production migration bundle.
-- Rehearse restoration of affected database records, Auth references and Storage
-  object bytes in a disposable environment. Keep the restore evidence with the
-  exact scope submitted for owner approval.
+- Rehearse preservation of affected identifiers and financial records in the
+  disposable upgrade. Review changes to legacy routines and policies before
+  production execution. The operator backup schedule is separate.
 - The local hosted-order rehearsal applied migrations 001–008 and 013–014 to
   represent the observed base, followed by 009–012 and 015–044. Both the pilot
   grant and session rebind suites passed.
 - After scope approval, install the reviewed SQL bundle with the 043 gate
-  effective before clients call the new routes. Install 044 before updating
+  effective before clients call the new routes. Install 044 and 045 before updating
   the Firebase session Edge Function. Scope attestation and enrollment to the
   named synthetic installation.
 - Verify rejection for all unapproved business scopes, then check the approved
   online and offline replay on the installed app. Stop and revoke the synthetic
   grant if authorization, numbering, receipt or financial parity checks fail.
 
+The 10 December recheck found two migration-history entries and zero versioned
+public sync routes. Migration 045 restricts initial device registration to a
+reviewed canonical account, business, creation operation, installation and
+attested Firebase session. Registration activates the exact approved first
+device, its scoped grant and numbering authority in a single transaction.
+The intake table starts empty. This matters because a device registration
+engages the existing legacy-write fence. Confirm the approved Firebase test
+identity, exact intake tuple and expiry before inserting a nomination.
+
 See [hosted evidence and pilot scope](HOSTED_SYNTHETIC_PILOT.md) and the
 [device recovery acceptance criteria](DEVICE_RECOVERY.md).
 
 ## Candidate source digests
 
-The SHA-256 digests below identify repository blob bytes at bc22564. The
-migration order is numeric. Deploy the Edge Function after the SQL stage.
+The original digests identify repository blob bytes at `bc22564`.
+Migration 045 is the additional source in this checkpoint. The migration
+order is numeric. Deploy the Edge Function after the SQL stage.
 
 ~~~text
 9098f63edfe6d869fbfb2ce78b4cb1fcdd22adaa28277eaba844775c4d5b35ca  supabase/migrations/202612050009_private_attachment_gateway.sql
@@ -69,6 +79,7 @@ bc087f2b846e203219f160885af6b56375766b2394cb0adc9fa86e54ba6f25e6  supabase/migra
 c9720313f6cbd942a1d78eab57eb2d27490f9334df18ca083e054b1d4d7a3f48  supabase/migrations/202612090042_sync_document_preference_revisions.sql
 32311079117ff52af2e7d2a62b8777ef0191ae178fd6f4a9d28c0de51adeca64  supabase/migrations/202612100043_sync_financial_pilot_gate.sql
 e70be5b20dea1d779d59b8aa2e513a329b378d4cdfa501c350b3eab8957f2c77  supabase/migrations/202612100044_sync_pilot_session_rebind.sql
+f4a4416ce43e86dcf4a846cb406a7ee3f7be7414277317f5ccfbb10fbc2f5d70  supabase/migrations/202612100045_sync_pilot_enrollment_status.sql
 63c0fdd270fe4701d1bb5998e8d1f657fd030d1f552f1ba134613cc8c48ec01e  supabase/functions/firebase-session/bridge.ts
 082626ec1a9a96672ccd0a3ce4dcfeccc631fcede668b3f2bd23cd1fcfcaae97  supabase/functions/firebase-session/index.ts
 b3e6cd27048f7e6a1e20037e6877b34acabfbde530fade311d3932f22c8c76d0  supabase/functions/firebase-session/revocation.ts

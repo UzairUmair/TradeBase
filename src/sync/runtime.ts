@@ -1,4 +1,4 @@
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Network from 'expo-network';
 import { randomUUID } from 'expo-crypto';
 import { getAccountScope, inReadTransaction } from '@/database/client';
@@ -9,9 +9,10 @@ import { SyncScheduler } from './scheduler';
 import { createOutboxStore } from './store';
 import { EMPTY_SUMMARY, synchronizationState, useSyncStatus } from './status';
 import { SyncFailure, type OutboxSummary } from './types';
-import { SyncWorker } from './worker';
+import { bounded, retryDelay, SyncWorker } from './worker';
 import { loadPilotDevices, nextPilotDeliveryDelay } from './pilotEligibility';
 import { createPilotDelivery } from './pilotDelivery';
+import { findPilotEnrollmentCandidates, prepareInitialPilot } from './pilotProvisioning';
 import { cloudAuth } from '@/cloud/runtime';
 import { resumeOnlineAccount } from '@/services/accountCoordinator';
 import { AutomaticAttachmentSync } from './attachments';
@@ -32,9 +33,12 @@ export function startAutomaticSync(): () => void {
   let attachments: AutomaticAttachmentSync | null = null;
   let workspaceGeneration: number | null = null;
   let accountRetryAt = 0;
+  let enrollment: AbortController | null = null;
+  const enrollmentChecks = new Map<string, { attempts: number; retryAt: number }>();
   const canTransfer = () => active && connected === true;
   const clearWorker = () => { worker?.stop(); worker = null; pilot = null; workerKey = ''; };
-  const reset = () => { clearWorker(); attachments?.stop(); attachments = null; workspaceGeneration = null; accountRetryAt = 0; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
+  const clearEnrollment = () => { enrollment?.abort(); enrollmentChecks.clear(); };
+  const reset = () => { clearWorker(); clearEnrollment(); attachments?.stop(); attachments = null; workspaceGeneration = null; accountRetryAt = 0; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
   const scheduler = new SyncScheduler(async () => {
     const account = getAccountScope();
     const session = useAccountSessionStore.getState();
@@ -91,6 +95,7 @@ export function startAutomaticSync(): () => void {
           resolveEntity: async () => null, network: async () => ({ online: connected === true, wifi: false }) } });
     }
     let attachmentRetry: number | null = null;
+    let enrollmentDelay: number | null = null;
     if (canTransfer()) {
       try { await worker?.run(); }
       catch (error) {
@@ -100,6 +105,39 @@ export function startAutomaticSync(): () => void {
       }
       if (!isCurrent()) return null;
       if (canTransfer() && attachments) attachmentRetry = await attachments.run();
+    }
+    if (Platform.OS !== 'web' && canTransfer() && useAccountSessionStore.getState().online) {
+      const owned = useAccountSessionStore.getState().businesses.filter(row =>
+        row.ownerUserId === scope.accountId && row.role === 'owner' && row.localAvailable && !row.archivedAt,
+      ).map(row => row.id);
+      const candidates = await findPilotEnrollmentCandidates(scope, owned);
+      if (!isCurrent() || !canTransfer()) return null;
+      const ready = candidates.find(row => (enrollmentChecks.get(row.operationId)?.retryAt ?? 0) <= Date.now());
+      if (ready) {
+        const controller = new AbortController();
+        enrollment = controller;
+        try {
+          const approved = await bounded(controller.signal, 25_000, signal => prepareInitialPilot({
+            ...scope, auth: cloudAuth, businessId: ready.businessId, initializationOperationId: ready.operationId, signal, approvedOnly: true,
+          }));
+          if (approved?.active) scheduler.trigger();
+          if (!controller.signal.aborted) enrollmentChecks.set(ready.operationId, { attempts: 0, retryAt: Infinity });
+        } catch (error) {
+          if (!isCurrent() || !canTransfer() || controller.signal.aborted) return null;
+          const attempts = (enrollmentChecks.get(ready.operationId)?.attempts ?? 0) + 1;
+          const retryAt = error instanceof SyncFailure && ['network', 'server', 'rate_limited'].includes(error.code)
+            ? Date.now() + Math.max(10_000, retryDelay(attempts, Math.random(), error.retryAfterMs))
+            : Infinity;
+          enrollmentChecks.set(ready.operationId, { attempts, retryAt });
+        } finally {
+          if (enrollment === controller) enrollment = null;
+        }
+      }
+      const deadlines = candidates.flatMap(row => {
+        const next = enrollmentChecks.get(row.operationId)?.retryAt ?? Date.now();
+        return Number.isFinite(next) ? [next] : [];
+      });
+      if (deadlines.length) enrollmentDelay = Math.max(0, Math.min(...deadlines) - Date.now());
     }
     const businessId = useAppStore.getState().activeBusinessId;
     const summary = await inReadTransaction(db => db.getFirstAsync<OutboxSummary>(`SELECT
@@ -115,25 +153,29 @@ export function startAutomaticSync(): () => void {
       state: synchronizationState(summary ?? EMPTY_SUMMARY, connected, accepted, false, accepted), connected, accepted });
     if (!canTransfer()) return null;
     if (!useAccountSessionStore.getState().online) return accountRetryAt > Date.now() ? accountRetryAt - Date.now() : null;
-    if (!pilot) return null;
+    if (!pilot) return enrollmentDelay;
     if (worker?.needsAnotherBatch()) return 0;
     const deliveryRetry = await nextPilotDeliveryDelay(scope, pilot.eligibleBusinesses(), Date.now());
-    const wakeups = [attachmentRetry, deliveryRetry, worker?.nextNumberRetryDelay() ?? null, pilot.nextRetryDelay()]
+    const wakeups = [attachmentRetry, deliveryRetry, enrollmentDelay, worker?.nextNumberRetryDelay() ?? null, pilot.nextRetryDelay()]
       .filter((delay): delay is number => delay !== null);
     return wakeups.length ? Math.min(...wakeups) : null;
   }, () => { if (!stopped) useSyncStatus.setState({ state: 'local', accepted: false }); });
   const network = (state: Network.NetworkState) => {
     const previous = connected;
     connected = state.isConnected === false || state.isInternetReachable === false ? false : state.isConnected === true ? true : null;
-    if (connected === true && previous !== true) accountRetryAt = 0;
+    if (connected === true && previous !== true) { accountRetryAt = 0; enrollmentChecks.clear(); }
     useSyncStatus.setState({ connected });
-    if (connected === false) { worker?.stop(); pilot?.clearApproval(); attachments?.stop(); attachments = null; }
+    if (connected !== true) { worker?.stop(); clearEnrollment(); pilot?.clearApproval(); attachments?.stop(); attachments = null; }
     // Still refresh local durable status when offline. The worker itself performs no HTTP.
     scheduler.conditions(active, true);
   };
-  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) { worker?.stop(); pilot?.clearApproval(); attachments?.stop(); attachments = null; } scheduler.conditions(active, true); });
-  const net = Network.addNetworkStateListener(network);
-  void Network.getNetworkStateAsync().then(state => { if (!stopped) network(state); }).catch(() => undefined);
+  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) { worker?.stop(); clearEnrollment(); pilot?.clearApproval(); attachments?.stop(); attachments = null; } scheduler.conditions(active, true); });
+  let receivedNetworkEvent = false;
+  const net = Network.addNetworkStateListener(state => {
+    receivedNetworkEvent = true;
+    if (!stopped) network(state);
+  });
+  void Network.getNetworkStateAsync().then(state => { if (!stopped && !receivedNetworkEvent) network(state); }).catch(() => undefined);
   const commit = subscribeCommittedCommands(() => scheduler.trigger());
   const sessions = useAccountSessionStore.subscribe((state, previous) => {
     if (state.user?.id !== previous.user?.id || !['ready','authorized_offline','business_selection','no_businesses'].includes(state.phase)) reset();

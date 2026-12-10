@@ -55,7 +55,7 @@ const attachmentMetadata = new RegExp(`^/rest/v1/attachment_metadata\\?business_
 const syncRpcs = ['sync_post_command', 'sync_post_reserved_document_v1', 'sync_command_receipt',
   'reserve_sync_document_numbers_v1', 'sync_document_numbering_status_v1', 'sync_pilot_eligibility_v1',
   'sync_pilot_enroll_device_proof_v1', 'sync_pilot_begin_rebind_v1', 'sync_pilot_finish_rebind_v1',
-  'register_sync_device', 'transfer_sync_device', 'sync_changes', 'sync_snapshot'] as const;
+  'sync_pilot_enrollment_status_v1', 'register_sync_device', 'transfer_sync_device', 'sync_changes', 'sync_snapshot'] as const;
 
 export class CloudAuthClient {
   private session: Session | null = null;

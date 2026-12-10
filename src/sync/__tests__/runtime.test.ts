@@ -9,6 +9,7 @@ import { getAccountScope, inReadTransaction } from '@/database/client';
 import { markCommandChanged, publishCommittedCommands } from '../events';
 import { loadPilotDevices, nextPilotDeliveryDelay } from '../pilotEligibility';
 import { createPilotDelivery } from '../pilotDelivery';
+import { findPilotEnrollmentCandidates, prepareInitialPilot } from '../pilotProvisioning';
 import { resumeOnlineAccount } from '@/services/accountCoordinator';
 import { SyncFailure } from '../types';
 
@@ -19,6 +20,7 @@ jest.mock('@/cloud/runtime', () => ({ cloudAuth: { captureAccount: () => ({ user
 jest.mock('@/services/accountCoordinator', () => ({ resumeOnlineAccount: jest.fn() }));
 jest.mock('../pilotEligibility', () => ({ loadPilotDevices: jest.fn(), nextPilotDeliveryDelay: jest.fn() }));
 jest.mock('../pilotDelivery', () => ({ createPilotDelivery: jest.fn() }));
+jest.mock('../pilotProvisioning', () => ({ findPilotEnrollmentCandidates: jest.fn(), prepareInitialPilot: jest.fn() }));
 const scope = { generation: 1, userId: 'actor', projectUrl: 'https://synthetic.test' };
 const summary = { pending: 3, review: 0, confirmed: 0, active: 0, unbound: 0, nextRetryAt: null };
 let stop: (() => void) | undefined;
@@ -29,6 +31,7 @@ beforeEach(() => {
   (getAccountScope as jest.Mock).mockReturnValue(scope);
   (loadPilotDevices as jest.Mock).mockResolvedValue([]);
   (nextPilotDeliveryDelay as jest.Mock).mockResolvedValue(null);
+  (findPilotEnrollmentCandidates as jest.Mock).mockResolvedValue([]);
   (inReadTransaction as jest.Mock).mockResolvedValue(summary);
   jest.requireMock('@/database/client').requireAccountScope.mockReturnValue(scope);
   useAccountSessionStore.setState({ user: { id: 'actor' }, phase: 'ready', online: true, businesses: [] });
@@ -142,4 +145,37 @@ test('connectivity restores account access before discovering pilot devices and 
   expect(resume).toHaveBeenCalledTimes(2);
   expect(loadPilotDevices).toHaveBeenCalled();
   expect(createPilotDelivery).not.toHaveBeenCalled();
+});
+
+test('checks server approval for a locally created owner business once and checks again on reconnect', async () => {
+  useAccountSessionStore.setState({ businesses: [
+    { id: 'business', name: 'Test', ownerUserId: 'actor', role: 'owner', currencyCode: 'PKR', archivedAt: null, version: 1, localAvailable: true },
+  ] });
+  (findPilotEnrollmentCandidates as jest.Mock).mockResolvedValue([{ businessId: 'business', operationId: 'initial' }]);
+  (prepareInitialPilot as jest.Mock).mockResolvedValue(null);
+  stop = startAutomaticSync();
+  await jest.advanceTimersByTimeAsync(350);
+  expect(findPilotEnrollmentCandidates).toHaveBeenCalledWith({ accountId: scope.userId, projectUrl: scope.projectUrl }, ['business']);
+  expect(prepareInitialPilot).toHaveBeenCalledWith(expect.objectContaining({ approvedOnly: true, initializationOperationId: 'initial' }));
+  requestAutomaticSyncCheck();
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(prepareInitialPilot).toHaveBeenCalledTimes(1);
+  expect(createPilotDelivery).not.toHaveBeenCalled();
+  const onNetwork = (Network.addNetworkStateListener as jest.Mock).mock.calls.at(-1)[0];
+  onNetwork({ isConnected: false });
+  onNetwork({ isConnected: true });
+  await jest.advanceTimersByTimeAsync(350);
+  expect(prepareInitialPilot).toHaveBeenCalledTimes(2);
+});
+
+test('an older initial network read cannot override a newer connectivity event', async () => {
+  let resolveInitial!: (state: Network.NetworkState) => void;
+  (Network.getNetworkStateAsync as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resolveInitial = resolve; }));
+  stop = startAutomaticSync();
+  const onNetwork = (Network.addNetworkStateListener as jest.Mock).mock.calls.at(-1)[0];
+  onNetwork({ isConnected: false });
+  resolveInitial({ isConnected: true, isInternetReachable: true });
+  await jest.advanceTimersByTimeAsync(350);
+  expect(useSyncStatus.getState()).toMatchObject({ connected: false, state: 'offline' });
+  expect(loadPilotDevices).not.toHaveBeenCalled();
 });
