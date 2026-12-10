@@ -91,6 +91,21 @@ The exact migration filenames are versioned under
 manifest must list individual hashes of the specific hosted deployment
 files, dependencies, expected catalog deltas and restore evidence.
 
+### Local upgrade rehearsals
+
+A disposable reference installed 001–008 and 013–014 first, matching
+the candidate hosted order. Applying 009–012 and 015–043 afterward
+preserved the IDs and selected accounting values of two synthetic
+businesses, 26 operations, 14 documents, 56 journal lines and two stock
+positions. The 043 gate suite still passed on that upgraded database.
+
+A second disposable database applied the same 33 pending migration files
+in one transaction, using one outer transaction boundary in place of
+each file's outer boundary. The 043 gate suite passed there too. This
+rehearsal establishes that the tested SQL can commit atomically with the
+gate in place. Full hosted schema reconciliation and restoration of
+affected hosted resources still need evidence.
+
 ## Proposed financial-only scope
 
 One synthetic Firebase account mapped to its canonical UUID, one
