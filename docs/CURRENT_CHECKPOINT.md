@@ -36,6 +36,9 @@ This checkpoint passed 609 app tests in 51 suites, 41 isolated SQL suites
 plus the migration-045 pilot and atomic upgrade, six SQLite schema checks,
 24 Firebase bridge checks and 36 local attachment gateway checks. TypeScript,
 Expo lint, web export, and redacted source and web secret scans passed.
+The signed version-code-4 APK from application commit `0026145` upgraded
+the API 36 emulator in place and passed two offline cold launches.
+See [native verification](NATIVE_VERIFICATION.md) for the exact artifact.
 
 ## Android internal build and Free-plan recovery
 
