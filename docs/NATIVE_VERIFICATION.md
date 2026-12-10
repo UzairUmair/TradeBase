@@ -38,6 +38,32 @@ Biometric setup requires enrolled strong biometrics, matching the strong-only un
 
 ## Current internal Android APK
 
+Built from `d7a8316` on December 10, 2026, with OpenJDK 17, Gradle 9.4.1,
+Expo SDK 58, Android platform 37 and NDK 27.1.12297006. From the generated
+Android staging project, the existing build command below ran
+`:app:assembleRelease` with the SDK and Gradle cache available locally.
+
+| Check | Verified result |
+| --- | --- |
+| Artifact | `%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-internal-d7a8316.apk` |
+| Package | `app.tradebase.mobile` 0.1.0, version code 2 |
+| Architectures | `arm64-v8a`, `x86_64` |
+| Size | 68,009,970 bytes |
+| SHA-256 | `5b0983940947688a6855ddb280d381d75f76236959df282a088b4cf8c6e6470d` |
+| Signing | APK verified with the internal Android certificate previously registered in Firebase. |
+| Manifest and scan | Android backup and overlay permission disabled. Extracted bundle passed the secret scan after excluding exact public app configuration values. |
+
+The APK installed as an update on an Android 36 emulator and rendered the
+signed-out TradeBase screen after a force-stop in airplane mode with Metro
+stopped. The automated check passed after an initial emulator System UI
+timeout. The Firebase
+registration export matched the package, signing SHA-1 and configured Web
+OAuth audience. The active Chrome Firebase account could not list the project's
+apps during this pass. Genuine provider and signed-in device acceptance
+remain open.
+
+## Earlier workspace restore APK
+
 Built from `194f22a` on December 10, 2026. This includes offline account
 reconnect and the account-scoped **Restore from backup** screen.
 

@@ -2,6 +2,10 @@
 
 ## Account startup and snapshot download
 
+The current application source is `d7a8316` on `feature/sync-foundation`
+in draft PR #6. The signed internal Android build and installed smoke
+evidence are in [native verification](NATIVE_VERIFICATION.md).
+
 Android cold startup verifies cloud membership before opening SQLite.
 A temporary membership failure can use the same account's saved offline
 grant after PIN or biometric unlock. SecureStore write failure preserves
