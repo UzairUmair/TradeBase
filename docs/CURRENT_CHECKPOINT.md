@@ -28,9 +28,14 @@ stays with the same device and an archived business cannot reserve numbers.
 A live synthetic business was archived and restored via the Worker API.
 
 The live Worker returned a synthetic business, invoice, purchase, receipt
-and stock position with their original confirmed values. Full writable
-recovery, billing transfer rollout and the Android offline-post/reconnect
-test remain open.
+and stock position with their original confirmed values. The signed Build 7 APK
+showed those records before and after clearing app data on the Android emulator
+and reusing the same Firebase login. Android also passed cloud archive and restore
+for that fixture. See [native verification](NATIVE_VERIFICATION.md). Full writable
+recovery, billing transfer rollout and the Android offline-post/reconnect test
+remain open. Jest passed 617 tests, with a separate repeat of the 21-test recovery
+suite after adding the new tabs. Lint, typecheck, web export, SQLite schema and
+the affected PostgreSQL checks passed.
 
 ## Billing recovery checkpoint
 

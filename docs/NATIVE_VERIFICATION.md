@@ -1,5 +1,22 @@
 # Native verification and encryption preparation
 
+## Android cloud history build 7
+
+The signed internal APK built from `ad01cb7` is
+`%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-cloud-history-build7.apk`.
+It is package `app.tradebase.mobile`, version 0.1.0, code 7, 68,062,026 bytes,
+and SHA-256 `d79e66b207bc4088b544cfee238872caeaba1bc670dbb2ac574a6430bda6b1f1`.
+The signing certificate matches build 6. The APK contains ARM64 and x86-64
+libraries and the live Worker endpoint. Build 7 was assembled locally
+because EAS had no authenticated account on the host.
+
+The APK adds cloud history for purchases, payments and stock. Restored
+workspaces remain read-only. On the disposable API 36 Android emulator,
+the same Firebase login recovered the business, customer, product,
+original invoice number, purchase number, receipt number and stock quantity
+before and after `pm clear`. The app also archived the synthetic business
+through the live Worker and restored it from the business list.
+
 ## Android cloud recovery build 6
 
 The signed Android APK built from `22916d4` is
