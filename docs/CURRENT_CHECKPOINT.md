@@ -1,5 +1,30 @@
 # Current development checkpoint
 
+## Fresh production rollout
+
+On 11 December 2026 the owner selected a fresh start. Cloudflare serves
+`tradebase-pilot` version `89540305-2884-471e-a3db-57fa2ffdba9f` at 100%.
+It connects to the new database `tradebase_live` on the primary Neon
+`production` branch. All three database connections use separate restricted
+roles. The private `TRADEBASE_FILES` binding still points to
+`tradebase-pilot-files`. The old data copy in `neondb` and the pilot
+database are outside the active application path. The fresh database has
+no membership or attachment metadata granting access to old objects.
+
+The fresh database has enrollment enabled. The Worker allows each verified
+Firebase email/password or Google identity to establish a fresh canonical
+account without an allowlist. Two independent temporary Firebase accounts
+passed exchange through the live Worker, reopened the same account on
+re-exchange, and returned empty business lists. Their test identities and
+Neon account rows were removed. Rollback-only checks on `tradebase_live`
+passed business creation, first-installation activation, and invoice and
+purchase range reservation. App-level second-phone recovery and transfer
+and the physical Android offline-reconnect acceptance are still pending.
+
+The existing version-code-5 APK already targets this Worker hostname.
+No Android build was released for the backend switch. Earlier sections
+record the historical migration and pilot work before the fresh start.
+
 ## Neon and Cloudflare migration preparation
 
 A consistent source snapshot from the Supabase SQL Editor was imported
