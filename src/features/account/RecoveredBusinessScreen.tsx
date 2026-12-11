@@ -50,6 +50,7 @@ export function RecoveredBusinessScreen() {
       {!page.rows.length ? <AppText>{t('cloudHistoryEmpty')}</AppText> : null}
       {page.rows.map(row => <Card key={row.id}>
         <AppText variant="bodyMedium">{row.label}</AppText>
+        {row.cancelled === 1 ? <AppText color="warning">{t('cloudHistoryInvoiceCancelled')}</AppText> : null}
         {row.detail ? <AppText>{row.detail}</AppText> : null}
         {typeof row.quantityMilli === 'number' ? <AppText>{t('cloudHistoryStockQuantity', { quantity: row.quantityMilli / 1000 })}</AppText> : null}
         {typeof row.amount === 'number' && business ? <AppText>{(row.amount / 100).toFixed(2)} {business.currencyCode}</AppText> : null}

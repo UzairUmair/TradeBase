@@ -10,7 +10,7 @@ import { bounded } from './worker';
 
 export const recoveredSections = ['customers', 'catalog_items', 'financial_documents', 'purchases', 'payments', 'stock_balances'] as const;
 export type RecoveredSection = typeof recoveredSections[number];
-type RecoveredRow = { id: string; label: string; detail: string | null; amount: number | null; quantityMilli?: number };
+type RecoveredRow = { id: string; label: string; detail: string | null; amount: number | null; quantityMilli?: number; cancelled?: 0 | 1 };
 const historyViews = {
   customers: { table: 'customers', kind: null, label: '$.name', detail: '$.phone', amount: '$.unused' },
   catalog_items: { table: 'catalog_items', kind: null, label: '$.name', detail: '$.sku', amount: '$.retail_price_minor' },
@@ -112,14 +112,18 @@ export async function readRecoveredBusiness(businessId: string, section: Recover
     access.check();
     const view = section === 'stock_balances' ? null : historyViews[section];
     const items = view ? await tx.getAllAsync<RecoveredRow>(`
-      SELECT json_extract(row_json,'$.id') AS id,
-        json_extract(row_json,?) AS label, json_extract(row_json,?) AS detail,
-        json_extract(row_json,?) AS amount
-      FROM sync_server_records
-      WHERE project_url=? AND account_id=? AND business_id=? AND table_name=?
-        AND json_extract(row_json,'$.id') > ? AND json_extract(row_json,'$.archived_at') IS NULL
-        AND (? IS NULL OR json_extract(row_json,'$.kind')=?)
-      ORDER BY id LIMIT ?`, view.label, view.detail, view.amount, ...access.params, view.table, after, view.kind, view.kind, PAGE_SIZE + 1)
+      SELECT json_extract(s.row_json,'$.id') AS id,
+        json_extract(s.row_json,?) AS label, json_extract(s.row_json,?) AS detail,
+        json_extract(s.row_json,?) AS amount,
+        (?='invoice' AND EXISTS (SELECT 1 FROM sync_server_records c
+          WHERE c.project_url=s.project_url AND c.account_id=s.account_id AND c.business_id=s.business_id
+          AND c.table_name='financial_corrections' AND json_extract(c.row_json,'$.original_type')='invoice'
+          AND json_extract(c.row_json,'$.original_id')=json_extract(s.row_json,'$.id'))) AS cancelled
+      FROM sync_server_records s
+      WHERE s.project_url=? AND s.account_id=? AND s.business_id=? AND s.table_name=?
+        AND json_extract(s.row_json,'$.id') > ? AND json_extract(s.row_json,'$.archived_at') IS NULL
+        AND (? IS NULL OR json_extract(s.row_json,'$.kind')=?)
+      ORDER BY id LIMIT ?`, view.label, view.detail, view.amount, view.kind ?? '', ...access.params, view.table, after, view.kind, view.kind, PAGE_SIZE + 1)
       : await tx.getAllAsync<RecoveredRow>(`
       SELECT s.record_key AS id, json_extract(c.row_json,'$.name') AS label,
         json_extract(w.row_json,'$.name') AS detail, json_extract(s.row_json,'$.inventory_value_minor') AS amount,

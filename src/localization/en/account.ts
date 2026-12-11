@@ -5,6 +5,7 @@ export default {
   restoringCloudHistory: 'Restoring business history…',
   cloudHistorySections: { customers: 'Customers', catalog_items: 'Products and services', financial_documents: 'Invoices', purchases: 'Purchases', payments: 'Payments', stock_balances: 'Stock' },
   cloudHistoryStockQuantity: 'Quantity on hand: {{quantity}}',
+  cloudHistoryInvoiceCancelled: 'Cancelled invoice',
   cloudHistoryEmpty: 'No confirmed records to show.',
   moreCloudHistory: 'Next page',
   firstCloudHistoryPage: 'First page',

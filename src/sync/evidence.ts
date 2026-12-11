@@ -17,7 +17,7 @@ const entityTables: Record<string, string> = {
   account: 'financial_accounts', financial_account: 'financial_accounts', account_transfer: 'account_transfers',
   invoice: 'invoices', purchase: 'purchases',
   payment: 'payments', opening: 'opening_balances', expense: 'expenses', sales_return: 'sales_returns',
-  purchase_return: 'purchase_returns', quotation: 'quotations', journal: 'journal_entries',
+  purchase_return: 'purchase_returns', quotation: 'quotations', journal: 'journal_entries', transaction_correction: 'transaction_corrections',
 };
 
 export async function readDocumentPreferencesEvidence(tx: DatabaseTransaction, businessId: string): Promise<EvidenceRow> {

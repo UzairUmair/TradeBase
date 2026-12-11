@@ -306,6 +306,24 @@ export class ProductionAdapter implements SyncDelivery {
         throw new SyncFailure('integrity', 0, { field: 'document_number', reason: 'sealed_document_mismatch' });
       }
     } else if (receipt.numberClaim !== undefined) fail();
+    if (prepared.command === 'correct') {
+      const result = object(receipt.result);
+      const records = receipt.records.map(object);
+      const corrections = records.filter(record => record.table === 'financial_corrections').map(record => object(record.row));
+      const journals = records.filter(record => record.table === 'journal_entries').map(record => object(record.row));
+      const correction = corrections[0], journal = journals[0];
+      const expected = prepared.expectedEffects.find(effect => effect.role === 'correction')?.values;
+      if (corrections.length !== 1 || journals.length !== 1 || !correction || !journal ||
+        result.command !== 'correct' || result.operation_id !== row.operationId || result.original_type !== 'invoice' ||
+        result.original_id !== prepared.payload.original_id || correction.original_id !== result.original_id || correction.original_type !== 'invoice' ||
+        correction.reason !== prepared.payload.reason || correction.business_id !== row.businessId || correction.actor_user_id !== row.accountId ||
+        correction.operation_id !== row.operationId || correction.id !== result.id || correction.id !== identities.find(identity => identity.role === 'correction')?.serverId ||
+        journal.id !== result.journal_id || journal.id !== correction.reversal_journal_id || journal.id !== identities.find(identity => identity.role === 'journal')?.serverId ||
+        journal.business_id !== row.businessId || journal.operation_id !== row.operationId || journal.source_type !== 'correct' || journal.state !== 'posted' ||
+        journal.transaction_date !== prepared.payload.transaction_date ||
+        uuid(journal.reversal_of_id) !== correction.original_journal_id || journal.reversal_of_id !== result.original_journal_id ||
+        journal.reversal_of_id !== expected?.original_journal_id) fail();
+    }
     if (prepared.command === 'account_create') {
       const result = object(receipt.result);
       const accountId = identities.find(identity => identity.role === 'account')?.serverId;
@@ -911,7 +929,25 @@ export class ProductionAdapter implements SyncDelivery {
       const docKind = row.commandType === 'purchase.post' ? 'purchase' : row.commandType === 'invoice.post' ? 'invoice' : row.commandType === 'expense.post' ? 'expense' : row.commandType === 'sales_return.post' ? 'sales_return' : row.commandType === 'purchase_return.post' ? 'purchase_return' : null;
       let document: Row | null = null;
       let items: Row[] = [];
-      if (docKind) {
+      if (row.commandType.startsWith('correction:invoice:')) {
+        const originalId = uuid(input.originalId);
+        const reason = text(input.reason).trim();
+        if (row.commandType !== `correction:invoice:${originalId}` || input.originalType !== 'invoice' || input.settlementPolicy !== undefined ||
+          result.originalId !== originalId || result.originalType !== 'invoice' || result.replacementPaymentId !== undefined ||
+          !Array.isArray(result.journalIds) || !same(result.journalIds, [result.journalId]) || !reason || reason.length > 1000 || evidence.descendants.length) fail('unsupported');
+        const correction = one('transaction_corrections', result.id);
+        const journal = one('journal_entries', result.journalId);
+        if (correction.business_id !== row.businessId || correction.operation_id !== row.operationId || correction.original_id !== originalId ||
+          correction.original_type !== 'invoice' || correction.correction_type !== 'cancellation' || correction.reason !== reason || correction.correction_journal_id !== journal.id ||
+          journal.business_id !== row.businessId || journal.operation_id !== row.operationId || journal.source_type !== 'transaction_correction' ||
+          journal.source_id !== originalId || journal.transaction_date !== date) fail();
+        command = 'correct';
+        const cloudInvoice = await ref('invoice', originalId);
+        const originalJournal = await ref('journal', uuid(journal.reversal_of_id));
+        payload = { ...payload, original_type: 'invoice', original_id: cloudInvoice, reason };
+        bind('correction', 'transaction_correction', correction.id);
+        add('correction', { original_type: 'invoice', original_id: cloudInvoice, original_journal_id: originalJournal, reason });
+      } else if (docKind) {
         document = one(docKind === 'purchase' ? 'purchases' : docKind === 'invoice' ? 'invoices' : docKind === 'expense' ? 'expenses' : docKind === 'sales_return' ? 'sales_returns' : 'purchase_returns',result.id);
         if (document.operation_id !== row.operationId) fail();
         if (docKind === 'purchase' || docKind === 'invoice') {

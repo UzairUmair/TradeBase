@@ -31,6 +31,8 @@ declare
   rejected_request jsonb;
   invoice_operation uuid;
   invoice_receipt jsonb;
+  correction_request jsonb;
+  correction_receipt jsonb;
   previous_number text;
   customer uuid;
   product uuid;
@@ -302,6 +304,32 @@ begin
         tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_reserved_document_v1',invoice_request) then
         raise exception 'Next invoice changed on retry';
       end if;
+      reset role;
+      if to_regprocedure('app_private.sync_collect_invoice_cancellation(uuid,uuid,jsonb)') is not null then
+        operation := gen_random_uuid();
+        correction_request := jsonb_build_object('business_id',business,'operation_id',operation,'command','correct',
+          'payload',jsonb_build_object('transaction_date','2026-12-11','original_type','invoice',
+            'original_id',invoice_receipt#>>'{result,id}','reason','QA cancellation'),
+          'envelope',billing_envelope||jsonb_build_object('operationId',operation,'deviceId',recovery_device,'deviceGeneration',2,
+            'localCommandType','correction:invoice:'||(invoice_receipt#>>'{result,id}')));
+        set local role tradebase_runtime_api;
+        correction_receipt := tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_command',correction_request);
+        if correction_receipt#>>'{result,original_id}' is distinct from invoice_receipt#>>'{result,id}' or
+          correction_receipt is distinct from tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_command',correction_request) then
+          raise exception 'Cancellation receipt is missing or changed on retry';
+        end if;
+        begin
+          perform tradebase_api.invoke_worker_rpc(token,'rpc/sync_post_command',correction_request ||
+            jsonb_build_object('envelope', (correction_request->'envelope')||jsonb_build_object('deviceId',device,'deviceGeneration',1)));
+          raise exception 'Retired device could submit a cancellation';
+        exception when insufficient_privilege then null;
+        end;
+        reset role;
+        if (select count(*) from public.financial_corrections c where c.business_id=business and c.original_id=(invoice_receipt#>>'{result,id}')::uuid) <> 1 then
+          raise exception 'Expected exactly one cancellation';
+        end if;
+      end if;
+      set local role tradebase_runtime_api;
       begin
         perform tradebase_api.invoke_worker_rpc(token,'rpc/reserve_sync_document_numbers_v1',
           jsonb_build_object('business_id',business,'device_id',device,'device_generation',1,

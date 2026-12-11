@@ -409,10 +409,11 @@ test('fresh account SQLite opens recovered customers, products and original invo
   const payment = { id: uuid(), business_id: businessId, document_number: 'REC-000004', transaction_date: '2026-12-08', amount_minor: 2500 };
   const warehouse = { id: uuid(), business_id: businessId, name: 'Main warehouse' };
   const stock = { business_id: businessId, catalog_item_id: product.id, warehouse_id: warehouse.id, quantity_milli: 2600, inventory_value_minor: 2000 };
+  const cancellation = { id: uuid(), business_id: businessId, original_type: 'invoice', original_id: invoice.id };
   const fixture = snapshotTransport(nativeRecords([
     capitalSnapshot().changes[0], ['customers', customer], ['catalog_items', product], ['financial_documents', invoice],
-    ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock],
-  ]), [2, 8]);
+    ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock], ['financial_corrections', cancellation],
+  ]), [2, 9]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
   mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
   mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) => {
@@ -429,7 +430,7 @@ test('fresh account SQLite opens recovered customers, products and original invo
   await db.openAccountDatabase(scope.projectUrl, scope.accountId);
   expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);
   expect((await readRecoveredBusiness(businessId, 'catalog_items')).rows[0].label).toBe(product.name);
-  expect((await readRecoveredBusiness(businessId, 'financial_documents')).rows[0]).toMatchObject({ id: invoice.id, label: invoice.document_number, amount: invoice.total_minor });
+  expect((await readRecoveredBusiness(businessId, 'financial_documents')).rows[0]).toMatchObject({ id: invoice.id, label: invoice.document_number, amount: invoice.total_minor, cancelled: 1 });
   expect((await readRecoveredBusiness(businessId, 'purchases')).rows[0]).toMatchObject({ id: purchase.id, label: purchase.document_number, amount: purchase.total_minor });
   expect((await readRecoveredBusiness(businessId, 'payments')).rows[0]).toMatchObject({ id: payment.id, label: payment.document_number, amount: payment.amount_minor });
   expect((await readRecoveredBusiness(businessId, 'stock_balances')).rows[0]).toMatchObject({ label: product.name, detail: warehouse.name, quantityMilli: 2600, amount: 2000 });

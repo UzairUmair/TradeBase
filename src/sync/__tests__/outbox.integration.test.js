@@ -35,6 +35,7 @@ const { createBusiness } = require('@/services/businessService');
 const { createOrUpdateParty, createOrUpdateCatalogItem } = require('@/services/masterDataService');
 const { recordOwnerContribution } = require('@/services/capitalService');
 const { postInvoice } = require('@/services/invoiceService');
+const { correctTransaction } = require('@/services/correctionService');
 const { postPurchase } = require('@/services/purchaseService');
 const { postPayment } = require('@/services/paymentService');
 const { postExpense } = require('@/services/expenseService');
@@ -97,6 +98,49 @@ test('immutable posting evidence freezes master snapshots before later edits', a
   const saved = await read(tx => tx.getFirstAsync('SELECT evidence_json FROM sync_operation_evidence WHERE operation_id=?', operationId));
   expect(JSON.parse(saved.evidence_json).tables.customers[0].name).toBe('Original customer');
   await expect(db.inWriteTransaction(tx => tx.runAsync("UPDATE sync_operation_evidence SET evidence_json='{}' WHERE operation_id=?", operationId))).rejects.toThrow('immutable');
+});
+
+test('an unpaid invoice cancellation survives SQLite restart and verifies its cloud correction and journal', async () => {
+  const s = await scenario();
+  const customer = await createOrUpdateParty(s.businessId, 'customer', { name: 'Cancellation customer' });
+  const service = await createOrUpdateCatalogItem(s.businessId, { itemType: 'service', unitId: s.unitId, name: 'Cancellation service' });
+  const invoice = await postInvoice({ ...s, operationId: uuid(), customerId: customer,
+    items: [{ catalogItemId: service, quantityMilli: 1000, unitPriceMinor: 1900 }] });
+  const operationId = uuid();
+  const correction = await correctTransaction({ ...s, operationId, originalType: 'invoice', originalId: invoice.id, reason: 'Entered in error' });
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(projectUrl, accountId);
+  store = createOutboxStore(scope);
+  for (let i = 0; i < 4; i++) await confirmOne();
+  const row = await store.claim(Date.now(), uuid(), [s.businessId]);
+  expect(row.operationId).toBe(operationId);
+  const mapped = new Map([['invoice', uuid()], ['customer', uuid()], ['journal', uuid()]]);
+  const device = { deviceId: uuid(), deviceGeneration: 1 };
+  const { createProductionPersistence } = require('../productionPersistence');
+  const adapter = createProductionAdapter({ ...createProductionPersistence(), scope, assertCurrent() {},
+    device: async () => device, resolve: async (_row, kind) => mapped.get(kind) });
+  const prepared = await adapter.prepare(row);
+  expect(prepared.payload).toEqual({ original_id: mapped.get('invoice'), original_type: 'invoice', reason: 'Entered in error', transaction_date: s.transactionDate });
+  const correctionId = uuid(), reversalId = uuid();
+  const result = { id: correctionId, original_id: mapped.get('invoice'), original_type: 'invoice',
+    original_journal_id: mapped.get('journal'), journal_id: reversalId, operation_id: operationId, command: 'correct' };
+  const journal = { id: reversalId, source_type: 'correct', business_id: s.businessId, operation_id: operationId,
+    reversal_of_id: mapped.get('journal'), state: 'posted', transaction_date: s.transactionDate };
+  const corrected = { ...result, business_id: s.businessId, reason: 'Entered in error', actor_user_id: accountId, reversal_journal_id: reversalId };
+  const receipt = { ...scope, businessId: s.businessId, operationId, receiptVersion: 1, serverRevision: uuid(),
+    command: prepared.command, payload: prepared.payload, envelope: prepared.envelope, result, effects: prepared.expectedEffects,
+    records: [{ table: 'financial_corrections', row: corrected }, { table: 'journal_entries', row: journal }],
+    identities: [{ role: 'operation', entityType: 'operation', serverId: operationId },
+      { role: 'correction', entityType: 'transaction_correction', serverId: correctionId }, { role: 'journal', entityType: 'journal', serverId: reversalId }] };
+  const signal = new AbortController().signal;
+  await expect(adapter.validate(row, { ...receipt, records: [receipt.records[0], { table: 'journal_entries', row: { ...journal, reversal_of_id: uuid() } }] }, signal)).rejects.toMatchObject({ code: 'integrity' });
+  const confirmed = await adapter.validate(row, receipt, signal);
+  expect(confirmed.entityMappings).toContainEqual(expect.objectContaining({ localId: correction.id, cloudId: correctionId }));
+  await store.awaiting(row);
+  await store.confirm(row, confirmed, Date.now());
+  expect(await rowFor(operationId)).toMatchObject({ status: 'confirmed' });
+  expect(await read(tx => tx.getFirstAsync('SELECT state,invoice_number FROM invoices WHERE id=?', invoice.id)))
+    .toEqual({ state: 'cancelled', invoice_number: invoice.number });
 });
 
 test('catalog edit preparation uses the original SQLite profile and reconciles the authoritative catalog revision', async () => {

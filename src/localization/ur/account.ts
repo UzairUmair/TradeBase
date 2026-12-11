@@ -5,6 +5,7 @@ export default {
   restoringCloudHistory: 'کاروباری ریکارڈ بحال ہو رہے ہیں…',
   cloudHistorySections: { customers: 'گاہک', catalog_items: 'مصنوعات اور خدمات', financial_documents: 'انوائسز', purchases: 'خریداری', payments: 'ادائیگیاں', stock_balances: 'اسٹاک' },
   cloudHistoryStockQuantity: 'موجودہ مقدار: {{quantity}}',
+  cloudHistoryInvoiceCancelled: 'منسوخ شدہ انوائس',
   cloudHistoryEmpty: 'دکھانے کے لیے کوئی تصدیق شدہ ریکارڈ نہیں ہے۔',
   moreCloudHistory: 'اگلا صفحہ',
   firstCloudHistoryPage: 'پہلا صفحہ',

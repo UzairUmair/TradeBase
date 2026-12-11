@@ -1,5 +1,22 @@
 # Current development checkpoint
 
+## Posted invoice cancellation
+
+The live Neon `tradebase_live` database now accepts cancellation of an unpaid
+posted invoice through the existing authenticated, device-scoped command route.
+It preserves the invoice and its number, reverses the journal and stock when
+applicable, and seals one correction receipt per operation. The live Worker
+returned the same receipt on retry. A fresh Firebase session recovered the
+original invoice and this single correction in the snapshot. Rollback tests
+also rejected the retired billing device.
+
+Android version code 8 captures the correction evidence in the same SQLite
+transaction and validates its reference to the original cloud invoice and
+journal before marking the outbox operation confirmed. Cloud History displays
+the cancellation on a downloaded snapshot. Paid-invoice settlement reversal
+and writable recovery are still pending. The server billing handoff remains
+private while writable recovery is incomplete.
+
 ## Cloud history and archive preview
 
 The local SQLite recovery verifier now reconciles supported purchases,
@@ -17,8 +34,7 @@ existing cloud lifecycle API after pending commands and attachments have
 synced. The account workspace retains archived memberships and records
 while blocking posting to the archived business. A remote archive closes
 the active workspace on membership refresh. Archive and restore are
-reversible. Permanent deletion and cloud delivery of posted invoice
-cancellations remain open.
+reversible. Permanent deletion remains open.
 
 `cloud/neon/business-lifecycle.sql` is active on `tradebase_live`. It admits
 only the existing audited archive/restore transition from a verified owner
