@@ -11,6 +11,7 @@ declare
   token_a bytea := decode(repeat('a1', 32), 'hex');
   token_b bytea := decode(repeat('b2', 32), 'hex');
   token_c bytea := decode(repeat('c3', 32), 'hex');
+  second_phone_token bytea := decode(repeat('d4', 32), 'hex');
   actor_a uuid;
   actor_b uuid;
   org_a uuid;
@@ -40,6 +41,8 @@ begin
     select account_id from tradebase_api.issue_worker_session(
       'synthetic-a', token_c, now() + interval '1 hour', false, actor_a)
   ) then raise exception 'Canonical account reuse failed'; end if;
+  perform tradebase_api.issue_worker_session(
+    'synthetic-a', second_phone_token, now() + interval '1 hour', false, actor_a);
   reset role;
 
   if not exists (select 1 from app_private.sync_pilot_firebase_sessions where account_id = actor_a)
@@ -124,6 +127,22 @@ begin
   if numbers is null or numbers is distinct from tradebase_api.invoke_worker_rpc(
     token_c, 'rpc/reserve_sync_document_numbers_v1', args)
   then raise exception 'Number reservation retry changed'; end if;
+  begin
+    perform tradebase_api.invoke_worker_rpc(second_phone_token, 'rpc/reserve_sync_document_numbers_v1', args);
+    raise exception 'A second session reused the billing phone number reservation';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform tradebase_api.invoke_worker_rpc(second_phone_token, 'rpc/register_sync_device',
+      enrollment || jsonb_build_object('p_registration_id', gen_random_uuid()));
+    raise exception 'A second phone took billing authority without a transfer';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform tradebase_api.invoke_worker_rpc(token_b, 'rpc/reserve_sync_document_numbers_v1', args);
+    raise exception 'Another account accessed the invoice number reservation';
+  exception when insufficient_privilege then null;
+  end;
   perform tradebase_api.invoke_worker_rpc(token_c, 'rpc/reserve_sync_document_numbers_v1',
     args || jsonb_build_object('request_id', gen_random_uuid(), 'document_type', 'purchase'));
 

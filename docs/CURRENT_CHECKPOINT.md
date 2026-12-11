@@ -43,6 +43,13 @@ launched on the API 36 emulator. See [native verification](NATIVE_VERIFICATION.m
 for artifact and backend versions. The designated tester's physical phone
 still needs to sign in, create the workspace and complete enrollment before
 the offline invoice test.
+
+The hosted Neon smoke suite now also verifies that a second signed-in
+session for the same owner cannot reuse invoice reservations or enroll a
+different installation without transfer. Another account cannot use the
+reservation either. These checks ran in a rollback-only transaction on the
+isolated branch. General enrollment and controlled replacement-device
+authorization remain release requirements for multi-phone use.
 Keep the existing deployment available during migration. Acceptance requires an
 installed phone to save an offline invoice, reopen, reconnect and produce one
 cloud receipt with the original number.
