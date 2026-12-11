@@ -56,8 +56,13 @@ new canonical accounts. Older Firebase identities still need their existing
 mapping. The candidate stages the first installation for newly created Worker
 businesses using the authenticated owner, immutable creation operation and a
 verified session. It leaves existing businesses and historical pilot records
-outside automatic staging. No readiness row or provisioning cutoff is active
-in the deployed environment.
+outside automatic staging. The readiness row and Worker enrollment setting
+are active on `tradebase-migration-pilot`, Worker version
+`8091ffd0-b80a-4902-a2ab-5ad0d16c7345`. Two mapped Firebase fixtures passed
+the live Worker exchange, first installation enrollment, business
+initialization and invoice and purchase reservation without device-specific
+operator configuration. Unmapped Firebase identities still fail closed.
+The new-account provisioning cutoff is disabled pending identity migration.
 
 Two independent synthetic accounts passed automatic first-device enrollment
 in disposable PostgreSQL and in a rollback-only hosted Neon test. The local

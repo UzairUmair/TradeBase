@@ -5,6 +5,9 @@
   "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": true,
   "preview_urls": false,
+  "vars": {
+    "AUTOMATIC_DEVICE_ENROLLMENT": "true"
+  },
   "r2_buckets": [
     { "binding": "TRADEBASE_FILES", "bucket_name": "tradebase-pilot-files" }
   ]

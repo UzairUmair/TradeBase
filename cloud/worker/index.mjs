@@ -85,7 +85,7 @@ function makeAccess(env, hash) {
 async function issueSession(env, identity, hash) {
   const sql = database(env, 'SESSION_DATABASE_URL');
   const allowProvision = permitsNewAccount(env, identity);
-  if (Number.isFinite(Date.parse(env.NEW_ACCOUNT_PROVISIONING_FROM ?? ''))) {
+  if (env.AUTOMATIC_DEVICE_ENROLLMENT === 'true' || Number.isFinite(Date.parse(env.NEW_ACCOUNT_PROVISIONING_FROM ?? ''))) {
     const [session] = await sql`select * from tradebase_api.issue_enrollment_session(${identity.subject}, decode(${hash}, 'hex'),
       ${identity.expiresAt.toISOString()}::timestamptz, ${allowProvision}, ${env.PILOT_ACCOUNT_ID || null}::uuid)`;
     return session;
