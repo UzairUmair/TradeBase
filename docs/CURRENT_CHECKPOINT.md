@@ -23,16 +23,30 @@ for this object. The R2 readback and the Worker authorization tests passed.
 The exporter and importer also passed a synthetic PostgreSQL rehearsal
 that verified rollback left the target empty.
 
-This production copy is an unactivated snapshot. The source and pilot must
-be reconciled again at cutover. Four active source businesses have owners
-without a verified Firebase mapping. The active Neon pilot has four
-additional business IDs, three device records, five number reservations
-and three sync receipts. Its one shared Firebase identity has the same
-canonical UUID, and no business IDs overlap. Route the Worker to production
-only after safely preserving pilot device/number authority, resolving
-unmapped owners, and fencing and reconciling old writes. Existing financial
-history also needs an enrollment path beyond the first-installation rule for
-empty Worker-created businesses. Production enrollment remains closed.
+The Neon pilot snapshot was merged into production after a rollback-only
+rehearsal. A separate production connection verified 19 businesses, 12
+Firebase mappings, 3 devices, 5 number reservations and 3 command receipts.
+The merge preserved the devices' original generations and reservation
+ranges. The source had no backing session or possession proof for any of
+the three active device IDs. None was created during import, and no bearer
+tokens were copied. A verified owner must use controlled recovery to attach
+a replacement billing device without recycling assigned ranges.
+
+Four active legacy businesses belong to one distinct account with a
+confirmed Supabase email and password sign-in. The source audit found zero
+verified Firebase issuer records, Firebase provisioning records, or linked
+legacy Google identities for this owner. The existing bridge requires
+recent proof of both the legacy sign-in and the verified Firebase identity
+before recording a link to the original UUID.
+
+The staged source write fence waits for in-flight mutations before pausing
+the affected application tables, identity creation, numbering and TradeBase
+Storage writes. Disposable PostgreSQL verified its inactive behavior, the
+financial/numbering/identity/Storage mutation checks, and concurrent writer
+drain. The fence has not been installed on the live sources. Before
+switching the Worker, verify the remaining link, exercise controlled billing
+recovery for imported financial history, fence old writes and reconcile the
+last changes from both sources. Production enrollment remains closed.
 
 The app build now requires `EXPO_PUBLIC_TRADEBASE_WORKER_URL` for cloud
 access. It ignores legacy Supabase build settings. The previously persisted
