@@ -17,6 +17,15 @@ the cancellation on a downloaded snapshot. Paid-invoice settlement reversal
 and writable recovery are still pending. The server billing handoff remains
 private while writable recovery is incomplete.
 
+The isolated SQLite-to-PostgreSQL pilot harness verified that the existing
+billing installation keeps reserved document numbers when posting offline,
+reopening its database and reconnecting after losing an invoice response.
+That test exercised session rebind for the same installation. The separate
+installation transfer has rollback SQL coverage. Expo lint, typecheck and
+web export passed. In the full Jest run 617 tests passed and one unrelated
+backup test timed out during the Android build. All 15 backup tests passed
+on rerun with a longer timeout.
+
 ## Cloud history and archive preview
 
 The local SQLite recovery verifier now reconciles supported purchases,

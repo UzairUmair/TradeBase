@@ -1,5 +1,23 @@
 # Native verification and encryption preparation
 
+## Android invoice cancellation build 8
+
+The signed internal APK from `8bcb307` is
+`%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-invoice-cancellation-build8.apk`.
+It is package `app.tradebase.mobile`, version 0.1.0, code 8, 68,113,186 bytes,
+and SHA-256 `0a5890a2c76b0e2ea67e4ea8d3a5faa4f299728f932c60f03268f779c8d32ec0`.
+The locally assembled APK uses the same internal certificate as build 7
+and contains the live Worker URL and ARM64 and x86-64 libraries.
+
+The live Worker verified an unpaid invoice correction, including stock
+reversal and exactly one correction after retry. On the disposable Android
+emulator, the same Firebase login restored the business and both original
+invoice numbers after clearing app data. The cancelled invoice retained its
+label, and the purchase, payment and stock views restored. The emulator
+checked cloud recovery, while the posting and deduplication were exercised
+through the live Worker and the local outbox integration test. Billing
+transfer remains private and recovered workspaces remain read-only.
+
 ## Android cloud history build 7
 
 The signed internal APK built from `ad01cb7` is
