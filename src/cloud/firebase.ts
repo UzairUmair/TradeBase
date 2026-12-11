@@ -3,7 +3,7 @@ import type { ExternalAuthProvider } from './externalAuth';
 import type { CredentialStorage } from './storage';
 import { AuthFlowError, authDiagnostic } from './authDiagnostics';
 
-type Config = { apiKey: string; projectId: string; supabaseUrl: string; supabaseKey: string; googleCallback?: string };
+type Config = { apiKey: string; projectId: string; supabaseUrl: string; supabaseKey: string; googleCallback?: string; workerBackend?: boolean };
 type FirebaseSession = { idToken: string; refreshToken: string; uid: string };
 type GoogleSignIn = {
   getIdToken(): Promise<string>;
@@ -317,6 +317,7 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
     await this.signOut();
   }
   async linkExistingAccount(email: string, password: string) {
+    if (this.config.workerBackend) throw new AuthFlowError('providerUnavailable', 'canonical_identity', 'legacy_link_unavailable');
     const revision = this.revision;
     if (!this.session || !this.user?.verified) throw new AuthError(401);
     const proof = await this.call(`${this.config.supabaseUrl}/auth/v1/token?grant_type=password`, { email, password });

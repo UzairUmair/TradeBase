@@ -1,4 +1,4 @@
-import type { CloudConfig } from './config';
+import { cloudApiOrigin, type CloudConfig } from './config';
 import type { CredentialStorage } from './storage';
 import { oauthCode, type OAuthPKCE } from './oauth';
 import type { ExternalAuthProvider } from './externalAuth';
@@ -93,6 +93,7 @@ export class CloudAuthClient {
   private publish(user: CloudUser | null) { this.state = { ...this.state, user }; this.listeners.forEach((listener) => listener()); }
   private requireConfig() {
     if (!this.config.enabled || !this.state.optedIn) throw new Error('Cloud is off. Continue using your local workspace.');
+    if (this.config.workerUrl && !this.external) throw new Error('Firebase authentication is required for the TradeBase Worker.');
     return this.config;
   }
   private check(generation: number) { if (generation !== this.generation) throw new Error('Cloud operation cancelled.'); }
@@ -107,7 +108,7 @@ export class CloudAuthClient {
     this.activeRequests.add(controller);
     try {
       let response: Response;
-      try { response = await this.transport(`${config.url}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
+      try { response = await this.transport(`${cloudApiOrigin(config)}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
         method, headers: { apikey: config.key, 'Content-Type': 'application/json', ...(access ? { Authorization: `Bearer ${access}` } : {}) },
         signal: controller.signal,
         credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
@@ -183,8 +184,9 @@ export class CloudAuthClient {
     catch (error) { if (generation === this.generation) { this.session = null; this.publish(null); if (!(error instanceof AuthError && (error.status === 0 || error.status >= 500 || error.status === 429))) await this.persist(() => this.storage.clear()); } throw error; }
   }
   async authenticate(email: string, password: string, signup = false, fullName?: string, legacy?: { email: string; password: string }): Promise<'signed-in' | 'confirmation-required'> {
-    this.requireConfig();
+    const config = this.requireConfig();
     if (!email.trim() || !password) throw new Error('Enter an email and password.');
+    if (legacy && (!this.external || config.workerUrl)) throw new Error('Legacy password linking is unavailable.');
     this.discardGoogleSignIn();
     this.discardPasswordRecovery();
     const generation = ++this.generation;
@@ -192,7 +194,6 @@ export class CloudAuthClient {
     this.publish(null);
     await this.persist(() => this.storage.clear());
     this.check(generation);
-    if (legacy && !this.external) throw new Error('Firebase linking is not enabled.');
     const result = this.external ? await this.external.authenticate(email.trim(), password, signup, fullName, legacy)
       : await this.request(signup ? '/signup' : '/token?grant_type=password', 'POST', { email: email.trim(), password, ...(signup && fullName?.trim() ? { data: { full_name: fullName.trim().slice(0, 200) } } : {}) });
     this.check(generation);
@@ -246,7 +247,7 @@ export class CloudAuthClient {
     if (revision !== this.oauthRevision) throw new Error('Google sign-in cancelled.');
     if (!/^[A-Za-z0-9._~-]{43,128}$/.test(proof.verifier) || !/^[A-Za-z0-9_-]{43}$/.test(proof.challenge)) throw new Error('Secure Google sign-in proof is invalid.');
     this.oauthProof = { verifier: proof.verifier, generation, expires: Date.now() + 5 * 60 * 1000 };
-    return `${config.url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this.oauth.callback)}&code_challenge=${proof.challenge}&code_challenge_method=s256`;
+    return `${cloudApiOrigin(config)}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this.oauth.callback)}&code_challenge=${proof.challenge}&code_challenge_method=s256`;
   }
   async resumeGoogleSignIn(): Promise<boolean> {
     this.requireConfig();
@@ -517,14 +518,14 @@ export class CloudAuthClient {
       }
     }
   }
-  private async revokeRecoverySession(config: { url: string; key: string }, access: string): Promise<'revoked' | 'unconfirmed'> {
+  private async revokeRecoverySession(config: Pick<Extract<CloudConfig, { enabled: true }>, 'url' | 'key' | 'workerUrl'>, access: string): Promise<'revoked' | 'unconfirmed'> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         (async (): Promise<'revoked' | 'unconfirmed'> => {
           try {
-            const response = await this.transport(`${config.url}/auth/v1/logout?scope=local`, {
+            const response = await this.transport(`${cloudApiOrigin(config)}/auth/v1/logout?scope=local`, {
               method: 'POST', headers: { apikey: config.key, Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
               signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
             });
@@ -582,7 +583,7 @@ export class CloudAuthClient {
     signal.addEventListener('abort', abort, { once: true });
     this.activeRequests.add(controller);
     try {
-      const response = await this.transport(`${config.url}${path}`, { method: write ? 'POST' : 'GET',
+      const response = await this.transport(`${cloudApiOrigin(config)}${path}`, { method: write ? 'POST' : 'GET',
         headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
         body, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' });
       this.assertAccount(account);
@@ -616,7 +617,7 @@ export class CloudAuthClient {
     signal.addEventListener('abort', abort, { once: true });
     this.activeRequests.add(controller);
     try {
-      const response = await this.syncTransport(`${config.url}/rest/v1/rpc/${rpc}`, {
+      const response = await this.syncTransport(`${cloudApiOrigin(config)}/rest/v1/rpc/${rpc}`, {
         method: 'POST', body, signal: controller.signal,
         headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
         credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
@@ -640,9 +641,17 @@ export class CloudAuthClient {
     if (typeof path !== 'string' || !/^[\x21-\x7e]+$/.test(path) || !allowed || (init.credentials !== undefined && init.credentials !== 'omit') || init.signal?.aborted) throw denied();
     let headers: Headers;
     try { headers = new Headers(init.headers); } catch { throw denied(); }
+    const config = this.requireConfig();
+    const permittedHeaders = ['accept', 'content-type', 'prefer', 'x-upsert'];
+    if (config.workerUrl && method === 'POST') permittedHeaders.push('x-tradebase-device-id', 'x-tradebase-device-generation');
     let forbidden = false;
-    headers.forEach((_value, name) => { if (!['accept', 'content-type', 'prefer', 'x-upsert'].includes(name.toLowerCase())) forbidden = true; });
+    headers.forEach((_value, name) => { if (!permittedHeaders.includes(name.toLowerCase())) forbidden = true; });
+    const deviceId = headers.get('x-tradebase-device-id');
+    const deviceGeneration = headers.get('x-tradebase-device-generation');
     if (forbidden || (upload && headers.get('x-upsert') !== 'false') || (!upload && headers.has('x-upsert')) ||
+      ((deviceId !== null || deviceGeneration !== null) &&
+        (!deviceId || !new RegExp(`^${attachmentUuid}$`).test(deviceId) ||
+          !deviceGeneration || !/^[1-9][0-9]*$/.test(deviceGeneration) || !Number.isSafeInteger(Number(deviceGeneration)))) ||
       (headers.has('prefer') && (path !== '/rest/v1/attachment_metadata?on_conflict=business_id,id' || headers.get('prefer') !== 'resolution=ignore-duplicates,return=minimal'))) throw denied();
     // Copy mutable bytes before any await (including refresh); never replay writes.
     let body: BodyInit | null | undefined = init.body;
@@ -654,7 +663,6 @@ export class CloudAuthClient {
     if (this.session!.expires <= Date.now() + 30000) await this.refresh();
     this.assertAccount(account);
     if (signal?.aborted) throw new Error('Cloud attachment request cancelled.');
-    const config = this.requireConfig();
     headers.set('apikey', config.key);
     headers.set('Authorization', `Bearer ${this.session!.access}`);
     const controller = new AbortController();
@@ -663,7 +671,7 @@ export class CloudAuthClient {
     this.activeRequests.add(controller);
     let response: Response;
     try {
-      response = await this.transport(`${config.url}${path}`, {
+      response = await this.transport(`${cloudApiOrigin(config)}${path}`, {
         method, headers, body, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       });
     } catch {
@@ -725,7 +733,7 @@ export class CloudAuthClient {
     this.discardPasswordRecovery();
     const access = this.session?.access;
     const canRequest = this.config.enabled && this.state.optedIn;
-    const config = this.config.enabled ? { url: this.config.url, key: this.config.key } : null;
+    const config = this.config.enabled ? this.config : null;
     ++this.generation;
     this.abortRequests();
     this.refreshFlight = null;

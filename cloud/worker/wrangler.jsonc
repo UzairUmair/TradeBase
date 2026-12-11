@@ -1,0 +1,11 @@
+{
+  "name": "tradebase-pilot",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": ["fetch_redirect_error"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "r2_buckets": [
+    { "binding": "TRADEBASE_FILES", "bucket_name": "tradebase-pilot-files" }
+  ]
+}

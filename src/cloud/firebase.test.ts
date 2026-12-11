@@ -1,4 +1,5 @@
 import { AuthError, CloudAuthClient, type CloudTransport } from './client';
+import { cloudApiOrigin, parseAccountCloudConfig } from './config';
 import { FirebaseAuthProvider } from './firebase';
 import { memoryStorage } from './storage';
 
@@ -36,6 +37,34 @@ test('verified Firebase sign-in exchanges a canonical UUID and persists only Fir
   expect(saved).toEqual({ project: config.projectId, uid: identity.localId, refresh: identity.refreshToken });
   expect(h.provider.profile({ id: canonical }).id).toBe(canonical);
   expect(h.transport.mock.calls.find(([url]) => url.endsWith('/firebase-session'))?.[1]?.headers).toMatchObject({ Authorization: `Bearer ${identity.idToken}` });
+});
+
+test('the Worker receives the Firebase exchange and opaque authenticated requests while SQLite keeps its existing scope', async () => {
+  const workerUrl = 'https://tradebase-worker.example.invalid';
+  const cloud = parseAccountCloudConfig({ workerUrl });
+  if (!cloud.enabled) throw new Error(cloud.reason);
+  const firebaseTransport = jest.fn<ReturnType<CloudTransport>, Parameters<CloudTransport>>(async (url) => {
+    if (url.includes('accounts:lookup')) return reply({ users: [{ localId: identity.localId, email: 'synthetic@example.invalid' }] });
+    return reply(url.endsWith('/firebase-session') ? data : identity);
+  });
+  const provider = new FirebaseAuthProvider({ ...config, supabaseUrl: cloudApiOrigin(cloud), supabaseKey: cloud.key, workerBackend: true },
+    memoryStorage(), undefined, firebaseTransport);
+  const transport = jest.fn<ReturnType<CloudTransport>, Parameters<CloudTransport>>()
+    .mockResolvedValueOnce(reply({ id: canonical })).mockResolvedValueOnce(reply({})).mockResolvedValueOnce(reply({}, 204));
+  const client = new CloudAuthClient(cloud, memoryStorage(), transport, undefined, undefined, provider);
+  await client.optIn();
+  await expect(client.authenticate('synthetic@example.invalid', 'password')).resolves.toBe('signed-in');
+  const scope = client.captureAccount();
+  expect(scope).toMatchObject({ userId: canonical, url: config.supabaseUrl });
+  await client.requestSyncRpc(scope, 'sync_command_receipt', {}, new AbortController().signal);
+  await client.signOut();
+  expect(firebaseTransport.mock.calls.map(([url]) => url)).toContain(`${workerUrl}/functions/v1/firebase-session`);
+  expect(transport.mock.calls.map(([url]) => url)).toEqual([
+    `${workerUrl}/auth/v1/user`, `${workerUrl}/rest/v1/rpc/sync_command_receipt`,
+    `${workerUrl}/auth/v1/logout?scope=local`,
+  ]);
+  expect(transport.mock.calls[1][1]?.headers).toMatchObject({ Authorization: `Bearer ${data.access_token}` });
+  expect(parseAccountCloudConfig({ workerUrl: `${workerUrl}/wrong-path`, url: config.supabaseUrl, key: 'sb_publishable_fixture' }).enabled).toBe(false);
 });
 
 test('unverified signup exchanges its identity without sending verification', async () => {

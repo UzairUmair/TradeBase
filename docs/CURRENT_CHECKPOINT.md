@@ -1,5 +1,41 @@
 # Current development checkpoint
 
+## Neon and Cloudflare migration preparation
+
+The hosted replacement targets Neon PostgreSQL, a Cloudflare Worker and private
+R2 object storage. Firebase remains the sign-in provider and SQLite remains
+the mobile store for offline financial posting and its durable outbox.
+`cloud/neon/bootstrap.sql` prepares the database interfaces used by the existing
+migrations. The Neon CLI is linked to the target production branch. The
+Cloudflare pilot Worker has a `TRADEBASE_FILES` binding to the private Standard
+`tradebase-pilot-files` bucket. The Worker still serves starter code.
+The Neon bootstrap and existing migration set applied on disposable PostgreSQL
+and the isolated hosted branch `tradebase-migration-pilot`. The hosted branch
+also has the session, RPC and attachment SQL. Its rollback-only session/RPC
+suite passed with synthetic identities, scoped role membership, an enrolled
+device, number reservation and receipt replay. The default Neon branch did
+not receive schema changes.
+
+The Worker routes and opt-in app endpoint are in the working tree. Cloudflare
+deployed the Worker after authorizing Workers Scripts access. Its private R2
+binding was retained and its restricted database login points at the isolated
+Neon pilot branch. A hosted smoke test resolved a synthetic Neon session and
+verified missing bearer, unsupported operation, and logged-out session denial.
+The Worker also exchanged a real Firebase email/password token for the
+expected canonical account in an isolated synthetic fixture. The earlier
+exchange failure was resolved by opting into redirect rejection in the Worker
+runtime. Current tested Worker version is `7841ef2b-5d74-4aef-bca2-354e6d593c76`.
+Separately, a hosted synthetic PDF passed upload, duplicate rejection,
+finalization, SHA-256 comparison and cross-account denial. The hosted SQL
+fixture also passed enrolled-device file authorization and finalization.
+The public Worker endpoint also passed synthetic pilot enrollment, financial
+initialization, exact receipt replay and stable invoice range reservation.
+Source data import, mobile file delivery, recovery and Android cutover remain
+pending. No production account has been activated on the Neon pilot branch.
+Keep the existing deployment available during migration. Acceptance requires an
+installed phone to save an offline invoice, reopen, reconnect and produce one
+cloud receipt with the original number.
+
 ## Hosted phone pilot deployment
 
 The Supabase Dashboard deployed migrations 009–012 and 015–046 as one

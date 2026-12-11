@@ -191,6 +191,7 @@ class FirebaseWebProvider implements ExternalAuthProvider {
     await confirmPasswordReset(this.auth, proof, password);
   }
   async linkExistingAccount(email: string, password: string) {
+    if (this.config.workerBackend) throw new AuthFlowError('providerUnavailable', 'canonical_identity', 'legacy_link_unavailable');
     await this.ready;
     if (!this.requireUser().emailVerified) throw new AuthFlowError('invalidCredentials', 'canonical_identity', 'verified_email_required_for_link');
     // Explicit recovery proves both accounts. The bridge rejects a conflicting

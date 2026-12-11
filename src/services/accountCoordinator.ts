@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { beginGoogleBrowserSignIn, cancelGoogleBrowserReturn, cloudAuth, cloudBusinessCreation, firebaseAuth, firebaseEnabled, openGoogleBrowser } from '@/cloud/runtime';
 import { cloudConfig } from '@/cloud/config';
+import { originalBusinessLogo, type BusinessCreation } from '@/cloud/businessCreation';
 import { AuthError, cloudErrorCategory, type CloudUser } from '@/cloud/client';
 import { AuthFlowError, authDiagnostic, authIssue } from '@/cloud/authDiagnostics';
 import { detachAccountDatabase, openAccountDatabase, setAuthorizedBusinesses } from '@/database/client';
@@ -180,6 +181,16 @@ async function acceptOnlineAccount(epoch: number) {
   try { await openAccountDatabase(cloudConfig.url, user.id); authDiagnostic({ stage: 'local_workspace', state: 'succeeded' }); }
   catch { assertAccountAccess(epoch); authDiagnostic({ stage: 'local_workspace', state: 'failed', code: 'workspace_open_failed' }); session.setState({ phase: 'error', error: 'workspaceFailed' }); throw new AuthFlowError('workspaceFailed', 'local_workspace', 'workspace_open_failed'); }
   assertAccountAccess(epoch);
+  if (cloudConfig.workerUrl) {
+    // The Worker-specific journal cannot replay an old provider's creation.
+    // A transient retry failure leaves the original intent available.
+    try {
+      const resumed = await resumeWorkerBusinessCreation(epoch);
+      if (resumed) memberships = resumed;
+    } catch {
+      assertAccountAccess(epoch);
+    }
+  }
   try { await publishBusinessAvailability(epoch, memberships); }
   catch {
     assertAccountAccess(epoch);
@@ -285,7 +296,29 @@ export async function createAccountBusiness(input: { name: string; currencyCode:
   assertAccountAccess(epoch);
   // A confirmed operation remains recoverable until its canonical local initialization exists.
   const startNew = Boolean(saved?.status === 'confirmed' && local.some(business => business.id === saved.businessId));
-  const operation = await cloudBusinessCreation.create(input.name, input.currencyCode, startNew);
+  const operation = await cloudBusinessCreation.create(input.name, input.currencyCode, startNew,
+    cloudConfig.enabled && cloudConfig.workerUrl ? input.logoBytes : undefined);
+  await initializeAccountBusiness(epoch, scope, operation, input.logoBytes);
+  await refreshBusinesses();
+  await openBusiness(operation.businessId!);
+}
+
+async function resumeWorkerBusinessCreation(epoch: number) {
+  const scope = cloudAuth.captureAccount();
+  const saved = await cloudBusinessCreation.load();
+  if (!saved) return null;
+  const local = await listBusinesses();
+  cloudAuth.assertAccount(scope);
+  assertAccountAccess(epoch);
+  if (saved.status === 'confirmed' && local.some(business => business.id === saved.businessId)) return null;
+  const operation = saved.status === 'pending'
+    ? await cloudBusinessCreation.create(saved.name, saved.currency)
+    : saved;
+  return initializeAccountBusiness(epoch, scope, operation);
+}
+
+async function initializeAccountBusiness(epoch: number, scope: ReturnType<typeof cloudAuth.captureAccount>,
+  operation: BusinessCreation, logoBytes?: Uint8Array) {
   cloudAuth.assertAccount(scope);
   assertAccountAccess(epoch);
   if (!operation.businessId) throw new Error('Business registration must finish before local initialization.');
@@ -295,10 +328,9 @@ export async function createAccountBusiness(input: { name: string; currencyCode:
   if (!memberships.some(business => business.id === operation.businessId && business.role === 'owner' && !business.archivedAt)) throw new Error('Business ownership could not be verified.');
   setAuthorizedBusinesses(memberships.filter(business => !business.archivedAt).map(business => business.id));
   await createBusiness({ id: operation.businessId, operationId: operation.operationId, name: operation.name,
-    currencyCode: operation.currency, logoBytes: input.logoBytes });
+    currencyCode: operation.currency, logoBytes: originalBusinessLogo(operation) ?? logoBytes });
   assertAccountAccess(epoch);
-  await refreshBusinesses();
-  await openBusiness(operation.businessId);
+  return memberships;
 }
 
 export async function loadPendingBusinessCreation() {

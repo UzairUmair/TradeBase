@@ -76,6 +76,7 @@
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/.expo/",
+      "<rootDir>/cloud/worker/",
       "/dist/"
     ]
   }

@@ -3,12 +3,12 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { fetch as streamingFetch } from 'expo/fetch';
 import { oauthCallback, validateGoogleAuthorizeUrl } from './oauth';
-import { cloudConfig } from './config';
+import { cloudApiOrigin, cloudConfig } from './config';
 import { CloudAuthClient, recoveryCallback } from './client';
 import { memoryStorage, nativeCredentialStorage, type SecureStoreAdapter } from './storage';
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync, getRandomBytesAsync, randomUUID } from 'expo-crypto';
 import { BusinessCreationService } from './businessCreation';
-import { businessCreationStorage } from './businessCreationStorage';
+import { createBusinessCreationStorage } from './businessCreationStorage';
 import { createFirebaseProvider } from './firebaseProvider';
 import { forwardGoogleReturn, listenForGoogleReturn } from './googleBrowserReturn';
 
@@ -63,7 +63,8 @@ const secureCredentials: SecureStoreAdapter = {
 export const firebaseAuth = firebaseEnabled && firebaseReady && cloudConfig.enabled ? createFirebaseProvider({
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY!, projectId: 'tradebase-5a52c',
   authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN ?? 'tradebase-5a52c.firebaseapp.com', appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID ?? '',
-  supabaseUrl: cloudConfig.url, supabaseKey: cloudConfig.key,
+  supabaseUrl: cloudApiOrigin(cloudConfig), supabaseKey: cloudConfig.key,
+  workerBackend: !!cloudConfig.workerUrl,
 }, Platform.OS === 'web' ? memoryStorage() : nativeCredentialStorage(secureCredentials, 'tradebase.firebase.refresh.v1')) : undefined;
 const selectedConfig = firebaseEnabled && !firebaseAuth ? { enabled: false as const, reason: 'Firebase authentication is not configured.' } : cloudConfig;
 const selectedCallback = firebaseEnabled ? null : cloudOAuthCallback;
@@ -114,4 +115,7 @@ export async function beginGoogleBrowserSignIn() {
   return { url, opened, automaticReturn: pendingGoogleReturn };
 }
 
-export const cloudBusinessCreation = new BusinessCreationService(cloudAuth, businessCreationStorage, randomUUID);
+// An unresolved request sent to the old backend must not be replayed as a
+// fresh creation on the Worker. Keep both durable keys for reconciliation.
+export const cloudBusinessCreation = new BusinessCreationService(cloudAuth,
+  createBusinessCreationStorage(cloudConfig.enabled ? cloudConfig.workerUrl : undefined), randomUUID);

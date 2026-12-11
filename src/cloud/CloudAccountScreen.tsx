@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { router, useFocusEffect } from 'expo-router';
 import { Platform } from 'react-native';
 import { AppButton, AppHeader, AppText, AppTextInput, Card, ScreenContainer } from '@/components/ui';
-import { cloudConfig } from './config';
+import { cloudApiOrigin, cloudConfig } from './config';
 import { cloudAuth, cloudBusinessCreation, cloudEmailCodesEnabled } from './runtime';
 import type { BusinessCreation } from './businessCreation';
 import { useCloudSecretCleanup } from './CloudRecoveryScreen';
@@ -56,7 +56,7 @@ export function CloudAccountScreen() {
         <AppText>Cloud account access is optional. Signing in does not upload, sync, associate or migrate any business records.</AppText>
       </Card>
       {!cloudConfig.enabled ? <Card><AppText>{cloudConfig.reason}</AppText></Card> : <>
-        <AppText variant="caption">{cloudConfig.url}</AppText>
+        <AppText variant="caption">{cloudApiOrigin(cloudConfig)}</AppText>
         <AppText>{status.optedIn ? (status.user ? `Verified cloud account: ${status.user.email ?? status.user.id}` : 'Cloud enabled for this session · Signed out or unverified') : 'Local mode · Cloud access is off'}</AppText>
         {!status.optedIn ? <AppButton label="Enable cloud account access" disabled={busy} onPress={() => run(() => cloudAuth.optIn())} /> : <>
           {!status.user ? <>

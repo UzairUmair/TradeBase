@@ -15,7 +15,11 @@ export interface AttachmentIntent {
   status: 'pending' | 'transferring' | 'retry_scheduled' | 'authorization_required' | 'requires_review' | 'confirmed' | 'archived';
   attempt_count: number; next_retry_at: number; failure: 'permission' | 'integrity' | 'transfer' | null;
 }
-export interface AcceptedAttachmentScope { businessId: string; cloudBusinessId: string }
+export interface AcceptedAttachmentScope {
+  businessId: string;
+  cloudBusinessId: string;
+  device?: { id: string; generation: number };
+}
 export interface AttachmentSyncPolicy {
   /** Absent/false means disabled, including a hosted gateway without acceptance evidence. */
   attachmentsAccepted: boolean;
@@ -216,13 +220,14 @@ export class AutomaticAttachmentSync {
         });
         row.attempt_count++;
         const guard = async () => {
-          await this.grant(row.business_id, remote.business_id);
+          const currentGrant = await this.grant(row.business_id, remote.business_id);
           const current = await inReadTransaction(tx => { this.check(); return tx.getFirstAsync<AttachmentRecord>(
             'SELECT * FROM attachments WHERE business_id=? AND id=?', row.business_id, row.attachment_id); });
           this.check();
           if (current?.archived_at) throw new TransferError('permission');
           if (current && localJson(current) !== row.local_metadata_json) throw new TransferError('integrity');
           if (!current && row.direction === 'upload') throw new TransferError('integrity');
+          return currentGrant;
         };
         const storage = this.options.storage ?? { read: readAttachmentBytes, store: storeAttachmentBytes };
         const nativeFiles = this.options.files ?? createTransferFiles(key => storage.read(key));
@@ -233,11 +238,18 @@ export class AutomaticAttachmentSync {
           stage: guarded((key, bytes) => nativeFiles.stage(key, bytes)), readStage: guarded(key => nativeFiles.readStage(key)),
           activate: guarded(key => nativeFiles.activate(key)), discardStage: guarded(key => nativeFiles.discardStage(key)), readActive: guarded(key => nativeFiles.readActive(key)) };
         const request: AuthorizedRequest = Object.assign(async (path: string, init: RequestInit, actor: string) => {
-          await guard();
+          const currentGrant = await guard();
+          let headers = init.headers;
+          if (row.direction === 'upload' && currentGrant.device && init.method === 'POST') {
+            const scoped = new Headers(init.headers);
+            scoped.set('x-tradebase-device-id', currentGrant.device.id);
+            scoped.set('x-tradebase-device-generation', String(currentGrant.device.generation));
+            headers = scoped;
+          }
           const transport = new AbortController();
           const response = await this.network(signal => {
             signal.addEventListener('abort', () => transport.abort(), { once: true });
-            return this.options.request(path, { ...init, signal: transport.signal }, actor);
+            return this.options.request(path, { ...init, headers, signal: transport.signal }, actor);
           });
           await guard();
           // Keep native Response getters/methods bound to their original receiver.
