@@ -19,10 +19,27 @@ declare
   recovery_snapshot uuid;
   other_business uuid;
   pos integer;
+  frontier bigint;
+  old_range app_private.sync_document_number_reservations%rowtype;
+  expected_next_number bigint;
+  invoice_range jsonb;
+  test_billing_recovery boolean;
+  billing_envelope jsonb;
+  invoice_payload jsonb;
+  invoice_request jsonb;
+  rejected_request jsonb;
+  invoice_operation uuid;
+  invoice_receipt jsonb;
+  previous_number text;
+  customer uuid;
+  product uuid;
+  warehouse uuid;
+  unit uuid;
 begin
   if current_database() not like 'tradebase_test_%' then
     raise exception 'Disposable test database required';
   end if;
+  test_billing_recovery := to_regprocedure('app_private.replace_recovered_billing_device(uuid,uuid,uuid,bigint,bigint,uuid)') is not null;
   set local role tradebase_session_api;
   begin
     perform tradebase_api.issue_enrollment_session('before-readiness', decode(repeat('aa',32),'hex'),
@@ -84,7 +101,7 @@ begin
         'deviceGeneration',1,'bindings','[]'::jsonb,'payloadHash',repeat('a',64)),
       'payload',jsonb_build_object('name','Cash','warehouse',
         jsonb_build_object('name','Main','address','','city','','is_default',true),
-        'units','[]'::jsonb,'categories','[]'::jsonb,
+        'units','[{"name":"Piece","short_name":"pc"}]'::jsonb,'categories','[]'::jsonb,
         'profile',jsonb_build_object('name','Enrollment fixture '||pos,'currency_code','PKR'),
         'preferences',jsonb_build_object('prefix','INV','notes','','terms','','tax_inclusive',false),
         'default_tax_rate_bps',0)));
@@ -99,6 +116,39 @@ begin
     if not exists(select 1 from app_private.sync_document_numbering_authority n
       where n.business_id = business and n.owner_user_id = actor) then
       raise exception 'Numbering authority was not set';
+    end if;
+    if test_billing_recovery then
+      select id into strict unit from public.units where business_id=business;
+      select id into strict warehouse from public.warehouses where business_id=business;
+      select * into strict old_range from app_private.sync_document_number_reservations
+        where business_id=business and device_id=device and document_type='invoice';
+      billing_envelope := jsonb_build_object('schemaVersion',1,'accountId',actor,'businessId',business,
+        'deviceId',device,'deviceGeneration',1,'bindings','[]'::jsonb,'payloadHash',repeat('a',64));
+      set local role tradebase_runtime_api;
+      invoice_operation := gen_random_uuid();
+      response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_post_command',jsonb_build_object(
+        'business_id',business,'operation_id',invoice_operation,'command','customer_create',
+        'envelope',billing_envelope || jsonb_build_object('operationId',invoice_operation,'localCommandType','customer.create'),
+        'payload',jsonb_build_object('name','Recovered customer')));
+      customer := (response#>>'{result,id}')::uuid;
+      invoice_operation := gen_random_uuid();
+      response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_post_command',jsonb_build_object(
+        'business_id',business,'operation_id',invoice_operation,'command','catalog_create',
+        'envelope',billing_envelope || jsonb_build_object('operationId',invoice_operation,'localCommandType','catalog.create'),
+        'payload',jsonb_build_object('name','Recovered service','kind','service','unit_id',unit,
+          'tracks_inventory',false,'retail_price_minor',1900)));
+      product := (response#>>'{result,id}')::uuid;
+      invoice_payload := jsonb_build_object('transaction_date','2026-12-11','party_id',customer,'warehouse_id',warehouse,
+        'items',jsonb_build_array(jsonb_build_object('catalog_item_id',product,'quantity_milli',1000,'unit_price_minor',1900)));
+      invoice_operation := gen_random_uuid();
+      invoice_request := jsonb_build_object('business_id',business,'operation_id',invoice_operation,'command','invoice',
+        'payload',invoice_payload,'envelope',billing_envelope || jsonb_build_object(
+          'operationId',invoice_operation,'localCommandType','invoice.post'),
+        'reservation_id',old_range.request_id,'number_value',old_range.first_number);
+      invoice_receipt := tradebase_api.invoke_worker_rpc(token,'rpc/sync_post_reserved_document_v1',invoice_request);
+      reset role;
+      select document_number into strict previous_number from public.financial_documents
+        where business_id=business and operation_id=invoice_operation;
     end if;
     perform pg_sleep_until(deadline);
     set local role tradebase_runtime_api;
@@ -155,6 +205,89 @@ begin
         raise exception 'Recovery crossed business memberships';
       exception when insufficient_privilege then null;
       end;
+    end if;
+    if test_billing_recovery then
+      while (response->>'hasMore')::boolean loop
+        response := tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
+          recovery_request,recovery_snapshot,response->>'nextCursor',50);
+      end loop;
+      reset role;
+      frontier := (response->>'frontier')::bigint;
+      select * into strict old_range from app_private.sync_document_number_reservations
+        where business_id=business and device_id=device and document_type='invoice';
+      if has_function_privilege('tradebase_runtime_api',
+        'app_private.replace_recovered_billing_device(uuid,uuid,uuid,bigint,bigint,uuid)','execute') then
+        raise exception 'Runtime role can call the unfinished private handoff';
+      end if;
+      perform tradebase_api.resolve_worker_session(recovery_token);
+      begin
+        perform app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,null);
+        raise exception 'Missing previous-device confirmation accepted';
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        perform app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier - 1,device);
+        raise exception 'Stale recovery snapshot accepted';
+      exception when insufficient_privilege then null;
+      end;
+      response := app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device);
+      if response->>'generation' <> '2' then raise exception 'Wrong activation generation'; end if;
+      if response is distinct from app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device) then
+        raise exception 'Lost transfer response could not be retried';
+      end if;
+      select greatest(
+        (select max(r.next_unreserved) from app_private.sync_document_number_reservations r where r.business_id=business),
+        (select max(s.next_number) from app_private.financial_document_sequences s where s.business_id=business
+          and s.document_type in ('invoice','purchase','sales_return','purchase_return','opening','expense'))
+      ) into expected_next_number;
+      perform set_config('tradebase.worker_claims','',true);
+      set local role tradebase_runtime_api;
+      -- The financial command gate requires both ranges before posting.
+      foreach kind in array array['invoice','purchase'] loop
+        response := tradebase_api.invoke_worker_rpc(recovery_token,'rpc/reserve_sync_document_numbers_v1',
+          jsonb_build_object('business_id',business,'device_id',recovery_device,'device_generation',2,
+            'request_id',gen_random_uuid(),'document_type',kind,'batch_size',16));
+        if kind='invoice' then invoice_range := response; end if;
+      end loop;
+      if (invoice_range->>'firstNumber')::bigint is distinct from expected_next_number then
+        raise exception 'Replacement device did not start at the first safe number';
+      end if;
+      invoice_operation := gen_random_uuid();
+      invoice_request := jsonb_build_object('business_id',business,'operation_id',invoice_operation,'command','invoice',
+        'payload',invoice_payload,'envelope',billing_envelope || jsonb_build_object(
+          'operationId',invoice_operation,'localCommandType','invoice.post','deviceId',recovery_device,'deviceGeneration',2),
+        'reservation_id',invoice_range->>'reservationId','number_value',expected_next_number);
+      invoice_receipt := tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_reserved_document_v1',invoice_request);
+      if invoice_receipt is null or invoice_receipt is distinct from
+        tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_reserved_document_v1',invoice_request) then
+        raise exception 'Next invoice changed on retry';
+      end if;
+      begin
+        perform tradebase_api.invoke_worker_rpc(token,'rpc/reserve_sync_document_numbers_v1',
+          jsonb_build_object('business_id',business,'device_id',device,'device_generation',1,
+            'request_id',gen_random_uuid(),'document_type','invoice','batch_size',16));
+        raise exception 'Previous device still reserves numbers';
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        rejected_request := invoice_request || jsonb_build_object('operation_id',gen_random_uuid(),
+          'reservation_id',old_range.request_id,'number_value',old_range.first_number + 1);
+        rejected_request := jsonb_set(rejected_request,'{envelope,operationId}',rejected_request->'operation_id');
+        perform tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_reserved_document_v1',rejected_request);
+        raise exception 'Replacement device posted against an old reservation';
+      exception when insufficient_privilege then null;
+      end;
+      reset role;
+      if not exists(select from public.financial_documents where business_id=business and document_number=previous_number)
+        or (select count(*) from public.financial_documents d where d.business_id=business and d.kind='invoice') <> 2
+        or (select count(*) from public.financial_documents where business_id=business and operation_id=invoice_operation
+          and document_number=old_range.prefix||'-'||lpad((invoice_request->>'number_value'),6,'0')) <> 1 then
+        raise exception 'Original invoice or next reserved number mismatch';
+      end if;
+      if not exists(select from app_private.sync_document_number_reservations where request_id=old_range.request_id
+        and business_id=business and device_id=device and first_number=old_range.first_number
+        and next_unreserved=old_range.next_unreserved) then raise exception 'Historical reservation changed'; end if;
+      if exists(select from app_private.billing_recovery_permits) then raise exception 'Transfer permit leaked'; end if;
     end if;
     other_business := business;
     reset role;

@@ -1,5 +1,30 @@
 # Current development checkpoint
 
+## Billing recovery checkpoint
+
+`cloud/neon/billing-recovery.sql` stages a private PostgreSQL operation
+for replacing the billing installation of a recovered business. It
+requires a verified owner session, a fully delivered snapshot at the
+current revision, and explicit confirmation of the previous device. It
+moves the billing generation atomically, preserves existing reservations
+and claims, and records the transfer for idempotent retry. Worker roles
+cannot execute the operation.
+
+The rollback-only enrollment suite passed on disposable local PostgreSQL
+and against the live Neon schema. Each of two synthetic owners posted an
+invoice, downloaded the business on a different registration, transferred
+billing, and posted at the first safe number beyond all prior reservations.
+The original number stayed intact and retry returned the same receipt with
+exactly one new invoice. The old device could not reserve again, and the
+replacement could not reuse the old device's range. The Neon rehearsal
+rolled back the migration and all fixtures.
+
+Build 6 remains the signed read-only recovery APK. Next implement and verify
+the full account-scoped SQLite projection for financial documents, stock,
+payments and identity mappings, including numbering reconciliation. The
+installed app must confirm the previous-device handoff, then demonstrate
+posting and retry on the recovered workspace before release.
+
 ## Fresh production rollout
 
 The Android version-code-6 candidate now downloads confirmed cloud history
