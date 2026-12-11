@@ -19,6 +19,7 @@
     "@expo-google-fonts/noto-naskh-arabic": "^0.4.5",
     "@hookform/resolvers": "^7.0.10",
     "expo": "~58.1.1",
+    "expo-asset": "~58.0.21",
     "expo-constants": "~58.0.16",
     "expo-crypto": "~58.0.9",
     "expo-document-picker": "~58.0.5",

@@ -40,7 +40,7 @@ const db = require('@/database/client');
 const { createDownloadStore, validateDownloadPage, DOWNLOAD_TABLES } = require('../download');
 const { createBusinessRecovery } = require('../recovery');
 const { createProductionDelivery } = require('../productionDelivery');
-const { readRecoveredBusiness, recoverCloudBusiness } = require('../recoveredBusiness');
+const { readRecoveredBusiness, readRecoveredInvoice, recoverCloudBusiness } = require('../recoveredBusiness');
 const { getFinancialReport } = require('@/services/reportService');
 const now = '2026-12-08T10:00:00.000Z';
 let scope;
@@ -405,15 +405,25 @@ test('fresh account SQLite opens recovered customers, products and original invo
   const customer = { id: uuid(), business_id: businessId, name: 'Recovered customer', phone: '', archived_at: null };
   const product = { id: uuid(), business_id: businessId, name: 'Recovered product', sku: 'ORIGINAL', retail_price_minor: 1500, archived_at: null };
   const invoice = { id: uuid(), business_id: businessId, kind: 'invoice', document_number: 'INV-000074', transaction_date: '2026-12-08', total_minor: 4500 };
+  Object.assign(invoice, {
+    currency_code: 'PKR', gross_minor: 4500, item_discount_minor: 0, document_discount_minor: 0,
+    tax_minor: 0, shipping_minor: 0, charges_minor: 0, state: 'posted',
+    business_snapshot: { name: 'Recovered seller' }, party_snapshot: { name: 'Captured customer' },
+  });
+  const line = {
+    id: uuid(), business_id: businessId, document_id: invoice.id,
+    catalog_snapshot: { name: 'Historical product', unit: { short_name: 'pcs' } },
+    quantity_milli: 3000, unit_price_minor: 1500, total_minor: 4500,
+  };
   const purchase = { ...invoice, id: uuid(), kind: 'purchase', document_number: 'PUR-000031' };
   const payment = { id: uuid(), business_id: businessId, document_number: 'REC-000004', transaction_date: '2026-12-08', amount_minor: 2500 };
   const warehouse = { id: uuid(), business_id: businessId, name: 'Main warehouse' };
   const stock = { business_id: businessId, catalog_item_id: product.id, warehouse_id: warehouse.id, quantity_milli: 2600, inventory_value_minor: 2000 };
-  const cancellation = { id: uuid(), business_id: businessId, original_type: 'invoice', original_id: invoice.id };
+  const cancellation = { id: uuid(), business_id: businessId, original_type: 'invoice', original_id: invoice.id, correction_type: 'cancellation' };
   const fixture = snapshotTransport(nativeRecords([
     capitalSnapshot().changes[0], ['customers', customer], ['catalog_items', product], ['financial_documents', invoice],
-    ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock], ['financial_corrections', cancellation],
-  ]), [2, 9]);
+    ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock], ['financial_corrections', cancellation], ['financial_document_items', line],
+  ]), [2, 10]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
   mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
   mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) => {
@@ -431,6 +441,13 @@ test('fresh account SQLite opens recovered customers, products and original invo
   expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);
   expect((await readRecoveredBusiness(businessId, 'catalog_items')).rows[0].label).toBe(product.name);
   expect((await readRecoveredBusiness(businessId, 'financial_documents')).rows[0]).toMatchObject({ id: invoice.id, label: invoice.document_number, amount: invoice.total_minor, cancelled: 1 });
+  const exported = await readRecoveredInvoice(businessId, invoice.id, 'en', value => value);
+  expect(exported).toMatchObject({
+    number: invoice.document_number, business: 'Recovered seller', customer: 'Captured customer',
+    currency: 'PKR', total: 45, status: 'cancelled',
+    lines: [{ name: 'Historical product', unit: 'pcs', quantity: 3, price: 15, amount: 45 }],
+  });
+  expect(exported.balance).toBeUndefined();
   expect((await readRecoveredBusiness(businessId, 'purchases')).rows[0]).toMatchObject({ id: purchase.id, label: purchase.document_number, amount: purchase.total_minor });
   expect((await readRecoveredBusiness(businessId, 'payments')).rows[0]).toMatchObject({ id: payment.id, label: payment.document_number, amount: payment.amount_minor });
   expect((await readRecoveredBusiness(businessId, 'stock_balances')).rows[0]).toMatchObject({ label: product.name, detail: warehouse.name, quantityMilli: 2600, amount: 2000 });

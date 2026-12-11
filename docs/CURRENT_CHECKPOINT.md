@@ -1,5 +1,20 @@
 # Current development checkpoint
 
+## Invoice presentation and export
+
+Version code 9 adds ten invoice templates, invoice preview, per-business
+and per-invoice local choices, PDF export, Android page images, and system
+share and print options. Cloud History can open confirmed invoice snapshots
+read-only. Changes are confined to presentation and local preferences.
+See [Invoice preview and export](INVOICE_EXPORT.md) for the workflow and
+platform details.
+
+Chromium and Poppler verified one-page and three-page synthetic specimens
+for every design. The full Jest run passed 640 tests across 52 suites.
+A focused SQLite and renderer rerun passed 51 tests, including business
+preference isolation and verifying that exporting data creates no financial
+operation. The Python SQLite schema suite passed all six checks.
+
 ## Posted invoice cancellation
 
 The live Neon `tradebase_live` database now accepts cancellation of an unpaid

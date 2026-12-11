@@ -68,6 +68,7 @@ const { dashboardSnapshot, periodMetrics, timeSeries } = require('@/mock/selecto
 const { commitImport, previewImport, exportRecords } = require('@/services/dataTransferService');
 const { parseCsv, writeCsv } = require('@/utils/csv');
 const { businessDocument, tableDocument } = require('@/services/documentBuilder');
+const { localInvoicePrintModel, readInvoiceTemplates, saveInvoiceTemplate } = require('@/services/invoiceExportData');
 const { postOpeningBalance } = require('@/services/openingBalanceService');
 
 async function scenario(name) {
@@ -371,6 +372,23 @@ describe('persistent accounting service integration', () => {
     expect(exportedInvoice.name).toBe('INV-000001.pdf');
     expect(exportedInvoice.html).toContain('PKR 400.00');
     expect(exportedInvoice.html).toContain('PKR 50.00');
+    const invoiceForExport = exportedDataset.invoices.find(row => row.id === invoice.id);
+    const operationCount = () => inReadTransaction(db => db.getFirstAsync('SELECT COUNT(*) AS count FROM operations WHERE business_id=?', business.id));
+    const beforeExport = await operationCount();
+    const presentation = await localInvoicePrintModel(exportedDataset, invoiceForExport, 'en', value => value);
+    expect(presentation).toMatchObject({
+      number: 'INV-000001', currency: 'PKR', total: 400, paid: 250, balance: 50,
+      lines: [{ name: 'Scenario product', quantity: 4, price: 100, amount: 400 }],
+    });
+    const other = await createBusiness({ name: 'Separate design settings' });
+    await saveInvoiceTemplate(business.id, null, 'corporate_blue');
+    await saveInvoiceTemplate(business.id, invoice.id, 'urdu_english');
+    await saveInvoiceTemplate(other.id, null, 'olive_compact');
+    expect(await readInvoiceTemplates(business.id, invoice.id)).toEqual({ businessDefault: 'corporate_blue', override: 'urdu_english' });
+    expect(await readInvoiceTemplates(other.id, invoice.id)).toEqual({ businessDefault: 'olive_compact', override: null });
+    await saveInvoiceTemplate(business.id, invoice.id, null);
+    expect(await readInvoiceTemplates(business.id, invoice.id)).toEqual({ businessDefault: 'corporate_blue', override: null });
+    expect(await operationCount()).toEqual(beforeExport);
     await inReadTransaction(async (db) => {
       expect((await db.getFirstAsync("SELECT COUNT(*) AS n FROM journal_entries WHERE business_id=? AND state='posted'", business.id)).n).toBe(6);
       expect((await db.getFirstAsync('SELECT SUM(quantity_delta_milli) AS qty,SUM(value_delta_minor) AS value FROM stock_movements WHERE business_id=? AND catalog_item_id=?', business.id, productId))).toEqual({ qty: 7_000, value: 35_000 });

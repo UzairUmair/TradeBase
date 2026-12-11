@@ -141,3 +141,78 @@ export async function readRecoveredBusiness(businessId: string, section: Recover
     return { rows: items.slice(0, PAGE_SIZE), next: items.length > PAGE_SIZE ? items[PAGE_SIZE - 1]!.id : null };
   });
 }
+
+/** Projects a single confirmed invoice without creating a writable workspace. */
+export async function readRecoveredInvoice(businessId: string, invoiceId: string, language: 'en' | 'ur', formatDate: (iso: string) => string): Promise<import('@/services/invoicePresentation').InvoicePrintModel> {
+  const access = recoveryAccess(businessId);
+  if (!await cached(access)) throw new DownloadIntegrityError('cloud_recovery_unavailable');
+  return inReadTransaction(async tx => {
+    access.check();
+    const record = async (table: string, id: string) => tx.getFirstAsync<{ row_json: string }>(
+      `SELECT row_json FROM sync_server_records WHERE project_url=? AND account_id=? AND business_id=? AND table_name=? AND record_key=json_object('id',?)`, ...access.params, table, id);
+    const linked = async (table: string, field: string) => tx.getAllAsync<{ row_json: string }>(
+      'SELECT row_json FROM sync_server_records WHERE project_url=? AND account_id=? AND business_id=? AND table_name=? AND json_extract(row_json,?)=? ORDER BY record_key',
+      ...access.params, table, '$.' + field, invoiceId);
+    const document = await record('financial_documents', invoiceId);
+    const row = document ? JSON.parse(document.row_json) : null;
+    if (!row || row.kind !== 'invoice' || row.archived_at) throw new DownloadIntegrityError('invalid_recovered_record');
+    const [lines, corrections, allocations, related] = await Promise.all([
+      linked('financial_document_items', 'document_id'), linked('financial_corrections', 'original_id'),
+      linked('payment_allocations', 'document_id'), linked('financial_documents', 'original_id'),
+    ]);
+    if (!lines.length) throw new DownloadIntegrityError('invalid_recovered_record');
+    const string = (value: unknown) => typeof value === 'string' ? value : '';
+    const minor = (value: unknown) => {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new DownloadIntegrityError('invalid_recovered_record');
+      return value;
+    };
+    const details = (...values: unknown[]) => values.map(string).filter(Boolean).join('\n');
+    const business = row.business_snapshot;
+    const party = row.party_snapshot;
+    const profile = business?.profile;
+    const membership = useAccountSessionStore.getState().businesses.find(item => item.id === businessId);
+    const currency = string(row.currency_code || business?.currency_code || membership?.currencyCode);
+    const cancelled = row.state === 'corrected' || corrections.some(({ row_json }) => {
+      const correction = JSON.parse(row_json);
+      return correction.original_type === 'invoice' && correction.correction_type === 'cancellation';
+    });
+    const total = minor(row.total_minor);
+    let paid = 0;
+    let verifiedBalance = !cancelled && !related.length;
+    if (verifiedBalance) {
+      for (const { row_json } of allocations) {
+        const allocation = JSON.parse(row_json);
+        const entry = await record('payments', string(allocation.payment_id));
+        if (!entry) { verifiedBalance = false; break; }
+        const payment = JSON.parse(entry.row_json);
+        if (payment.state === 'reversed' || payment.state === 'corrected') continue;
+        if (!['receipt', 'advance_application'].includes(payment.kind)) { verifiedBalance = false; break; }
+        paid += minor(allocation.amount_minor);
+      }
+    }
+    const due = string(row.due_date);
+    access.check();
+    return {
+      business: string(business?.name || membership?.name),
+      businessDetails: details(profile?.address ?? business?.address, profile?.city ?? business?.city,
+        profile?.phone ?? business?.phone, profile?.email ?? business?.email, profile?.ntn, profile?.strn),
+      customer: string(party?.name) || (row.party_id ? (language === 'ur' ? 'گاہک' : 'Customer') : (language === 'ur' ? 'نقد گاہک' : 'Walk-in customer')),
+      customerDetails: details(party?.address, party?.phone, party?.email),
+      number: string(row.document_number), issued: formatDate(string(row.transaction_date)), due: due ? formatDate(due) : undefined,
+      notes: string(row.notes), terms: string(row.terms), currency,
+      status: cancelled ? 'cancelled' : verifiedBalance ? paid >= total ? 'paid' : paid > 0 ? 'partial' : 'unpaid' : undefined,
+      lines: lines.map(({ row_json }) => {
+        const line = JSON.parse(row_json);
+        const name = string(line.catalog_snapshot?.name);
+        if (!name) throw new DownloadIntegrityError('invalid_recovered_record');
+        return { name, unit: string(line.catalog_snapshot?.unit?.short_name), quantity: minor(line.quantity_milli) / 1000, price: minor(line.unit_price_minor) / 100, amount: minor(line.total_minor) / 100 };
+      }),
+      subtotal: minor(row.gross_minor) / 100,
+      discount: (minor(row.item_discount_minor) + minor(row.document_discount_minor)) / 100,
+      tax: minor(row.tax_minor) / 100,
+      charges: (minor(row.shipping_minor) + minor(row.charges_minor)) / 100, total: total / 100,
+      ...(verifiedBalance ? { paid: paid / 100, balance: Math.max(0, total - paid) / 100 } : {}),
+      language, brand: true,
+    };
+  });
+}

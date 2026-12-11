@@ -22,8 +22,9 @@ import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { postInvoice } from '@/services/invoiceService';
 import { convertQuotation, saveQuotation } from '@/services/quotationService';
 import { todayLocal } from '@/utils/localDate';
-import { DocumentPreview, InvoiceDocument, QuotationDocument, ThermalReceipt, StatementDocument, toDocBusiness, toDocLines } from '@/components/documents';
+import { DocumentPreview, QuotationDocument, ThermalReceipt, StatementDocument, toDocBusiness, toDocLines } from '@/components/documents';
 import type { LineItem } from '@/types';
+import { InvoiceTemplateSettings, LocalInvoiceExport } from '@/components/documents/LocalInvoiceExport';
 
 const go = (path: string) => router.push(path as Href);
 function Page({ title, children, root = false, footer }: { title: string; children: ReactNode; root?: boolean; footer?: ReactNode }) {
@@ -57,6 +58,7 @@ export function DocumentList({ quotation = false, root = false }: { quotation?: 
   const rows = docs.filter(d => `${d.number} ${db.customers.find(c => c.id === d.customerId)?.name ?? 'Walk-in customer'}`.toLowerCase().includes(search.toLowerCase())).filter(d => filter === 'all' || ('state' in d ? invoiceView(db, d).balance > 0 : d.status === 'draft'));
   return <Page root={root} title={t(quotation ? 'nav:items.quotations' : 'nav:items.invoices')}><AppButton label={t(quotation ? 'nav:create.newQuotation' : 'nav:create.newInvoice')} onPress={() => go(`${base}/new`)} /><AppTextInput label="Search" placeholder="Number or customer" value={search} onChangeText={setSearch} />
     <AppButton variant="secondary" label={filter === 'all' ? (quotation ? 'Show drafts' : 'Show outstanding') : 'Show all'} onPress={() => setFilter(filter === 'all' ? 'filtered' : 'all')} />
+    {!quotation && <AppButton variant="secondary" label="Invoice templates" onPress={() => go('/invoices/templates')} />}
     {rows.length ? rows.map(d => <Row key={d.id} title={d.number} detail={`${db.customers.find(c => c.id === d.customerId)?.name ?? 'Walk-in customer'} · ${money(docTotals(d).total)} · ${'state' in d ? invoiceView(db, d).status : d.status}`} onPress={() => go(`${base}/${d.id}`)} />) : <Empty />}</Page>;
 }
 export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotation?: boolean; mode?: 'detail' | 'preview' | 'activity' | 'receipt' }) {
@@ -77,10 +79,11 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
     } catch (cause) { setConversionError(cause instanceof Error ? cause.message : 'Could not convert quotation.'); }
     finally { converting.current = false; setConversionBusy(false); }
   };
+  if (mode === 'preview' && 'state' in d) return <Page title={d.number}><LocalInvoiceExport key={db.business.id + d.id} dataset={db} invoice={d} /></Page>;
   return <Page title={mode === 'receipt' ? 'Sale receipt' : d.number}>
-    <ExportDocumentButton kind={quotation ? 'quotation' : 'invoice'} id={d.id}/>
+    {quotation && <ExportDocumentButton kind='quotation' id={d.id}/>}
     <Card tone="mint"><AppText variant="h3">{money(totals.total)}</AppText><AppText>{v?.customerName ?? db.customers.find(c => c.id === d.customerId)?.name}</AppText><AppText>{date(d.date)} · {v?.status ?? ('status' in d ? d.status : '')}</AppText></Card>
-    {mode === 'preview' && <DocumentPreview>{'state' in d && v ? <InvoiceDocument {...documentProps} template={d.template} dueDate={d.dueDate} paid={v.paid} balance={v.balance} statusLabel={v.status} /> : 'validUntil' in d ? <QuotationDocument {...documentProps} validUntil={d.validUntil} statusLabel={d.status} /> : null}</DocumentPreview>}
+    {mode === 'preview' && <DocumentPreview>{'validUntil' in d ? <QuotationDocument {...documentProps} validUntil={d.validUntil} statusLabel={d.status} /> : null}</DocumentPreview>}
     {mode === 'receipt' && v && <DocumentPreview size="thermal80"><ThermalReceipt {...documentProps} width={80} received={v.paid} change={0} method="Cash" customerName={v.customerName} footerNote="Recorded locally · no electronic payment initiated" /></DocumentPreview>}
     {mode === 'activity' ? <><Row title="Document created" detail={`${date(d.date)} · ${d.number}`} />{db.payments.filter(p => p.allocations.some(a => a.docId === d.id)).map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.status}`} />)}</> : <>
       {d.items.map(i => <Row key={i.id} title={i.name} detail={`${i.qty} × ${money(i.unitPrice)}${i.discountPct ? ` · ${i.discountPct}% discount` : ''} = ${money(lineTotal(i))}`} />)}
@@ -216,4 +219,7 @@ export function CustomerDetail({ mode = 'detail' }: { mode?: 'detail' | 'ledger'
   </Page>;
 }
 export function InvoiceSuccess() { const { id } = useLocalSearchParams<{ id: string }>(); return <Page title="Invoice created"><Row title="Saved on this device" detail="Your finalized invoice, stock movements and journal entries have been saved to the local database." /><AppButton label="View invoice" onPress={() => router.replace(`/invoices/${id}` as Href)} /><AppButton variant="secondary" label="All invoices" onPress={() => router.replace('/invoices')} /></Page>; }
-export function InvoiceTemplates() { return <Page title="Invoice templates"><Row title="Classic" detail="New invoices use the classic layout with itemized pricing, tax and balances." /><AppButton label="Create invoice" onPress={() => go('/invoices/new')} /></Page>; }
+export function InvoiceTemplates() {
+  const { business } = useData();
+  return <Page title="Invoice templates"><InvoiceTemplateSettings key={business.id} businessId={business.id} /></Page>;
+}

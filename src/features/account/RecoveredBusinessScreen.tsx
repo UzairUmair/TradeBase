@@ -4,8 +4,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { AppButton, AppText, Card } from '@/components/ui';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
-import { readRecoveredBusiness, recoverCloudBusiness, recoveredSections, type RecoveredSection } from '@/sync/recoveredBusiness';
+import { readRecoveredBusiness, readRecoveredInvoice, recoverCloudBusiness, recoveredSections, type RecoveredSection } from '@/sync/recoveredBusiness';
 import { AccountFrame } from './AccountFrame';
+import { InvoiceExportPanel } from '@/components/documents/InvoiceExportPanel';
+import { defaultInvoiceTemplate, type InvoicePrintModel } from '@/services/invoicePresentation';
+import { useAppStore } from '@/stores/appStore';
+import { formatDate } from '@/utils/format';
 
 type Page = NonNullable<Awaited<ReturnType<typeof readRecoveredBusiness>>>;
 
@@ -15,6 +19,19 @@ export function RecoveredBusinessScreen() {
   const business = useAccountSessionStore(s => s.businesses.find(row => row.id === id && !row.archivedAt && !row.localAvailable));
   const userId = useAccountSessionStore(s => s.user?.id);
   const online = useAccountSessionStore(s => s.online);
+  const language = useAppStore(state => state.language);
+  const dateFormat = useAppStore(state => state.dateFormat);
+  const [invoiceId, setInvoiceId] = useState<string>();
+  const [invoice, setInvoice] = useState<{ key: string; model?: InvoicePrintModel }>();
+  const invoiceKey = JSON.stringify([userId, business?.id, invoiceId, language, dateFormat]);
+  useEffect(() => {
+    if (!business?.id || !invoiceId || !userId) return;
+    let current = true;
+    void readRecoveredInvoice(business.id, invoiceId, language, iso => formatDate(iso, dateFormat))
+      .then(model => { if (current) setInvoice({ key: invoiceKey, model }); })
+      .catch(() => { if (current) setInvoice({ key: invoiceKey }); });
+    return () => { current = false; };
+  }, [business?.id, invoiceId, userId, language, dateFormat, invoiceKey]);
   const [section, setSection] = useState<RecoveredSection>('customers');
   const [after, setAfter] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -38,6 +55,13 @@ export function RecoveredBusinessScreen() {
     return () => { current = false; };
   }, [userId, business?.id, online, section, after, key]);
 
+  if (business && invoiceId) return <AccountFrame title={invoice?.model?.number ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
+    <AppButton variant="secondary" label="Back to cloud history" onPress={() => setInvoiceId(undefined)} />
+    {invoice?.key !== invoiceKey ? <AppText accessibilityRole="progressbar">Loading invoice…</AppText>
+      : invoice.model ? <InvoiceExportPanel key={invoiceKey} model={invoice.model} initial={{ businessDefault: defaultInvoiceTemplate, override: null }} />
+        : <AppText accessibilityRole="alert">{t('cloudHistoryUnavailable')}</AppText>}
+  </AccountFrame>;
+
   return <AccountFrame title={business?.name ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
     {!business || !userId || failed ? <AppText accessibilityRole="alert">{t('cloudHistoryUnavailable')}</AppText> : null}
     {business && userId && !failed && !page ? <AppText accessibilityRole="progressbar">{t('restoringCloudHistory')}</AppText> : null}
@@ -50,6 +74,7 @@ export function RecoveredBusinessScreen() {
       {!page.rows.length ? <AppText>{t('cloudHistoryEmpty')}</AppText> : null}
       {page.rows.map(row => <Card key={row.id}>
         <AppText variant="bodyMedium">{row.label}</AppText>
+        {section === 'financial_documents' && <AppButton variant="secondary" label="Preview and export invoice" onPress={() => setInvoiceId(row.id)} />}
         {row.cancelled === 1 ? <AppText color="warning">{t('cloudHistoryInvoiceCancelled')}</AppText> : null}
         {row.detail ? <AppText>{row.detail}</AppText> : null}
         {typeof row.quantityMilli === 'number' ? <AppText>{t('cloudHistoryStockQuantity', { quantity: row.quantityMilli / 1000 })}</AppText> : null}
