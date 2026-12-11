@@ -11,6 +11,7 @@ declare
   response jsonb;
   device uuid;
   kind text;
+  deadline timestamptz;
   pos integer;
 begin
   if current_database() not like 'tradebase_test_%' then
@@ -49,6 +50,23 @@ begin
     response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_enrollment_status_v1',
       candidate || jsonb_build_object('p_registration_id',gen_random_uuid()));
     if response->>'registrationAllowed' is distinct from 'false' then raise exception 'Second installation was allowed'; end if;
+    reset role;
+    update app_private.sync_pilot_initial_intake i
+      set approved_at=clock_timestamp()-interval '2 minutes', expires_at=clock_timestamp()-interval '1 minute'
+      where i.business_id=business;
+    set local role tradebase_runtime_api;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_enrollment_status_v1',
+      candidate || jsonb_build_object('p_registration_id',gen_random_uuid()));
+    if response->>'registrationAllowed' is distinct from 'false' then raise exception 'Expired intake allowed a different device'; end if;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_enrollment_status_v1',candidate);
+    if response->>'registrationAllowed' is distinct from 'true' then raise exception 'Exact first installation could not retry'; end if;
+    -- Compress the enrollment window using an ordinary intake expiry. The
+    -- installed device must outlive that deadline without altering its grant.
+    reset role;
+    deadline := clock_timestamp() + interval '2 seconds';
+    update app_private.sync_pilot_initial_intake i
+      set expires_at=deadline where i.business_id=business;
+    set local role tradebase_runtime_api;
     response := tradebase_api.invoke_worker_rpc(token,'rpc/register_sync_device',
       (candidate - 'p_initialization_operation_id') || jsonb_build_object('p_label','TradeBase financial pilot'));
     device := (response->>'deviceId')::uuid;
@@ -76,6 +94,22 @@ begin
       where n.business_id = business and n.owner_user_id = actor) then
       raise exception 'Numbering authority was not set';
     end if;
+    perform pg_sleep_until(deadline);
+    set local role tradebase_runtime_api;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_eligibility_v1',
+      jsonb_build_object('p_business_id',business,'p_device_id',device,'p_device_generation',1));
+    if response->>'eligible' is distinct from 'true' then raise exception 'Active installation expired with intake'; end if;
+    reset role;
+    update app_private.sync_financial_pilot_grants g
+      set revoked_at=clock_timestamp() where g.business_id=business;
+    set local role tradebase_runtime_api;
+    begin
+      perform tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_eligibility_v1',
+        jsonb_build_object('p_business_id',business,'p_device_id',device,'p_device_generation',1));
+      raise exception 'Revoked installation was accepted';
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
   end loop;
 end;
 $$;

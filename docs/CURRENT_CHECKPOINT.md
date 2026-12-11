@@ -63,9 +63,14 @@ Two independent synthetic accounts passed automatic first-device enrollment
 in disposable PostgreSQL and in a rollback-only hosted Neon test. The local
 suite also initialized each business and reserved both document number types.
 The phase-046 loopback integration passed SQLite reopen/reconnect and invoice
-receipt replay. This candidate still uses the existing seven-day pilot grant
-and single-writer authority. Production grant lifecycle, migrated identities,
-second-device recovery and transfers remain open before general rollout.
+receipt replay. For automatically enrolled businesses, the seven-day window
+now limits first enrollment. The enrolled device retains write authority
+after that window while it remains the active, unreleased device with an
+unrevoked grant. The original installation can retry an expired intake.
+Temporary pilot grants retain their original time limit. The enrollment suite
+verified expiry, retry, revocation and numbering for two synthetic accounts
+in a rollback-only hosted Neon transaction. Migrated identities, second-device
+recovery and transfers remain open before general rollout.
 Keep the existing deployment available during migration. Acceptance requires an
 installed phone to save an offline invoice, reopen, reconnect and produce one
 cloud receipt with the original number.

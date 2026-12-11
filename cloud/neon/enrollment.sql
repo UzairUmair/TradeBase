@@ -8,7 +8,8 @@ create table app_private.worker_enrollment_readiness (
 create table app_private.worker_business_origin (
   business_id uuid primary key references public.businesses(id),
   account_id uuid not null references auth.users(id),
-  initialization_operation_id uuid not null
+  initialization_operation_id uuid not null,
+  first_registration_id uuid
 );
 alter table app_private.worker_enrollment_readiness enable row level security;
 alter table app_private.worker_business_origin enable row level security;
@@ -51,7 +52,7 @@ begin
         and s.user_id = new.user_id and s.not_after > clock_timestamp()
         and t.expires_at > clock_timestamp()
     ) then
-    insert into app_private.worker_business_origin values
+    insert into app_private.worker_business_origin (business_id, account_id, initialization_operation_id) values
       (new.business_id, new.user_id, new.operation_id);
   end if;
   return new;
@@ -99,10 +100,47 @@ begin
   insert into app_private.sync_pilot_initial_intake
     (business_id, account_id, registration_id, initialization_operation_id, approved_at, expires_at)
   values (business, actor, registration, operation, started, started + interval '7 days')
-  on conflict (business_id) do nothing;
+  on conflict (business_id) do update
+    set approved_at = excluded.approved_at, expires_at = excluded.expires_at
+    where sync_pilot_initial_intake.expires_at <= started
+      and sync_pilot_initial_intake.registration_id = excluded.registration_id
+      and sync_pilot_initial_intake.account_id = excluded.account_id
+      and sync_pilot_initial_intake.initialization_operation_id = excluded.initialization_operation_id
+      and exists (
+        select 1 from app_private.worker_business_origin w
+        where w.business_id=excluded.business_id and w.first_registration_id=excluded.registration_id
+      );
+  if found then
+    update app_private.worker_business_origin w set first_registration_id = registration
+      where w.business_id = business and w.first_registration_id is null;
+  end if;
 end;
 $$;
 revoke all on function app_private.stage_worker_first_installation(uuid,uuid,uuid) from public;
+
+-- The expiry limits initial enrollment. Once the exact first installation
+-- activates, its authority persists while the current device and grant are
+-- valid. Historical/manual pilot grants retain their original expiry.
+create or replace function app_private.sync_financial_pilot_active(b uuid,d uuid,g bigint,actor uuid) returns boolean
+language sql volatile set search_path = pg_catalog as $$
+  select exists (
+    select 1 from app_private.sync_financial_pilot_grants x
+    join public.businesses business on business.id = x.business_id
+    where x.business_id=b and x.device_id=d and x.generation=g and x.account_id=actor
+      and x.account_id=business.owner_user_id and business.archived_at is null
+      and x.approved_at<=clock_timestamp() and x.revoked_at is null
+      and (x.expires_at>clock_timestamp() or exists (
+        select 1 from app_private.worker_business_origin w
+        join app_private.business_sync_state s on s.business_id=w.business_id
+        join app_private.sync_devices device on device.business_id=s.business_id and device.id=s.active_device_id
+        where w.business_id=x.business_id and w.account_id=x.account_id
+          and w.initialization_operation_id=x.initialization_operation_id
+          and device.registration_id=w.first_registration_id and device.user_id=x.account_id
+          and device.id=x.device_id and s.generation=x.generation
+          and device.released_frontier is null
+      ))
+  )
+$$;
 
 alter function public.sync_pilot_enrollment_status_v1(uuid,uuid,uuid) set schema app_private;
 alter function app_private.sync_pilot_enrollment_status_v1(uuid,uuid,uuid) rename to worker_enrollment_status_before_auto;
