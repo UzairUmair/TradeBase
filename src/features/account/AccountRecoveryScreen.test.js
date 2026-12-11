@@ -170,10 +170,12 @@ test('archived business cannot open; restore requires confirmation and preserves
   expect(container.textContent).toContain('operationFailed');
   expect(container.textContent).not.toContain('private-provider-body');
 });
-test('local business archive remains blocked pending a reviewed retention workflow', async () => {
+test('an inactive local business can request a cloud archive after confirmation', async () => {
   mockSession.businesses = [lifecycleBusiness({ localAvailable: true })];
   await act(async () => root.render(React.createElement(MyBusinessesScreen)));
-  expect(button('archiveBusiness').disabled).toBe(true);
-  expect(container.textContent).toContain('archiveLocalBlocked');
+  expect(button('archiveBusiness').disabled).toBe(false);
+  await click('archiveBusiness');
   expect(mockArchiveBusiness).not.toHaveBeenCalled();
+  await fill('lifecycleReason', 'Closed'); await click('confirmArchive');
+  expect(mockArchiveBusiness).toHaveBeenCalledWith('business-one', true, 'Closed');
 });

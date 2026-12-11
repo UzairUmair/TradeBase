@@ -30,6 +30,7 @@ jest.mock('@/database/client', () => ({
   detachAccountDatabase: jest.fn(async () => undefined),
   openAccountDatabase: jest.fn(async (_project: string, _user: string) => undefined),
   setAuthorizedBusinesses: jest.fn(),
+  inWriteTransaction: async (work: (tx: { runAsync: () => Promise<void> }) => Promise<unknown>) => work({ runAsync: async () => undefined }),
 }));
 jest.mock('./businessService', () => ({ listBusinesses: jest.fn(async (): Promise<{ id: string }[]> => []), switchBusiness: jest.fn(), createBusiness: jest.fn() }));
 jest.mock('./preferenceService', () => ({ loadPreferences: jest.fn() }));
@@ -97,6 +98,18 @@ beforeEach(() => { now = initialNow; jest.spyOn(Date, 'now').mockImplementation(
 afterEach(() => { jest.restoreAllMocks(); });
 
 describe.each(['ios', 'android'] as const)('native offline coordinator (%s)', platform => {
+  test('retains an archived membership for the workspace guard while preventing offline open', async () => {
+    const h = harness(platform);
+    const archived = { ...business, archivedAt: '2026-12-11T12:00:00.000Z' };
+    await h.secure.setItemAsync(receiptKey, JSON.stringify(h.receipt({ businesses: [archived] })));
+    await h.initializeAccount();
+    h.businesses.listBusinesses.mockResolvedValueOnce([{ id: archived.id } as Awaited<ReturnType<typeof h.businesses.listBusinesses>>[number]]);
+    await h.unlockOfflineAccount('123456');
+    expect(h.db.setAuthorizedBusinesses).toHaveBeenCalledWith([archived.id]);
+    expect(h.session.getState().businesses).toEqual([{ ...archived, localAvailable: false }]);
+    await expect(h.openBusiness(archived.id)).rejects.toThrow('unavailable');
+  });
+
   test('transport failure admits a valid secure receipt but requires its account PIN before database attachment', async () => {
     const h = harness(platform);
     const original = h.receipt();

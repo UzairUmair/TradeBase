@@ -1,14 +1,15 @@
-import { cancelGoogle, login, openBusiness, refreshBusinesses, refreshLocalBusinessAvailability, register, revalidateAccount, signOut, startGoogle } from './accountCoordinator';
+import { cancelGoogle, enforceAccountLifetime, login, openBusiness, refreshBusinesses, refreshLocalBusinessAvailability, register, revalidateAccount, setAccountBusinessArchived, signOut, startGoogle } from './accountCoordinator';
 import { AuthFlowError } from '@/cloud/authDiagnostics';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { useDataStore } from '@/stores/dataStore';
 import { useAppStore } from '@/stores/appStore';
-import { detachAccountDatabase, openAccountDatabase } from '@/database/client';
+import { detachAccountDatabase, openAccountDatabase, setAuthorizedBusinesses } from '@/database/client';
 import { listBusinesses } from './businessService';
 import { loadDataset } from '@/repositories/localDatasetRepository';
 
 const mockUser = { id: '11111111-1111-4111-8111-111111111111', email: 'synthetic@example.test' };
-const mockBusiness = { id: '22222222-2222-4222-8222-222222222222', name: 'Fashion Store', currencyCode: 'PKR', ownerUserId: mockUser.id, role: 'owner', archivedAt: null, version: 1 };
+const mockBusiness = { id: '22222222-2222-4222-8222-222222222222', name: 'Fashion Store', currencyCode: 'PKR', ownerUserId: mockUser.id, role: 'owner', archivedAt: null as string | null, version: 1 };
+const mockSql = { getFirstAsync: jest.fn(), runAsync: jest.fn() };
 const mockAuth = {
   getStatus: jest.fn(() => ({ optedIn: true, user: mockUser })), optIn: jest.fn(), restore: jest.fn(),
   authenticate: jest.fn(), getUser: jest.fn(async () => mockUser), listBusinesses: jest.fn(async () => [mockBusiness]),
@@ -16,6 +17,7 @@ const mockAuth = {
   assertAccount: jest.fn(), signOut: jest.fn(async (): Promise<void> => undefined),
   completeGoogle: jest.fn(async (): Promise<void> => undefined), cancelGoogleSignIn: jest.fn(async () => undefined),
   prepareGoogleSignIn: jest.fn(),
+  setBusinessArchived: jest.fn(),
 };
 const mockBeginGoogle = jest.fn();
 const mockCancelGoogleReturn = jest.fn();
@@ -23,7 +25,8 @@ jest.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 jest.mock('expo-secure-store', () => ({}));
 jest.mock('@/cloud/runtime', () => ({ get cloudAuth() { return mockAuth; }, cloudBusinessCreation: {}, beginGoogleBrowserSignIn: (...args: unknown[]) => mockBeginGoogle(...args), cancelGoogleBrowserReturn: () => mockCancelGoogleReturn() }));
 jest.mock('@/cloud/config', () => ({ cloudConfig: { enabled: true, url: 'https://example.supabase.co' } }));
-jest.mock('@/database/client', () => ({ detachAccountDatabase: jest.fn(), openAccountDatabase: jest.fn(), setAuthorizedBusinesses: jest.fn() }));
+jest.mock('@/database/client', () => ({ detachAccountDatabase: jest.fn(), openAccountDatabase: jest.fn(), setAuthorizedBusinesses: jest.fn(),
+  inWriteTransaction: async (work: (tx: typeof mockSql) => Promise<unknown>) => work(mockSql), }));
 jest.mock('./businessService', () => ({ listBusinesses: jest.fn(async () => []), switchBusiness: jest.fn(), createBusiness: jest.fn() }));
 jest.mock('./preferenceService', () => ({ loadPreferences: jest.fn(async () => ({})) }));
 jest.mock('./securityService', () => ({ loadSecurityConfig: jest.fn(), unlockWithPin: jest.fn(), unlockWithBiometrics: jest.fn() }));
@@ -48,6 +51,7 @@ describe('account coordinator access boundary', () => {
     mockAuth.authenticate.mockResolvedValue('signed-in');
     mockAuth.getUser.mockResolvedValue(mockUser);
     mockAuth.listBusinesses.mockResolvedValue([mockBusiness]);
+    mockSql.getFirstAsync.mockResolvedValue(null);
     (listBusinesses as jest.Mock).mockResolvedValue([]);
   });
   it('keeps a new-device cloud business unavailable without initializing empty financial history', async () => {
@@ -65,6 +69,34 @@ describe('account coordinator access boundary', () => {
       phase: 'business_selection', user: mockUser, businesses: [{ ...mockBusiness, localAvailable: true }],
     });
     expect(mockAuth.listBusinesses).toHaveBeenCalledTimes(1);
+  });
+  it('archives an inactive local business only after its queue is confirmed and retains verified memberships', async () => {
+    const archived = { ...mockBusiness, archivedAt: '2026-12-11T12:00:00.000Z', version: 2 };
+    const other = { ...mockBusiness, id: '33333333-3333-4333-8333-333333333333', name: 'Other workspace' };
+    mockAuth.listBusinesses.mockResolvedValueOnce([mockBusiness, other]);
+    (listBusinesses as jest.Mock).mockResolvedValueOnce([{ id: mockBusiness.id }, { id: other.id }]);
+    await login('synthetic@example.test', 'synthetic-password');
+    mockSql.getFirstAsync.mockResolvedValueOnce({ pending: 1 });
+    await expect(setAccountBusinessArchived(mockBusiness.id, true, 'Closed')).rejects.toThrow('Finish syncing');
+    expect(mockAuth.setBusinessArchived).not.toHaveBeenCalled();
+    mockAuth.listBusinesses.mockResolvedValueOnce([archived, other]);
+    (listBusinesses as jest.Mock).mockResolvedValueOnce([{ id: other.id }]);
+    await setAccountBusinessArchived(mockBusiness.id, true, 'Closed');
+    expect(mockAuth.setBusinessArchived).toHaveBeenCalledWith(mockBusiness.id, true, 1, 'Closed');
+    expect(setAuthorizedBusinesses).toHaveBeenLastCalledWith([mockBusiness.id, other.id]);
+    expect(mockSql.runAsync).toHaveBeenCalledWith(expect.stringMatching(/UPDATE businesses SET archived_at/), archived.archivedAt, archived.id, archived.archivedAt);
+    expect(useAccountSessionStore.getState().businesses).toEqual([{ ...archived, localAvailable: false }, { ...other, localAvailable: true }]);
+  });
+  it('ends access to a remotely archived open business without signing out of the account', async () => {
+    const archived = { ...mockBusiness, archivedAt: '2026-12-11T12:00:00.000Z', version: 2 };
+    await login('synthetic@example.test', 'synthetic-password');
+    useAppStore.setState({ activeBusinessId: mockBusiness.id, startupState: 'ready' });
+    useAccountSessionStore.setState({ phase: 'ready', businesses: [{ ...mockBusiness, role: 'owner', localAvailable: true }] });
+    mockAuth.listBusinesses.mockResolvedValueOnce([archived]);
+    await enforceAccountLifetime();
+    expect(mockAuth.signOut).not.toHaveBeenCalled();
+    expect(useAppStore.getState().activeBusinessId).toBe('');
+    expect(useAccountSessionStore.getState()).toMatchObject({ user: mockUser, phase: 'business_selection', businesses: [{ ...archived, localAvailable: false }] });
   });
   it('registration opens businesses without requiring email confirmation', async () => {
     mockAuth.listBusinesses.mockResolvedValueOnce([]);

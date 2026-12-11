@@ -1,4 +1,5 @@
 import type { DatabaseTransaction } from '@/database/client';
+import { roundRatio } from '@/domain/money';
 import { canonicalJson } from './canonical';
 import { assertDownloadDevice, decimalCursor, DownloadIntegrityError, scopedDownloadWrite, type DownloadScope, type RecoveryManifest } from './download';
 
@@ -59,12 +60,16 @@ const MASTER_COLUMNS: Record<string, { texts: string[]; numbers?: string[]; null
   catalog_items: { texts: ['name', 'barcode', 'description', 'created_at', 'updated_at'], numbers: ['purchase_price_minor', 'retail_price_minor', 'wholesale_price_minor', 'minimum_price_minor', 'tax_rate_bps', 'low_stock_milli', 'version'], nullable: ['category_id', 'image_uri', 'archived_at'], flags: ['tracks_inventory'] },
 };
 const EVIDENCE_TABLES = new Set(['business_members']);
+type StockEffect = { quantity: bigint; value: bigint };
+type ProjectedDocument = { id: string; party: string; kind: 'invoice' | 'purchase'; warehouse: string; transactionDate: string;
+  capturedAt: string; total: number; serviceNet: bigint; productNet: bigint; tax: number; stockCost: bigint; stock: Map<string, StockEffect> };
+type ProjectedPayment = { id: string; party: string; partyType: 'customer' | 'supplier'; account: string; date: string; amount: number; allocated: bigint; command: string };
 
-function planServiceInvoices(
+function planTradeDocuments(
   scope: DownloadScope, currency: string, rows: (table: string) => Row[],
   add: (table: string, row: Record<string, Value>) => void,
 ) {
-  const invoices = new Map<string, { id: string; customer: string; transactionDate: string; total: number; net: number; tax: number }>();
+  const documents = new Map<string, ProjectedDocument>();
   const items = new Map<string, Row[]>();
   for (const item of rows('financial_document_items')) {
     const document = id(item, 'document_id');
@@ -73,16 +78,18 @@ function planServiceInvoices(
     items.set(document, lines);
   }
   const customers = new Set(rows('customers').map(row => row.id));
+  const suppliers = new Set(rows('suppliers').map(row => row.id));
   const warehouses = new Set(rows('warehouses').map(row => row.id));
-  const catalog = new Map(rows('catalog_items').map(row => [row.id, row.kind]));
+  const catalog = new Map(rows('catalog_items').map(row => [row.id, row]));
   for (const row of rows('financial_documents')) {
-    if (row.kind !== 'invoice' || row.state !== 'posted' || row.snapshot_status !== 'captured' || row.original_id !== null || row.party_type !== 'customer') {
-      unsupported('unsupported_projection:financial_documents');
-    }
+    const kind = row.kind;
+    if ((kind !== 'invoice' && kind !== 'purchase') || row.state !== 'posted' || row.snapshot_status !== 'captured' ||
+      row.original_id !== null || row.party_type !== (kind === 'invoice' ? 'customer' : 'supplier')) return unsupported('unsupported_projection:financial_documents');
+    const purchase = kind === 'purchase';
     const document = id(row), operation = id(row, 'operation_id');
-    const customer = id(row, 'party_id'), warehouse = id(row, 'warehouse_id');
+    const party = id(row, 'party_id'), warehouse = id(row, 'warehouse_id');
     const lines = items.get(document) ?? unsupported('missing_invoice_lines');
-    if (!customers.has(customer) || !warehouses.has(warehouse) || invoices.has(operation)) {
+    if (!(purchase ? suppliers : customers).has(party) || !warehouses.has(warehouse) || documents.has(operation)) {
       unsupported('invalid_invoice_projection_references');
     }
     const transactionDate = date(row, 'transaction_date');
@@ -93,34 +100,197 @@ function planServiceInvoices(
     if (['document_discount_minor', 'shipping_minor', 'charges_minor', 'charge_tax_minor'].some(key => integer(row, key) !== 0)) {
       unsupported('unsupported_invoice_charges');
     }
-    add('operations', { id: operation, business_id: scope.businessId, operation_type: 'server.invoice_import', entity_type: 'invoice', entity_id: document, state: 'completed', result_json: null, created_at: capturedAt, completed_at: null });
-    add('invoices', { id: document, business_id: scope.businessId, invoice_number: number, customer_id: customer, warehouse_id: warehouse, operation_id: operation, currency_code: currency, transaction_date: transactionDate, due_date: transactionDate, state: 'finalized', subtotal_minor: gross, item_discount_minor: discount, document_discount_minor: 0, tax_minor: tax, shipping_minor: 0, charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: capturedAt, archived_at: null });
+    add('operations', { id: operation, business_id: scope.businessId, operation_type: `server.${kind}_import`, entity_type: kind, entity_id: document, state: 'completed', result_json: null, created_at: capturedAt, completed_at: null });
+    const header = { id: document, business_id: scope.businessId, warehouse_id: warehouse, operation_id: operation, currency_code: currency,
+      transaction_date: transactionDate, due_date: transactionDate, state: 'finalized', subtotal_minor: gross, tax_minor: tax, shipping_minor: 0,
+      charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: capturedAt };
+    if (purchase) add('purchases', { ...header, purchase_number: number, supplier_id: party, discount_minor: discount });
+    else add('invoices', { ...header, invoice_number: number, customer_id: party, item_discount_minor: discount, document_discount_minor: 0, archived_at: null });
     const sums = { gross: 0n, discount: 0n, net: 0n, tax: 0n, total: 0n };
+    const stock = new Map<string, StockEffect>();
+    let productNet = 0n, serviceNet = 0n, stockCost = 0n;
     for (const line of lines) {
       const item = id(line, 'catalog_item_id'), snapshot = jsonObject(line.catalog_snapshot);
       const grossMinor = integer(line, 'gross_minor'), discountMinor = integer(line, 'item_discount_minor');
       const taxable = integer(line, 'subtotal_minor'), taxMinor = integer(line, 'tax_minor'), lineTotal = integer(line, 'total_minor');
       const taxInclusive = flag(line, 'tax_inclusive'), taxRate = integer(line, 'tax_rate_bps');
-      if (snapshot.id !== item || snapshot.kind !== 'service' || catalog.get(item) !== 'service' || line.snapshot_status !== 'captured' ||
-        line.original_item_id !== null || line.restock !== false || line.cost_minor !== 0 || line.document_discount_minor !== 0 || line.landed_charges_minor !== 0 ||
+      const product = snapshot.kind === 'product', catalogItem = catalog.get(item);
+      const cost = integer(line, 'cost_minor'), quantity = integer(line, 'quantity_milli', 1), price = integer(line, 'unit_price_minor');
+      if (snapshot.id !== item || (snapshot.kind !== 'service' && !product) || catalogItem?.kind !== snapshot.kind || line.snapshot_status !== 'captured' ||
+        (product && (snapshot.tracks_inventory !== true || catalogItem?.tracks_inventory !== true)) || (!product && (purchase || cost !== 0)) ||
+        (purchase && (taxInclusive || cost !== lineTotal)) ||
+        line.original_item_id !== null || line.restock !== false || line.document_discount_minor !== 0 || line.landed_charges_minor !== 0 ||
         taxRate > 10000 || discountMinor > grossMinor || grossMinor - discountMinor !== taxable + (taxInclusive ? taxMinor : 0) || taxable + taxMinor !== lineTotal) {
-        unsupported('unsupported_service_invoice_line');
+        unsupported('unsupported_trade_document_line');
       }
       sums.gross += BigInt(grossMinor); sums.discount += BigInt(discountMinor); sums.net += BigInt(taxable); sums.tax += BigInt(taxMinor); sums.total += BigInt(lineTotal);
-      add('invoice_items', { id: id(line), business_id: scope.businessId, invoice_id: document, catalog_item_id: item, item_type: 'service', description_snapshot: text(snapshot, 'name', false), sku_snapshot: nullableText(snapshot, 'sku') ?? '', quantity_milli: integer(line, 'quantity_milli', 1), unit_price_minor: integer(line, 'unit_price_minor'), gross_minor: grossMinor, discount_minor: discountMinor, document_discount_minor: 0, taxable_minor: taxable, tax_rate_bps: taxRate, tax_minor: taxMinor, total_minor: lineTotal, cost_minor: 0, tax_inclusive: taxInclusive });
+      if (product) {
+        productNet += BigInt(taxable);
+        stockCost += BigInt(cost);
+        const effect = stock.get(item) ?? { quantity: 0n, value: 0n };
+        const direction = purchase ? 1n : -1n;
+        effect.quantity += BigInt(quantity) * direction;
+        effect.value += BigInt(cost) * direction;
+        stock.set(item, effect);
+      } else serviceNet += BigInt(taxable);
+      const common = { id: id(line), business_id: scope.businessId, catalog_item_id: item, description_snapshot: text(snapshot, 'name', false),
+        quantity_milli: quantity, gross_minor: grossMinor, discount_minor: discountMinor, tax_rate_bps: taxRate, tax_minor: taxMinor, total_minor: lineTotal };
+      if (purchase) add('purchase_items', { ...common, purchase_id: document, unit_cost_minor: price });
+      else add('invoice_items', { ...common, invoice_id: document, item_type: product ? 'product' : 'service', sku_snapshot: nullableText(snapshot, 'sku') ?? '',
+        unit_price_minor: price, document_discount_minor: 0, taxable_minor: taxable, cost_minor: cost, tax_inclusive: taxInclusive });
     }
     if (sums.gross !== BigInt(gross) || sums.discount !== BigInt(discount) || sums.net !== BigInt(net) || sums.tax !== BigInt(tax) || sums.total !== BigInt(total)) {
       unsupported('invoice_projection_total_mismatch');
     }
-    invoices.set(operation, { id: document, customer, transactionDate, total, net, tax });
+    documents.set(operation, { id: document, party, kind, warehouse, transactionDate, capturedAt, total, serviceNet, productNet, tax, stockCost, stock });
     items.delete(document);
   }
   if (items.size) unsupported('orphan_invoice_line');
-  return invoices;
+  return documents;
+}
+
+function projectStock(
+  businessId: string, rows: (table: string) => Row[], documents: ReadonlyMap<string, ProjectedDocument>,
+  add: (table: string, row: Record<string, Value>, keys?: string[]) => void,
+) {
+  const byOperation = new Map<string, StockEffect>();
+  const positions = new Map<string, StockEffect & { updated: string }>();
+  for (const row of rows('stock_movements')) {
+    const operation = id(row, 'operation_id'), item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
+    const document = documents.get(operation) ?? unsupported('unsupported_stock_operation');
+    const quantity = integer(row, 'quantity_delta_milli', -Number.MAX_SAFE_INTEGER), value = integer(row, 'value_delta_minor', -Number.MAX_SAFE_INTEGER);
+    const movementDate = date(row, 'transaction_date');
+    if (!document.stock.has(item) || document.warehouse !== warehouse || document.transactionDate !== movementDate ||
+      (document.kind === 'purchase' ? quantity <= 0 || value < 0 : quantity >= 0 || value > 0)) unsupported('stock_movement_projection_mismatch');
+    const operationKey = `${operation}:${item}`;
+    const effect = byOperation.get(operationKey) ?? { quantity: 0n, value: 0n };
+    effect.quantity += BigInt(quantity);
+    effect.value += BigInt(value);
+    byOperation.set(operationKey, effect);
+    const positionKey = `${item}:${warehouse}`;
+    const position = positions.get(positionKey) ?? { quantity: 0n, value: 0n, updated: document.capturedAt };
+    position.quantity += BigInt(quantity);
+    position.value += BigInt(value);
+    if (Date.parse(document.capturedAt) > Date.parse(position.updated)) position.updated = document.capturedAt;
+    positions.set(positionKey, position);
+    add('stock_movements', { id: id(row), business_id: businessId, catalog_item_id: item, warehouse_id: warehouse, operation_id: operation,
+      movement_type: document.kind === 'purchase' ? 'purchase' : 'sale', quantity_delta_milli: quantity, value_delta_minor: value,
+      unit_cost_snapshot_minor: roundRatio(BigInt(Math.abs(value)) * 1000n, Math.abs(quantity)), source_type: document.kind,
+      source_id: document.id, transaction_date: movementDate, created_at: document.capturedAt });
+  }
+  for (const [operation, document] of documents) for (const [item, expected] of document.stock) {
+    const actual = byOperation.get(`${operation}:${item}`);
+    if (actual?.quantity !== expected.quantity || actual.value !== expected.value) unsupported('stock_movement_projection_mismatch');
+  }
+  for (const row of rows('stock_balances')) {
+    const item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
+    const quantity = integer(row, 'quantity_milli'), value = integer(row, 'inventory_value_minor');
+    const key = `${item}:${warehouse}`;
+    const position = positions.get(key) ?? unsupported('stock_balance_projection_mismatch');
+    if (position.quantity !== BigInt(quantity) || position.value !== BigInt(value) || (quantity === 0 && value !== 0)) unsupported('stock_balance_projection_mismatch');
+    add('stock_balances', { business_id: businessId, catalog_item_id: item, warehouse_id: warehouse, quantity_milli: quantity,
+      inventory_value_minor: value, updated_at: position.updated }, ['business_id', 'catalog_item_id', 'warehouse_id']);
+    positions.delete(key);
+  }
+  if (positions.size) unsupported('stock_balance_projection_mismatch');
+}
+
+function projectPayments(
+  business: string, currency: string, rows: (table: string) => Row[],
+  documents: ReadonlyMap<string, ProjectedDocument>, accounts: ReadonlyMap<string, Row>,
+  add: (table: string, row: Record<string, Value>) => void,
+) {
+  const payments = new Map<string, ProjectedPayment>();
+  const allocations = new Map<string, Row[]>();
+  for (const row of rows('payment_allocations')) {
+    const paymentId = id(row, 'payment_id');
+    const linked = allocations.get(paymentId) ?? [];
+    linked.push(row);
+    allocations.set(paymentId, linked);
+  }
+  const parties = {
+    customer: new Set(rows('customers').map(row => row.id)),
+    supplier: new Set(rows('suppliers').map(row => row.id)),
+  };
+  const byId = new Map([...documents.values()].map(document => [document.id, document]));
+  const allocatedByDocument = new Map<string, bigint>();
+  const journalDates = new Map(rows('journal_entries').map(row => [row.operation_id, row]));
+  for (const row of rows('payments')) {
+    const command = text(row, 'kind');
+    const partyType = command === 'receipt' ? 'customer' : command === 'supplier_payment' ? 'supplier' : undefined;
+    if (!partyType || row.party_type !== partyType || row.opening_id !== null || row.snapshot_status !== 'captured') {
+      return unsupported('unsupported_projection:payments');
+    }
+    const operation = id(row, 'operation_id'), payment = id(row), party = id(row, 'party_id'), account = id(row, 'financial_account_id');
+    if (payments.has(operation) || documents.has(operation) || !accounts.has(account) || !parties[partyType].has(party)) unsupported('payment_projection_references');
+    const transactionDate = date(row, 'transaction_date'), amount = integer(row, 'amount_minor', 1);
+    const journal = journalDates.get(operation) ?? unsupported('missing_payment_journal');
+    const created = timestamp(journal, 'created_at');
+    add('operations', { id: operation, business_id: business, operation_type: 'server.payment_import', entity_type: 'payment', entity_id: payment, state: 'completed', result_json: null, created_at: created, completed_at: null });
+    // PostgreSQL does not retain the tender method for these commands.
+    add('payments', { id: payment, business_id: business, payment_number: text(row, 'document_number', false), operation_id: operation,
+      direction: partyType === 'customer' ? 'in' : 'out', party_type: partyType, party_id: party, financial_account_id: account,
+      currency_code: currency, payment_method: 'other', transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
+    let allocated = 0n;
+    const linkedDocuments = new Set<string>();
+    for (const allocation of allocations.get(payment) ?? []) {
+      const documentId = id(allocation, 'document_id'), value = integer(allocation, 'amount_minor', 1);
+      const document = byId.get(documentId) ?? unsupported('payment_projection_references');
+      if (linkedDocuments.has(documentId) || document.party !== party || document.transactionDate > transactionDate ||
+        document.kind !== (partyType === 'customer' ? 'invoice' : 'purchase')) unsupported('payment_projection_references');
+      linkedDocuments.add(documentId);
+      const cumulative = (allocatedByDocument.get(documentId) ?? 0n) + BigInt(value);
+      if (cumulative > BigInt(document.total)) unsupported('payment_projection_overallocation');
+      allocatedByDocument.set(documentId, cumulative);
+      allocated += BigInt(value);
+      add('payment_allocations', { id: id(allocation), business_id: business, payment_id: payment, invoice_id: document.kind === 'invoice' ? documentId : null,
+        purchase_id: document.kind === 'purchase' ? documentId : null, amount_minor: value, created_at: created });
+    }
+    if (allocated > BigInt(amount)) unsupported('payment_projection_overallocation');
+    payments.set(operation, { id: payment, party, partyType, account, date: transactionDate, amount, allocated, command });
+    allocations.delete(payment);
+  }
+  if (allocations.size) unsupported('orphan_payment_allocation');
+  return payments;
+}
+
+function verifyPaymentJournal(payment: ProjectedPayment, lines: Row[], ledgers: ReadonlySet<string>) {
+  const customer = payment.partyType === 'customer';
+  const sign = customer ? 1n : -1n;
+  const control = customer ? 'accounts_receivable' : 'accounts_payable';
+  const advance = customer ? 'customer_advances' : 'supplier_advances';
+  const expected = new Map([['cash', BigInt(payment.amount) * sign], [control, -payment.allocated * sign], [advance, (payment.allocated - BigInt(payment.amount)) * sign]]);
+  for (const line of lines) {
+    const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
+    if (!ledgers.has(key) || (debit > 0) === (credit > 0) || expected.get(key) !== BigInt(debit) - BigInt(credit)) unsupported('payment_journal_mismatch');
+    if (key === 'cash' ? line.financial_account_id !== payment.account || line.party_type !== null || line.party_id !== null
+      : line.financial_account_id !== null || line.party_type !== payment.partyType || line.party_id !== payment.party) unsupported('payment_journal_mismatch');
+    expected.delete(key);
+  }
+  if ([...expected.values()].some(value => value !== 0n)) unsupported('payment_journal_mismatch');
+}
+
+function verifyTradeJournal(document: ProjectedDocument, lines: Row[], ledgers: ReadonlySet<string>) {
+  const purchase = document.kind === 'purchase';
+  const control = purchase ? 'accounts_payable' : 'accounts_receivable';
+  const expected = purchase ? new Map([[control, -BigInt(document.total)], ['inventory', BigInt(document.total)]])
+    : new Map([[control, BigInt(document.total)], ['service_revenue', -document.serviceNet], ['sales_revenue', -document.productNet],
+      ['sales_tax_payable', -BigInt(document.tax)], ['inventory', -document.stockCost], ['cost_of_goods_sold', document.stockCost]]);
+  for (const line of lines) {
+    const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
+    const remaining = expected.get(key);
+    const amount = BigInt(debit) - BigInt(credit);
+    const partyMatches = key === control ? line.party_type === (purchase ? 'supplier' : 'customer') && line.party_id === document.party
+      : line.party_type === null && line.party_id === null;
+    if (remaining === undefined || !ledgers.has(key) || line.financial_account_id !== null || (debit > 0) === (credit > 0) || !partyMatches ||
+      (amount > 0n ? remaining < amount : remaining > amount)) return unsupported('invoice_journal_mismatch');
+    expected.set(key, remaining - amount);
+  }
+  if ([...expected.values()].some(value => value !== 0n)) unsupported('invoice_journal_mismatch');
 }
 
 /**
- * Project master data, owner capital and a verified slice of service invoices.
+ * Project master data, owner capital and verified sales, purchases and payments.
  * Other financial histories stay staged until their effects can be reconciled.
  * All inserts are planned before writing and retain the production triggers.
  */
@@ -135,7 +305,7 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     rows.push(row); grouped.set(record.table_name, rows);
   }
   const rows = (table: string) => grouped.get(table) ?? [];
-  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'financial_documents', 'financial_document_items', 'journal_entries', 'journal_lines', 'accounting_periods', ...EVIDENCE_TABLES]);
+  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'financial_documents', 'financial_document_items', 'payments', 'payment_allocations', 'stock_movements', 'stock_balances', 'journal_entries', 'journal_lines', 'accounting_periods', ...EVIDENCE_TABLES]);
   for (const [table, records] of grouped) if (records.length && !supported.has(table)) unsupported(`unsupported_projection:${table}`);
   if (rows('businesses').length !== 1) unsupported('single_business_required');
   const business = rows('businesses')[0];
@@ -196,7 +366,9 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     add('chart_of_accounts', { id: cashLedgerId(accountId), business_id: scope.businessId, code: `F:${accountId}`, name: text(row, 'name', false), account_type: 'asset', normal_side: 'debit', system_key: `financial:${accountId}` });
     add('financial_accounts', { id: accountId, business_id: scope.businessId, name: text(row, 'name', false), account_type: type, currency_code: currency, ledger_account_id: cashLedgerId(accountId), is_default: defaultAccount === accountId ? 1 : 0, created_at: timestamp(row, 'created_at'), updated_at: timestamp(row, 'updated_at'), archived_at: nullableText(row, 'archived_at') });
   }
-  const invoices = planServiceInvoices(scope, currency, rows, add);
+  const documents = planTradeDocuments(scope, currency, rows, add);
+  projectStock(scope.businessId, rows, documents, add);
+  const payments = projectPayments(scope.businessId, currency, rows, documents, financial, add);
   const journals = new Map<string, Row>();
   const lines = rows('journal_lines');
   const linesByJournal = new Map<string, Row[]>();
@@ -210,29 +382,25 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   for (const row of rows('journal_entries')) {
     const journalId = id(row), operationId = id(row, 'operation_id');
     const command = text(row, 'source_type');
-    const invoice = invoices.get(operationId);
+    const document = documents.get(operationId);
+    const payment = payments.get(operationId);
     if (row.state !== 'posted' || row.reversal_of_id !== null || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
     journals.set(journalId, row);
     operationIds.add(operationId);
     const transactionDate = date(row, 'transaction_date');
     const journalLines = linesByJournal.get(journalId) ?? [];
-    if (invoice) {
-      if (command !== 'invoice' || transactionDate !== invoice.transactionDate) unsupported('invoice_journal_mismatch');
-      let receivable = 0n, revenue = 0n, tax = 0n;
-      for (const line of journalLines) {
-        const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
-        if (!ledgerKeys.has(key) || line.financial_account_id !== null || (debit > 0) === (credit > 0)) unsupported('invoice_journal_mismatch');
-        if (key === 'accounts_receivable' && credit === 0 && line.party_type === 'customer' && line.party_id === invoice.customer) {
-          receivable += BigInt(debit);
-        } else if (debit === 0 && line.party_type === null && line.party_id === null && key === 'service_revenue') {
-          revenue += BigInt(credit);
-        } else if (debit === 0 && line.party_type === null && line.party_id === null && key === 'sales_tax_payable') {
-          tax += BigInt(credit);
-        } else unsupported('invoice_journal_mismatch');
-      }
-      if (receivable !== BigInt(invoice.total) || revenue !== BigInt(invoice.net) || tax !== BigInt(invoice.tax)) unsupported('invoice_journal_mismatch');
-      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: 'invoice', source_id: invoice.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
-      invoices.delete(operationId);
+    if (payment) {
+      if (command !== payment.command || transactionDate !== payment.date) unsupported('payment_journal_mismatch');
+      verifyPaymentJournal(payment, journalLines, ledgerKeys);
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: command, source_type: 'payment', source_id: payment.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      payments.delete(operationId);
+      continue;
+    }
+    if (document) {
+      if (command !== document.kind || transactionDate !== document.transactionDate) unsupported('invoice_journal_mismatch');
+      verifyTradeJournal(document, journalLines, ledgerKeys);
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: command, source_type: command, source_id: document.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      documents.delete(operationId);
       continue;
     }
     if (!['owner_contribution', 'owner_withdrawal'].includes(command)) unsupported('unsupported_capital_journal');
@@ -259,7 +427,8 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.journal_import', entity_type: 'journal', entity_id: journalId, state: 'completed', result_json: null, created_at: timestamp(row, 'created_at'), completed_at: null });
     add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: text(row, 'source_type'), source_id: operationId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
   }
-  if (invoices.size) unsupported('missing_invoice_journal');
+  if (documents.size) unsupported('missing_invoice_journal');
+  if (payments.size) unsupported('missing_payment_journal');
   for (const line of lines) {
     if (!journals.has(id(line, 'journal_entry_id'))) unsupported('orphan_capital_line');
     const key = text(line, 'account_key');

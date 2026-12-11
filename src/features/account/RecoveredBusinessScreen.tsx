@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { AppButton, AppText, Card } from '@/components/ui';
@@ -42,12 +43,15 @@ export function RecoveredBusinessScreen() {
     {business && userId && !failed && !page ? <AppText accessibilityRole="progressbar">{t('restoringCloudHistory')}</AppText> : null}
     {failed && online ? <AppButton label={t('retry')} onPress={() => setAttempt(attempt + 1)} /> : null}
     {page ? <>
-      {recoveredSections.map(tab => <AppButton key={tab} label={t(`cloudHistorySections.${tab}`)}
-        variant={section === tab ? 'primary' : 'secondary'} onPress={() => { setSection(tab); setAfter(''); }} />)}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {recoveredSections.map(tab => <AppButton key={tab} label={t(`cloudHistorySections.${tab}`)}
+          variant={section === tab ? 'primary' : 'secondary'} onPress={() => { setSection(tab); setAfter(''); }} />)}
+      </View>
       {!page.rows.length ? <AppText>{t('cloudHistoryEmpty')}</AppText> : null}
       {page.rows.map(row => <Card key={row.id}>
         <AppText variant="bodyMedium">{row.label}</AppText>
         {row.detail ? <AppText>{row.detail}</AppText> : null}
+        {typeof row.quantityMilli === 'number' ? <AppText>{t('cloudHistoryStockQuantity', { quantity: row.quantityMilli / 1000 })}</AppText> : null}
         {typeof row.amount === 'number' && business ? <AppText>{(row.amount / 100).toFixed(2)} {business.currencyCode}</AppText> : null}
       </Card>)}
       {page.next ? <AppButton label={t('moreCloudHistory')} onPress={() => setAfter(page.next!)} /> : null}

@@ -8,9 +8,16 @@ import { readReceipt } from './productionDelivery';
 import { applyCloudSnapshotPage } from './snapshotRecovery';
 import { bounded } from './worker';
 
-export const recoveredSections = ['customers', 'catalog_items', 'financial_documents'] as const;
+export const recoveredSections = ['customers', 'catalog_items', 'financial_documents', 'purchases', 'payments', 'stock_balances'] as const;
 export type RecoveredSection = typeof recoveredSections[number];
-type RecoveredRow = { id: string; label: string; detail: string | null; amount: number | null };
+type RecoveredRow = { id: string; label: string; detail: string | null; amount: number | null; quantityMilli?: number };
+const historyViews = {
+  customers: { table: 'customers', kind: null, label: '$.name', detail: '$.phone', amount: '$.unused' },
+  catalog_items: { table: 'catalog_items', kind: null, label: '$.name', detail: '$.sku', amount: '$.retail_price_minor' },
+  financial_documents: { table: 'financial_documents', kind: 'invoice', label: '$.document_number', detail: '$.transaction_date', amount: '$.total_minor' },
+  purchases: { table: 'financial_documents', kind: 'purchase', label: '$.document_number', detail: '$.transaction_date', amount: '$.total_minor' },
+  payments: { table: 'payments', kind: null, label: '$.document_number', detail: '$.transaction_date', amount: '$.amount_minor' },
+} satisfies Record<Exclude<RecoveredSection, 'stock_balances'>, { table: string; kind: string | null; label: string; detail: string; amount: string }>;
 const PAGE_SIZE = 50;
 const active = new Map<string, Promise<void>>();
 
@@ -103,21 +110,30 @@ export async function readRecoveredBusiness(businessId: string, section: Recover
   if (!await cached(access)) return null;
   return inReadTransaction(async tx => {
     access.check();
-    const invoice = section === 'financial_documents';
-    const items = await tx.getAllAsync<RecoveredRow>(`
+    const view = section === 'stock_balances' ? null : historyViews[section];
+    const items = view ? await tx.getAllAsync<RecoveredRow>(`
       SELECT json_extract(row_json,'$.id') AS id,
         json_extract(row_json,?) AS label, json_extract(row_json,?) AS detail,
         json_extract(row_json,?) AS amount
       FROM sync_server_records
       WHERE project_url=? AND account_id=? AND business_id=? AND table_name=?
         AND json_extract(row_json,'$.id') > ? AND json_extract(row_json,'$.archived_at') IS NULL
-        AND (?=0 OR json_extract(row_json,'$.kind')='invoice')
-      ORDER BY id LIMIT ?`, invoice ? '$.document_number' : '$.name',
-      invoice ? '$.transaction_date' : section === 'customers' ? '$.phone' : '$.sku',
-      invoice ? '$.total_minor' : section === 'catalog_items' ? '$.retail_price_minor' : '$.unused',
-      ...access.params, section, after, invoice ? 1 : 0, PAGE_SIZE + 1);
+        AND (? IS NULL OR json_extract(row_json,'$.kind')=?)
+      ORDER BY id LIMIT ?`, view.label, view.detail, view.amount, ...access.params, view.table, after, view.kind, view.kind, PAGE_SIZE + 1)
+      : await tx.getAllAsync<RecoveredRow>(`
+      SELECT s.record_key AS id, json_extract(c.row_json,'$.name') AS label,
+        json_extract(w.row_json,'$.name') AS detail, json_extract(s.row_json,'$.inventory_value_minor') AS amount,
+        json_extract(s.row_json,'$.quantity_milli') AS quantityMilli
+      FROM sync_server_records s
+      LEFT JOIN sync_server_records c ON c.project_url=s.project_url AND c.account_id=s.account_id AND c.business_id=s.business_id
+        AND c.table_name='catalog_items' AND c.record_key=json_object('id',json_extract(s.row_json,'$.catalog_item_id'))
+      LEFT JOIN sync_server_records w ON w.project_url=s.project_url AND w.account_id=s.account_id AND w.business_id=s.business_id
+        AND w.table_name='warehouses' AND w.record_key=json_object('id',json_extract(s.row_json,'$.warehouse_id'))
+      WHERE s.project_url=? AND s.account_id=? AND s.business_id=? AND s.table_name='stock_balances' AND s.record_key>? AND s.row_json IS NOT NULL
+      ORDER BY s.record_key LIMIT ?`, ...access.params, after, PAGE_SIZE + 1);
     access.check();
-    if (items.some(row => typeof row.id !== 'string' || typeof row.label !== 'string')) throw new DownloadIntegrityError('invalid_recovered_record');
+    if (items.some(row => typeof row.id !== 'string' || typeof row.label !== 'string' ||
+      (section === 'stock_balances' && (typeof row.detail !== 'string' || !Number.isSafeInteger(row.quantityMilli))))) throw new DownloadIntegrityError('invalid_recovered_record');
     return { rows: items.slice(0, PAGE_SIZE), next: items.length > PAGE_SIZE ? items[PAGE_SIZE - 1]!.id : null };
   });
 }

@@ -3,9 +3,9 @@ import * as SecureStore from 'expo-secure-store';
 import { beginGoogleBrowserSignIn, cancelGoogleBrowserReturn, cloudAuth, cloudBusinessCreation, firebaseAuth, firebaseEnabled, openGoogleBrowser } from '@/cloud/runtime';
 import { cloudConfig } from '@/cloud/config';
 import { originalBusinessLogo, type BusinessCreation } from '@/cloud/businessCreation';
-import { AuthError, cloudErrorCategory, type CloudUser } from '@/cloud/client';
+import { AuthError, cloudErrorCategory, type CloudBusiness, type CloudUser } from '@/cloud/client';
 import { AuthFlowError, authDiagnostic, authIssue } from '@/cloud/authDiagnostics';
-import { detachAccountDatabase, openAccountDatabase, setAuthorizedBusinesses } from '@/database/client';
+import { detachAccountDatabase, inWriteTransaction, openAccountDatabase, setAuthorizedBusinesses } from '@/database/client';
 import { useAccountSessionStore as session } from '@/stores/accountSessionStore';
 import { useAppStore } from '@/stores/appStore';
 import { useDataStore } from '@/stores/dataStore';
@@ -71,7 +71,7 @@ async function persistOffline(epoch: number, businesses = session.getState().bus
   const { user } = session.getState();
   verifiedIdentity(user);
   const now = Date.now();
-  const record: OfflineAuthorization = { version: 1, project: cloudConfig.url, user, verifiedAt: now, lastUsedAt: now, businesses: businesses.filter(business => !business.archivedAt) };
+  const record: OfflineAuthorization = { version: 1, project: cloudConfig.url, user, verifiedAt: now, lastUsedAt: now, businesses };
   try {
     await serializeSecure(async () => {
       assertAccountAccess(epoch);
@@ -241,14 +241,27 @@ async function fetchBusinessMemberships(epoch: number) {
 }
 
 async function publishBusinessAvailability(epoch: number, cloudBusinesses: Awaited<ReturnType<typeof fetchBusinessMemberships>>) {
-  assertAccountAccess(epoch);
-  setAuthorizedBusinesses(cloudBusinesses.filter(business => !business.archivedAt).map(business => business.id));
+  await reconcileCloudArchives(epoch, cloudBusinesses);
   const local = await listBusinesses();
   assertAccountAccess(epoch);
   const businesses = cloudBusinesses.map(business => ({ ...business, localAvailable: !business.archivedAt && local.some(row => row.id === business.id) }));
   await persistOffline(epoch, businesses);
   assertAccountAccess(epoch);
   session.setState({ businesses, online: true, phase: businesses.length ? 'business_selection' : 'no_businesses', error: null });
+}
+
+async function reconcileCloudArchives(epoch: number, memberships: readonly CloudBusiness[]) {
+  assertAccountAccess(epoch);
+  // Verified memberships include archived records retained in this account DB.
+  // Removing those IDs from the database allowlist would lock unrelated businesses.
+  setAuthorizedBusinesses(memberships.map(business => business.id));
+  await inWriteTransaction(async tx => {
+    assertAccountAccess(epoch);
+    for (const { id, archivedAt } of memberships) {
+      await tx.runAsync('UPDATE businesses SET archived_at=? WHERE id=? AND archived_at IS NOT ?', archivedAt, id, archivedAt);
+    }
+    assertAccountAccess(epoch);
+  });
 }
 
 /** Update local availability after a verified backup import without changing memberships. */
@@ -326,7 +339,7 @@ async function initializeAccountBusiness(epoch: number, scope: ReturnType<typeof
   cloudAuth.assertAccount(scope);
   assertAccountAccess(epoch);
   if (!memberships.some(business => business.id === operation.businessId && business.role === 'owner' && !business.archivedAt)) throw new Error('Business ownership could not be verified.');
-  setAuthorizedBusinesses(memberships.filter(business => !business.archivedAt).map(business => business.id));
+  await reconcileCloudArchives(epoch, memberships);
   await createBusiness({ id: operation.businessId, operationId: operation.operationId, name: operation.name,
     currencyCode: operation.currency, logoBytes: originalBusinessLogo(operation) ?? logoBytes });
   assertAccountAccess(epoch);
@@ -348,9 +361,22 @@ export async function setAccountBusinessArchived(id: string, archived: boolean, 
   const state = session.getState();
   const business = state.businesses.find(row => row.id === id);
   if (!state.online || !business || !['owner', 'admin'].includes(business.role)) throw new Error('Online business administration is required.');
-  if (archived && business.localAvailable) throw new Error('Archiving a business with local financial records requires the reviewed local retention workflow.');
   const epoch = captureAccountAccess();
-  await cloudAuth.setBusinessArchived(id, archived, business.version, reason);
+  if (archived && (id === useAppStore.getState().activeBusinessId || state.phase === 'opening_business')) throw new Error('Open another business or return to the business list before archiving.');
+  if (archived && business.localAvailable) {
+    await inWriteTransaction(async tx => {
+      assertAccountAccess(epoch);
+      const pending = await tx.getFirstAsync(`SELECT 1 FROM sync_outbox WHERE business_id=? AND status<>'confirmed'
+        UNION ALL SELECT 1 FROM attachment_sync_intents WHERE business_id=? AND status NOT IN ('confirmed','archived') LIMIT 1`, id, id);
+      if (pending) throw new Error('Finish syncing this business on this device before archiving it.');
+      if (id === useAppStore.getState().activeBusinessId || session.getState().phase === 'opening_business') throw new Error('The business is currently opening or in use.');
+      await cloudAuth.setBusinessArchived(id, archived, business.version, reason);
+      assertAccountAccess(epoch);
+      // Close local postings immediately, including if the next membership fetch
+      // fails. A subsequent verified membership supplies the exact timestamp.
+      await tx.runAsync('UPDATE businesses SET archived_at=? WHERE id=? AND archived_at IS NULL', new Date().toISOString(), id);
+    });
+  } else await cloudAuth.setBusinessArchived(id, archived, business.version, reason);
   assertAccountAccess(epoch);
   clearVisibleData();
   session.setState({ phase: 'business_selection' });
@@ -408,11 +434,16 @@ export async function resumeOnlineAccount(scope: SyncScope): Promise<void> {
     const local = new Set(current.businesses.filter(business => business.localAvailable).map(business => business.id));
     const active = memberships.filter(business => !business.archivedAt);
     const authorized = new Set(active.map(business => business.id));
-    if ([...local].some(businessId => !authorized.has(businessId))) {
+    if ([...local].some(businessId => !memberships.some(business => business.id === businessId))) {
       await signOut();
       return;
     }
-    setAuthorizedBusinesses([...authorized]);
+    if (memberships.some(business => business.archivedAt && business.id === useAppStore.getState().activeBusinessId)) {
+      clearVisibleData();
+      await publishBusinessAvailability(captureAccountAccess(), memberships);
+      return;
+    }
+    await reconcileCloudArchives(epoch, memberships);
     session.setState({ user, online: true, error: null,
       businesses: memberships.map(business => ({ ...business, localAvailable: authorized.has(business.id) && local.has(business.id) })) });
     await persistOffline(epoch);
@@ -453,14 +484,21 @@ async function checkAccountLifetime() {
     }
     const memberships = await cloudAuth.listBusinesses();
     assertAccountAccess(epoch);
-    const active = new Set(memberships.filter(business => !business.archivedAt).map(business => business.id));
+    const verified = new Set(memberships.map(business => business.id));
     const current = session.getState();
-    if (current.businesses.some(business => business.localAvailable && !active.has(business.id))) {
+    if (current.businesses.some(business => business.localAvailable && !verified.has(business.id))) {
       await signOut();
       return;
     }
-    setAuthorizedBusinesses([...active]);
-    session.setState({ businesses: memberships.map(business => ({ ...business, localAvailable: !business.archivedAt && current.businesses.some(previous => previous.id === business.id && previous.localAvailable) })) });
+    if (memberships.some(business => business.archivedAt && business.id === useAppStore.getState().activeBusinessId)) {
+      clearVisibleData();
+      await publishBusinessAvailability(captureAccountAccess(), memberships);
+      return;
+    }
+    await reconcileCloudArchives(epoch, memberships);
+    const local = new Set((await listBusinesses()).map(business => business.id));
+    assertAccountAccess(epoch);
+    session.setState({ businesses: memberships.map(business => ({ ...business, localAvailable: !business.archivedAt && local.has(business.id) })) });
     await persistOffline(epoch);
   } catch (error) {
     try { assertAccountAccess(epoch); } catch { return; }
@@ -505,7 +543,7 @@ export async function unlockOfflineAccount(pin?: string) {
   });
   assertAccountAccess(epoch);
   offline = used;
-  session.setState({ phase: 'authorized_offline', user: verified.user, online: false, businesses: verified.businesses.map(business => ({ ...business, localAvailable: local.some(row => row.id === business.id) })) });
+  session.setState({ phase: 'authorized_offline', user: verified.user, online: false, businesses: verified.businesses.map(business => ({ ...business, localAvailable: !business.archivedAt && local.some(row => row.id === business.id) })) });
 }
 
 export function startGoogle(legacy?: { email: string; password: string }) {

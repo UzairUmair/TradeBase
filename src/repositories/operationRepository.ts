@@ -13,6 +13,9 @@ export interface CompletedOperation {
 }
 
 export async function assertBusinessWritable(tx: DatabaseTransaction, businessId: string): Promise<void> {
+  if (await tx.getFirstAsync('SELECT 1 FROM businesses WHERE id=? AND archived_at IS NOT NULL', businessId)) {
+    throw new DomainError('CROSS_BUSINESS_REFERENCE', 'Restore this archived business before making changes.');
+  }
   const recovery = await tx.getFirstAsync('SELECT state FROM sync_business_state WHERE business_id=?', businessId);
   if (recovery) throw new DomainError('WORKSPACE_RECOVERY_REQUIRED', 'Finish restoring and verifying this business before using it on this device.');
 }

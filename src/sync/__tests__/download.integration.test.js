@@ -183,17 +183,21 @@ test('financial document shapes and unsupported operations remain staged and can
   expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 8 });
 });
 
-test('recovery preserves a credit service invoice, captured line name, and receivable without replaying the invoice', async () => {
+test('recovery restores an invoice, receipt allocation, purchase and stock without re-uploading them', async () => {
   const fixture = capitalSnapshot();
   const business_id = scope.businessId;
   const date = '2026-12-08';
   const customer = uuid(), warehouse = uuid(), service = uuid(), unit = uuid();
   const document = uuid(), operation = uuid(), journal = uuid();
+  const supplier = uuid(), product = uuid(), purchase = uuid(), purchaseOp = uuid(), purchaseJournal = uuid();
+  const receipt = uuid(), receiptOp = uuid(), receiptJournal = uuid();
   const rows = [
     ...fixture.changes,
     ['ledger_accounts', { business_id, key: 'accounts_receivable' }],
     ['ledger_accounts', { business_id, key: 'service_revenue' }],
     ['ledger_accounts', { business_id, key: 'sales_tax_payable' }],
+    ['ledger_accounts', { business_id, key: 'accounts_payable' }],
+    ['ledger_accounts', { business_id, key: 'inventory' }],
     ['customers', { id: customer, business_id, name: 'Customer', code: 'C1', contact_person: '', phone: '', email: '',
       address: '', city: '', notes: '', category_id: null, archived_at: null, created_at: now, updated_at: now,
       credit_limit_minor: 0, credit_days: 0, version: 1, is_walk_in: false }],
@@ -218,6 +222,36 @@ test('recovery preserves a credit service invoice, captured line name, and recei
     ].map(([account_key, debit_minor, credit_minor, party_type, party_id]) => ['journal_lines', { id: uuid(), business_id,
       journal_entry_id: journal, account_key, financial_account_id: null, debit_minor, credit_minor, party_type, party_id }]),
   ];
+  const master = rows.find(([table]) => table === 'catalog_items')[1];
+  const purchaseHeader = rows.find(([table]) => table === 'financial_documents')[1];
+  const purchaseLine = rows.find(([table]) => table === 'financial_document_items')[1];
+  rows.push(
+    ['suppliers', { id: supplier, business_id, name: 'Supplier', code: 'S1', contact_person: '', phone: '', email: '', address: '',
+      city: '', notes: '', category_id: null, archived_at: null, created_at: now, updated_at: now, payment_terms_days: 0, version: 1 }],
+    ['catalog_items', { ...master, id: product, kind: 'product', name: 'Stock product', sku: 'STK', tracks_inventory: true }],
+    ['financial_documents', { ...purchaseHeader, id: purchase, operation_id: purchaseOp, kind: 'purchase', party_type: 'supplier',
+      party_id: supplier, document_number: 'PUR-000129', gross_minor: 1500, item_discount_minor: 0, subtotal_minor: 1500, tax_minor: 0, total_minor: 1500 }],
+    ['financial_document_items', { ...purchaseLine, id: uuid(), document_id: purchase, catalog_item_id: product,
+      catalog_snapshot: { id: product, kind: 'product', name: 'Stock product', sku: 'STK', tracks_inventory: true },
+      quantity_milli: 3000, unit_price_minor: 500, gross_minor: 1500, item_discount_minor: 0, subtotal_minor: 1500, tax_rate_bps: 0, tax_minor: 0, cost_minor: 1500, total_minor: 1500 }],
+    ['stock_balances', { business_id, catalog_item_id: product, warehouse_id: warehouse, quantity_milli: 3000, inventory_value_minor: 1500 }],
+    ['stock_movements', { id: uuid(), business_id, operation_id: purchaseOp, catalog_item_id: product, warehouse_id: warehouse,
+      transaction_date: date, quantity_delta_milli: 3000, value_delta_minor: 1500 }],
+    ['payments', { id: receipt, business_id, operation_id: receiptOp, kind: 'receipt', party_type: 'customer', party_id: customer,
+      financial_account_id: fixture.accountId, opening_id: null, transaction_date: date, amount_minor: 450,
+      snapshot_status: 'captured', document_number: 'REC-000001' }],
+    ['payment_allocations', { id: uuid(), business_id, payment_id: receipt, document_id: document, amount_minor: 450 }],
+  );
+  for (const [journalId, op, source_type, entry_number, entries] of [
+    [purchaseJournal, purchaseOp, 'purchase', 'JRN-000003', [['inventory', 1500, 0, null, null, null], ['accounts_payable', 0, 1500, 'supplier', supplier, null]]],
+    [receiptJournal, receiptOp, 'receipt', 'JRN-000004', [['cash', 450, 0, null, null, fixture.accountId], ['accounts_receivable', 0, 450, 'customer', customer, null]]],
+  ]) {
+    rows.push(['journal_entries', { id: journalId, business_id, operation_id: op, transaction_date: date, source_type,
+      state: 'posted', reversal_of_id: null, entry_number, created_at: now }]);
+    for (const [account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id] of entries) {
+      rows.push(['journal_lines', { id: uuid(), business_id, journal_entry_id: journalId, account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id }]);
+    }
+  }
   const bad = structuredClone(rows);
   bad.find(([table, row]) => table === 'journal_lines' && row.account_key === 'accounts_receivable')[1].party_id = uuid();
   const store = createDownloadStore(scope);
@@ -225,6 +259,12 @@ test('recovery preserves a credit service invoice, captured line name, and recei
   const recovery = createBusinessRecovery(scope);
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['invoice_journal_mismatch'] });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM invoices'))).toEqual([]);
+  await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
+  const badStock = structuredClone(rows);
+  badStock.find(([table]) => table === 'stock_balances')[1].quantity_milli = 3001;
+  await store.applyPage(page(badStock));
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['stock_balance_projection_mismatch'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM purchases'))).toEqual([]);
   await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
   await store.applyPage(page(rows));
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
@@ -235,8 +275,16 @@ test('recovery preserves a credit service invoice, captured line name, and recei
     .toEqual([{ id: document, invoice_number: 'INV-000065', total_minor: 1050 }]);
   expect(await read(tx => tx.getFirstAsync('SELECT description_snapshot, sku_snapshot FROM invoice_items WHERE invoice_id=?', document)))
     .toEqual({ description_snapshot: 'Original Service', sku_snapshot: 'OLD' });
-  expect(await read(tx => tx.getFirstAsync('SELECT party_id, debit_minor FROM journal_lines WHERE party_type=?', 'customer')))
-    .toEqual({ party_id: customer, debit_minor: 1050 });
+  expect(await read(tx => tx.getFirstAsync('SELECT SUM(debit_minor-credit_minor) AS balance FROM journal_lines WHERE party_type=? AND party_id=?', 'customer', customer)))
+    .toEqual({ balance: 600 });
+  expect(await read(tx => tx.getFirstAsync('SELECT payment_number, amount_minor FROM payments WHERE id=?', receipt)))
+    .toEqual({ payment_number: 'REC-000001', amount_minor: 450 });
+  expect(await read(tx => tx.getFirstAsync('SELECT invoice_id, amount_minor FROM payment_allocations WHERE payment_id=?', receipt)))
+    .toEqual({ invoice_id: document, amount_minor: 450 });
+  expect(await read(tx => tx.getFirstAsync('SELECT purchase_number, total_minor FROM purchases WHERE id=?', purchase)))
+    .toEqual({ purchase_number: 'PUR-000129', total_minor: 1500 });
+  expect(await read(tx => tx.getFirstAsync('SELECT quantity_milli, inventory_value_minor FROM stock_balances WHERE catalog_item_id=?', product)))
+    .toEqual({ quantity_milli: 3000, inventory_value_minor: 1500 });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
 });
 
@@ -312,7 +360,9 @@ function nativeBase() {
   return { schemaVersion: 1, cursorVersion: 1, recordFormat: 'raw_postgres_rows', revisionEncoding: 'decimal_string', businessId: scope.businessId, deviceId: scope.deviceId, generation: String(scope.generation) };
 }
 function nativeRecords(changes) {
-  return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table, key: table === 'ledger_accounts' ? { business_id: scope.businessId, key: row.key } : { id: row.id }, row, deleted: false }));
+  const keys = { ledger_accounts: ['business_id', 'key'], stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'] };
+  return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table,
+    key: Object.fromEntries((keys[table] ?? ['id']).map(key => [key, row[key]])), row, deleted: false }));
 }
 
 function snapshotTransport(records, pages = [3, records.length]) {
@@ -355,9 +405,14 @@ test('fresh account SQLite opens recovered customers, products and original invo
   const customer = { id: uuid(), business_id: businessId, name: 'Recovered customer', phone: '', archived_at: null };
   const product = { id: uuid(), business_id: businessId, name: 'Recovered product', sku: 'ORIGINAL', retail_price_minor: 1500, archived_at: null };
   const invoice = { id: uuid(), business_id: businessId, kind: 'invoice', document_number: 'INV-000074', transaction_date: '2026-12-08', total_minor: 4500 };
+  const purchase = { ...invoice, id: uuid(), kind: 'purchase', document_number: 'PUR-000031' };
+  const payment = { id: uuid(), business_id: businessId, document_number: 'REC-000004', transaction_date: '2026-12-08', amount_minor: 2500 };
+  const warehouse = { id: uuid(), business_id: businessId, name: 'Main warehouse' };
+  const stock = { business_id: businessId, catalog_item_id: product.id, warehouse_id: warehouse.id, quantity_milli: 2600, inventory_value_minor: 2000 };
   const fixture = snapshotTransport(nativeRecords([
     capitalSnapshot().changes[0], ['customers', customer], ['catalog_items', product], ['financial_documents', invoice],
-  ]), [2, 4]);
+    ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock],
+  ]), [2, 8]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
   mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
   mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) => {
@@ -375,6 +430,9 @@ test('fresh account SQLite opens recovered customers, products and original invo
   expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);
   expect((await readRecoveredBusiness(businessId, 'catalog_items')).rows[0].label).toBe(product.name);
   expect((await readRecoveredBusiness(businessId, 'financial_documents')).rows[0]).toMatchObject({ id: invoice.id, label: invoice.document_number, amount: invoice.total_minor });
+  expect((await readRecoveredBusiness(businessId, 'purchases')).rows[0]).toMatchObject({ id: purchase.id, label: purchase.document_number, amount: purchase.total_minor });
+  expect((await readRecoveredBusiness(businessId, 'payments')).rows[0]).toMatchObject({ id: payment.id, label: payment.document_number, amount: payment.amount_minor });
+  expect((await readRecoveredBusiness(businessId, 'stock_balances')).rows[0]).toMatchObject({ label: product.name, detail: warehouse.name, quantityMilli: 2600, amount: 2000 });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_device_authority'))).toEqual([]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: uuid() }, businesses: [] });

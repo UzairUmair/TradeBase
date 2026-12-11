@@ -1,5 +1,30 @@
 # Current development checkpoint
 
+## Cloud history and archive preview
+
+The local SQLite recovery verifier now reconciles supported purchases,
+inventory sales, stock movements, stock balances, ordinary receipts,
+supplier payments, and payment allocations. It verifies journal effects
+against the documents and verifies stock balances against the movements.
+The file-backed integration test rejects an incorrect stock balance and
+restores a confirmed purchase, receipt, stock position and original
+invoice after reopen with no new outbox intent. Unsupported financial
+histories still gate writes. The Cloud History screen can list purchases,
+payments and stock from the verified snapshot.
+
+An owner or admin can archive an inactive local business through the
+existing cloud lifecycle API after pending commands and attachments have
+synced. The account workspace retains archived memberships and records
+while blocking posting to the archived business. A remote archive closes
+the active workspace on membership refresh. Archive and restore are
+reversible. Permanent deletion and cloud delivery of posted invoice
+cancellations remain open.
+
+The live Worker returned a synthetic business, invoice, purchase, receipt
+and stock position with their original confirmed values. Full writable
+recovery, billing transfer rollout and the Android offline-post/reconnect
+test remain open.
+
 ## Billing recovery checkpoint
 
 `cloud/neon/billing-recovery.sql` stages a private PostgreSQL operation

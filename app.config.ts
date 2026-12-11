@@ -14,7 +14,7 @@ const config: ExpoConfig = {
   ios: { supportsTablet: true, bundleIdentifier: brand.bundleId },
   android: {
     package: brand.bundleId,
-    versionCode: 6,
+    versionCode: 7,
     allowBackup: false,
     blockedPermissions: ['android.permission.SYSTEM_ALERT_WINDOW'],
     adaptiveIcon: {

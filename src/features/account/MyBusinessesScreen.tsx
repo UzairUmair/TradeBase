@@ -40,7 +40,7 @@ export function MyBusinessesScreen() {
   const disabled = busy || phase === 'opening_business';
   const selected = businesses.find((business) => business.id === change?.id);
   const mayManage = (role: string) => role === 'owner' || role === 'admin';
-  const mayConfirm = !!change && !!selected && online && mayManage(selected.role) && (!change.archived || (!selected.localAvailable && selected.id !== activeBusinessId)) && !!selected.archivedAt !== change.archived;
+  const mayConfirm = !!change && !!selected && online && mayManage(selected.role) && (!change.archived || selected.id !== activeBusinessId) && !!selected.archivedAt !== change.archived;
   const closeConfirmation = () => { if (!busy) { setChange(null); setReason(''); setError(''); } };
   if (phase === 'error') return <AccountRetryScreen />;
   return <AccountFrame title={t('businessesTitle')} subtitle={t('businessesSubtitle')}>
@@ -59,9 +59,8 @@ export function MyBusinessesScreen() {
         <AppButton label={t('restoreWorkspace')} disabled={disabled} onPress={() => router.push('/account/workspace-restore')} />
       </>}
       {mayManage(business.role) ? <>
-        {business.localAvailable && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('archiveLocalBlocked')}</AppText> : null}
         {business.id === activeBusinessId && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('archiveActiveBlocked')}</AppText> : null}
-        <AppButton label={t(business.archivedAt ? 'restoreBusiness' : 'archiveBusiness')} variant={business.archivedAt ? 'secondary' : 'dangerOutline'} disabled={disabled || !online || (!business.archivedAt && (business.localAvailable || business.id === activeBusinessId))} onPress={() => { setError(''); setReason(''); setChange({ id: business.id, archived: !business.archivedAt }); }} />
+        <AppButton label={t(business.archivedAt ? 'restoreBusiness' : 'archiveBusiness')} variant={business.archivedAt ? 'secondary' : 'dangerOutline'} disabled={disabled || !online || (!business.archivedAt && business.id === activeBusinessId)} onPress={() => { setError(''); setReason(''); setChange({ id: business.id, archived: !business.archivedAt }); }} />
       </> : null}
     </Card>)}
     {error ? <AppText accessibilityRole="alert" color="danger">{error}</AppText> : null}
