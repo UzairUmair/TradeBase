@@ -38,3 +38,22 @@ approximately 70–108 KB and 122–162 KB respectively. Poppler independently
 checked the counts and rasterized the PDFs at 1600 pixels wide. Generation
 including Chromium rendering and PNG screenshots took about 0.2–0.4 seconds
 per fixture on the development PC.
+
+## Android build 9 verification
+
+The signed APK upgraded the disposable Android API 36 x86_64 emulator in
+place. The APK includes arm64-v8a and x86_64. SHA-256 is
+`cfd48e479f59cb62c7395b15b3f2701faa9d49503e5149dcd9cf19f63e65daef`.
+
+The installed app reopened the authorized synthetic Cloud History invoice
+`INV-000001` and displayed PKR 19.00 total, PKR 4.50 paid, and PKR 14.50 due.
+With airplane mode active and Wi-Fi disabled, the WhatsApp shortcut opened
+the Android image chooser with a readable preview. After cancelling the
+chooser, explicit Gallery save produced a 1600 × 2258 PNG of 147,684 bytes.
+The PDF action opened the Android chooser for `INV-000001.pdf`. The emulator’s
+network setting was restored after the test.
+
+WhatsApp and WhatsApp Business were absent from the emulator. Physical-device
+recipient selection, native multiple-attachment handoff, and iOS operation
+remain unverified. The desktop fixture pack verifies the three-page PDF and
+page-by-page PNG outputs for all ten templates.

@@ -13,7 +13,14 @@ Chromium and Poppler verified one-page and three-page synthetic specimens
 for every design. The full Jest run passed 640 tests across 52 suites.
 A focused SQLite and renderer rerun passed 51 tests, including business
 preference isolation and verifying that exporting data creates no financial
-operation. The Python SQLite schema suite passed all six checks.
+operation. The Python SQLite schema suite passed all six checks. Expo lint,
+typecheck and the web export passed. The application checkpoint is
+`ec581c4` on `feature/sync-foundation`.
+
+The signed version-code-9 APK upgraded the Android API 36 test emulator.
+It opened a cached Cloud History invoice and performed one-page image share,
+Gallery save and PDF share with airplane mode on and Wi-Fi off. Physical-device
+WhatsApp recipient selection and installed multipage handoff remain unverified.
 
 ## Posted invoice cancellation
 
