@@ -23,6 +23,7 @@ declare
   old_range app_private.sync_document_number_reservations%rowtype;
   expected_next_number bigint;
   invoice_range jsonb;
+  purchase_range jsonb;
   test_billing_recovery boolean;
   billing_envelope jsonb;
   invoice_payload jsonb;
@@ -230,28 +231,46 @@ begin
         raise exception 'Stale recovery snapshot accepted';
       exception when insufficient_privilege then null;
       end;
-      response := app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device);
-      if response->>'generation' <> '2' then raise exception 'Wrong activation generation'; end if;
-      if response is distinct from app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device) then
-        raise exception 'Lost transfer response could not be retried';
-      end if;
       select greatest(
         (select max(r.next_unreserved) from app_private.sync_document_number_reservations r where r.business_id=business),
         (select max(s.next_number) from app_private.financial_document_sequences s where s.business_id=business
           and s.document_type in ('invoice','purchase','sales_return','purchase_return','opening','expense'))
       ) into expected_next_number;
+      begin
+        delete from app_private.sync_document_numbering_authority a where a.business_id=business;
+        perform app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device);
+        raise exception 'Transfer succeeded without numbering authority';
+      exception when insufficient_privilege then null;
+      end;
+      if not exists(select from app_private.business_sync_state s where s.business_id=business
+        and s.active_device_id=device and s.generation=1) then
+        raise exception 'Failed range allocation removed the previous billing writer';
+      end if;
+      response := app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device);
+      if response->>'generation' is distinct from '2' then raise exception 'Wrong activation generation'; end if;
+      invoice_range := response->'invoiceRange';
+      purchase_range := response->'purchaseRange';
+      if (invoice_range->>'firstNumber')::bigint is distinct from expected_next_number
+        or (invoice_range->>'nextUnreserved')::bigint is distinct from expected_next_number + 64
+        or (purchase_range->>'firstNumber')::bigint is distinct from expected_next_number + 64
+        or (purchase_range->>'nextUnreserved')::bigint is distinct from expected_next_number + 128 then
+        raise exception 'Replacement device received the wrong initial ranges';
+      end if;
+      delete from app_private.sync_snapshots s where s.id=recovery_snapshot;
+      if response is distinct from app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device) then
+        raise exception 'Lost transfer response could not be retried after snapshot cleanup';
+      end if;
+      begin
+        perform app_private.replace_recovered_billing_device(business,recovery_device,gen_random_uuid(),1,frontier,device);
+        raise exception 'Wrong snapshot could retrieve the transfer receipt';
+      exception when insufficient_privilege then null;
+      end;
+      if (select count(*) from app_private.sync_document_number_reservations r where r.business_id=business
+        and r.device_id=recovery_device and r.generation=2) <> 2 then
+        raise exception 'Retry changed the number of replacement ranges';
+      end if;
       perform set_config('tradebase.worker_claims','',true);
       set local role tradebase_runtime_api;
-      -- The financial command gate requires both ranges before posting.
-      foreach kind in array array['invoice','purchase'] loop
-        response := tradebase_api.invoke_worker_rpc(recovery_token,'rpc/reserve_sync_document_numbers_v1',
-          jsonb_build_object('business_id',business,'device_id',recovery_device,'device_generation',2,
-            'request_id',gen_random_uuid(),'document_type',kind,'batch_size',16));
-        if kind='invoice' then invoice_range := response; end if;
-      end loop;
-      if (invoice_range->>'firstNumber')::bigint is distinct from expected_next_number then
-        raise exception 'Replacement device did not start at the first safe number';
-      end if;
       invoice_operation := gen_random_uuid();
       invoice_request := jsonb_build_object('business_id',business,'operation_id',invoice_operation,'command','invoice',
         'payload',invoice_payload,'envelope',billing_envelope || jsonb_build_object(
@@ -275,6 +294,13 @@ begin
         rejected_request := jsonb_set(rejected_request,'{envelope,operationId}',rejected_request->'operation_id');
         perform tradebase_api.invoke_worker_rpc(recovery_token,'rpc/sync_post_reserved_document_v1',rejected_request);
         raise exception 'Replacement device posted against an old reservation';
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        rejected_request := rejected_request || jsonb_build_object('envelope',billing_envelope || jsonb_build_object(
+          'operationId',rejected_request->'operation_id','localCommandType','invoice.post'));
+        perform tradebase_api.invoke_worker_rpc(token,'rpc/sync_post_reserved_document_v1',rejected_request);
+        raise exception 'Old device uploaded a previously unsubmitted number after transfer';
       exception when insufficient_privilege then null;
       end;
       reset role;

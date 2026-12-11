@@ -13,6 +13,11 @@ create table app_private.billing_recovery_permits (
 alter table app_private.billing_recovery_permits enable row level security;
 revoke all on app_private.billing_recovery_permits from public, anon, authenticated, service_role;
 
+alter table app_private.sync_device_transfers
+  add column recovery_snapshot_id uuid,
+  add column recovery_receipt jsonb,
+  add check ((recovery_snapshot_id is null) = (recovery_receipt is null));
+
 do $migration$
 declare
   definition text;
@@ -42,7 +47,7 @@ declare
   actor uuid := auth.uid();
   sid uuid;
   state app_private.business_sync_state%rowtype;
-  snapshot app_private.sync_snapshots%rowtype;
+  receipt jsonb;
 begin
   sid := app_private.require_sync_member(p_business_id);
   if not exists (
@@ -61,25 +66,26 @@ begin
     where g.business_id = p_business_id and g.account_id = actor
       and g.device_id = state.active_device_id and g.generation = state.generation and g.revoked_at is null
   ) then raise exception 'Current billing authority required' using errcode = '42501'; end if;
-  select * into snapshot from app_private.sync_snapshots s
-    where (s.id,s.business_id,s.device_id,s.generation,s.frontier) =
-      (p_snapshot_id,p_business_id,p_device_id,p_expected_generation,p_expected_frontier)
-      and s.delivered_ordinal = s.row_count and s.expires_at > clock_timestamp();
-  if not found or not exists (
+  if not exists (
     select from app_private.sync_devices d where (d.business_id,d.id,d.user_id,d.session_id) =
       (p_business_id,p_device_id,actor,sid)
       and d.label = 'TradeBase recovery reader' and d.released_frontier is null
-  ) then raise exception 'Complete verified recovery snapshot required' using errcode = '42501'; end if;
+  ) then raise exception 'Verified recovery installation required' using errcode = '42501'; end if;
 
-  if state.active_device_id = p_device_id and state.generation = p_expected_generation + 1
-    and exists (
-      select from app_private.sync_device_transfers t where (t.business_id,t.generation,t.target_device_id,
-        t.previous_device_id,t.actor_user_id,t.frontier,t.lost_device_confirmed) =
-        (p_business_id,state.generation,p_device_id,p_confirmed_previous_device,actor,p_expected_frontier,true)
-    ) then
-    return jsonb_build_object('businessId',p_business_id,'deviceId',p_device_id,
-      'generation',state.generation::text,'frontier',p_expected_frontier::text);
+  if state.active_device_id = p_device_id and p_expected_generation = state.generation - 1 then
+    select t.recovery_receipt into receipt from app_private.sync_device_transfers t
+      where (t.business_id,t.generation,t.target_device_id,t.previous_device_id,t.actor_user_id,
+        t.frontier,t.recovery_snapshot_id,t.lost_device_confirmed) =
+        (p_business_id,state.generation,p_device_id,p_confirmed_previous_device,actor,
+          p_expected_frontier,p_snapshot_id,true);
+    if found then return receipt; end if;
   end if;
+  if not exists (
+    select from app_private.sync_snapshots s
+    where (s.id,s.business_id,s.device_id,s.generation,s.frontier) =
+      (p_snapshot_id,p_business_id,p_device_id,p_expected_generation,p_expected_frontier)
+      and s.delivered_ordinal = s.row_count and s.expires_at > clock_timestamp()
+  ) then raise exception 'Complete verified recovery snapshot required' using errcode = '42501'; end if;
   if state.generation is distinct from p_expected_generation
     or state.latest_revision is distinct from p_expected_frontier then
     raise exception 'Download the current business snapshot before replacing billing' using errcode = '40001';
@@ -104,13 +110,21 @@ begin
   update app_private.business_sync_state
     set active_device_id = p_device_id, generation = state.generation + 1
     where business_id = p_business_id;
+  -- Reserve both streams in this transaction. The client can persist the exact
+  -- ranges before it switches the restored workspace into offline billing mode.
+  receipt := jsonb_build_object('schemaVersion',1,'businessId',p_business_id,'deviceId',p_device_id,
+    'generation',(state.generation+1)::text,'frontier',p_expected_frontier::text);
+  receipt := receipt || jsonb_build_object('invoiceRange', public.reserve_sync_document_numbers_v1(
+    p_business_id,p_device_id,state.generation+1,gen_random_uuid(),'invoice',64));
+  receipt := receipt || jsonb_build_object('purchaseRange', public.reserve_sync_document_numbers_v1(
+    p_business_id,p_device_id,state.generation+1,gen_random_uuid(),'purchase',64));
   insert into app_private.sync_device_transfers(business_id,generation,previous_device_id,target_device_id,
-    actor_user_id,frontier,lost_device_confirmed)
-  values(p_business_id,state.generation+1,p_confirmed_previous_device,p_device_id,actor,p_expected_frontier,true);
+    actor_user_id,frontier,lost_device_confirmed,recovery_snapshot_id,recovery_receipt)
+  values(p_business_id,state.generation+1,p_confirmed_previous_device,p_device_id,actor,p_expected_frontier,true,
+    p_snapshot_id,receipt);
   delete from app_private.billing_recovery_permits p where p.transaction_id = pg_current_xact_id();
 
-  return jsonb_build_object('businessId',p_business_id,'deviceId',p_device_id,
-    'generation',(state.generation+1)::text,'frontier',p_expected_frontier::text);
+  return receipt;
 end;
 $$;
 revoke all on function app_private.replace_recovered_billing_device(uuid,uuid,uuid,bigint,bigint,uuid)

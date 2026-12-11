@@ -7,8 +7,10 @@ for replacing the billing installation of a recovered business. It
 requires a verified owner session, a fully delivered snapshot at the
 current revision, and explicit confirmation of the previous device. It
 moves the billing generation atomically, preserves existing reservations
-and claims, and records the transfer for idempotent retry. Worker roles
-cannot execute the operation.
+and claims, and allocates both initial number ranges in the same transaction.
+It returns the same receipt and ranges when the installation retries the
+same handoff, including after the snapshot is cleaned up. Worker roles
+cannot execute the operation. Production has not applied this migration.
 
 The rollback-only enrollment suite passed on disposable local PostgreSQL
 and against the live Neon schema. Each of two synthetic owners posted an
@@ -16,8 +18,19 @@ invoice, downloaded the business on a different registration, transferred
 billing, and posted at the first safe number beyond all prior reservations.
 The original number stayed intact and retry returned the same receipt with
 exactly one new invoice. The old device could not reserve again, and the
-replacement could not reuse the old device's range. The Neon rehearsal
-rolled back the migration and all fixtures.
+replacement could not reuse the old device's range. The old installation
+could not submit a previously unsubmitted number after the handoff. The
+range-allocation failure test preserved the previous writer. The Neon
+rehearsal rolled back the migration and all fixtures.
+
+The local recovery projector now handles posted credit invoices for
+services with captured line names and SKU, plus the corresponding journal.
+The file-backed SQLite test reopens the account database and verifies the
+original number, item snapshot and customer receivable. A wrong journal
+customer blocks the whole projection. The recovery creates no outbox intent.
+Jest passed 613 tests, with a separate rerun of the recovery suite after
+indexing journal lines in memory. Expo lint, typecheck, web export, the
+SQLite schema checks and the isolated production-sync SQL suite passed.
 
 Build 6 remains the signed read-only recovery APK. Next implement and verify
 the full account-scoped SQLite projection for financial documents, stock,

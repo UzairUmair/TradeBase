@@ -183,6 +183,63 @@ test('financial document shapes and unsupported operations remain staged and can
   expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 8 });
 });
 
+test('recovery preserves a credit service invoice, captured line name, and receivable without replaying the invoice', async () => {
+  const fixture = capitalSnapshot();
+  const business_id = scope.businessId;
+  const date = '2026-12-08';
+  const customer = uuid(), warehouse = uuid(), service = uuid(), unit = uuid();
+  const document = uuid(), operation = uuid(), journal = uuid();
+  const rows = [
+    ...fixture.changes,
+    ['ledger_accounts', { business_id, key: 'accounts_receivable' }],
+    ['ledger_accounts', { business_id, key: 'service_revenue' }],
+    ['ledger_accounts', { business_id, key: 'sales_tax_payable' }],
+    ['customers', { id: customer, business_id, name: 'Customer', code: 'C1', contact_person: '', phone: '', email: '',
+      address: '', city: '', notes: '', category_id: null, archived_at: null, created_at: now, updated_at: now,
+      credit_limit_minor: 0, credit_days: 0, version: 1, is_walk_in: false }],
+    ['warehouses', { id: warehouse, business_id, name: 'Main', address: '', city: '', created_at: now, archived_at: null, is_default: true }],
+    ['units', { id: unit, business_id, name: 'Each', short_name: 'ea', archived_at: null }],
+    ['catalog_items', { id: service, business_id, unit_id: unit, kind: 'service', name: 'Renamed Service', sku: 'NEW', barcode: '',
+      description: '', category_id: null, image_uri: null, archived_at: null, created_at: now, updated_at: now,
+      purchase_price_minor: 0, retail_price_minor: 1200, wholesale_price_minor: 0, minimum_price_minor: 0, tax_rate_bps: 500,
+      low_stock_milli: 0, version: 1, tracks_inventory: false }],
+    ['financial_documents', { id: document, business_id, operation_id: operation, kind: 'invoice', party_type: 'customer', party_id: customer,
+      warehouse_id: warehouse, state: 'posted', original_id: null, transaction_date: date, captured_at: now, snapshot_status: 'captured',
+      document_number: 'INV-000065', gross_minor: 1200, item_discount_minor: 200, document_discount_minor: 0, subtotal_minor: 1000,
+      tax_minor: 50, shipping_minor: 0, charges_minor: 0, charge_tax_minor: 0, total_minor: 1050 }],
+    ['financial_document_items', { id: uuid(), business_id, document_id: document, catalog_item_id: service, original_item_id: null,
+      catalog_snapshot: { id: service, kind: 'service', name: 'Original Service', sku: 'OLD' }, snapshot_status: 'captured',
+      quantity_milli: 1000, unit_price_minor: 1200, gross_minor: 1200, item_discount_minor: 200, document_discount_minor: 0,
+      subtotal_minor: 1000, tax_rate_bps: 500, tax_inclusive: false, tax_minor: 50, cost_minor: 0, landed_charges_minor: 0, restock: false, total_minor: 1050 }],
+    ['journal_entries', { id: journal, business_id, operation_id: operation, transaction_date: date, source_type: 'invoice',
+      state: 'posted', reversal_of_id: null, entry_number: 'JRN-000002', created_at: now }],
+    ...[
+      ['accounts_receivable', 1050, 0, 'customer', customer], ['service_revenue', 0, 1000, null, null], ['sales_tax_payable', 0, 50, null, null],
+    ].map(([account_key, debit_minor, credit_minor, party_type, party_id]) => ['journal_lines', { id: uuid(), business_id,
+      journal_entry_id: journal, account_key, financial_account_id: null, debit_minor, credit_minor, party_type, party_id }]),
+  ];
+  const bad = structuredClone(rows);
+  bad.find(([table, row]) => table === 'journal_lines' && row.account_key === 'accounts_receivable')[1].party_id = uuid();
+  const store = createDownloadStore(scope);
+  await store.applyPage(page(bad));
+  const recovery = createBusinessRecovery(scope);
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['invoice_journal_mismatch'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM invoices'))).toEqual([]);
+  await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
+  await store.applyPage(page(rows));
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  expect(await createBusinessRecovery(scope).verifyReady()).toMatchObject({ writable: false, projected: true });
+  expect(await read(tx => tx.getAllAsync('SELECT id, invoice_number, total_minor FROM invoices')))
+    .toEqual([{ id: document, invoice_number: 'INV-000065', total_minor: 1050 }]);
+  expect(await read(tx => tx.getFirstAsync('SELECT description_snapshot, sku_snapshot FROM invoice_items WHERE invoice_id=?', document)))
+    .toEqual({ description_snapshot: 'Original Service', sku_snapshot: 'OLD' });
+  expect(await read(tx => tx.getFirstAsync('SELECT party_id, debit_minor FROM journal_lines WHERE party_type=?', 'customer')))
+    .toEqual({ party_id: customer, debit_minor: 1050 });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+});
+
 test('partially recovered business cannot be selected or receive local postings after restart', async () => {
   const { switchBusiness } = require('@/services/businessService');
   const { recordOwnerContribution } = require('@/services/capitalService');

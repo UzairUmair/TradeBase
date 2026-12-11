@@ -60,9 +60,68 @@ const MASTER_COLUMNS: Record<string, { texts: string[]; numbers?: string[]; null
 };
 const EVIDENCE_TABLES = new Set(['business_members']);
 
+function planServiceInvoices(
+  scope: DownloadScope, currency: string, rows: (table: string) => Row[],
+  add: (table: string, row: Record<string, Value>) => void,
+) {
+  const invoices = new Map<string, { id: string; customer: string; transactionDate: string; total: number; net: number; tax: number }>();
+  const items = new Map<string, Row[]>();
+  for (const item of rows('financial_document_items')) {
+    const document = id(item, 'document_id');
+    const lines = items.get(document) ?? [];
+    lines.push(item);
+    items.set(document, lines);
+  }
+  const customers = new Set(rows('customers').map(row => row.id));
+  const warehouses = new Set(rows('warehouses').map(row => row.id));
+  const catalog = new Map(rows('catalog_items').map(row => [row.id, row.kind]));
+  for (const row of rows('financial_documents')) {
+    if (row.kind !== 'invoice' || row.state !== 'posted' || row.snapshot_status !== 'captured' || row.original_id !== null || row.party_type !== 'customer') {
+      unsupported('unsupported_projection:financial_documents');
+    }
+    const document = id(row), operation = id(row, 'operation_id');
+    const customer = id(row, 'party_id'), warehouse = id(row, 'warehouse_id');
+    const lines = items.get(document) ?? unsupported('missing_invoice_lines');
+    if (!customers.has(customer) || !warehouses.has(warehouse) || invoices.has(operation)) {
+      unsupported('invalid_invoice_projection_references');
+    }
+    const transactionDate = date(row, 'transaction_date');
+    const capturedAt = timestamp(row, 'captured_at');
+    const number = text(row, 'document_number', false);
+    const gross = integer(row, 'gross_minor'), discount = integer(row, 'item_discount_minor');
+    const net = integer(row, 'subtotal_minor'), tax = integer(row, 'tax_minor'), total = integer(row, 'total_minor', 1);
+    if (['document_discount_minor', 'shipping_minor', 'charges_minor', 'charge_tax_minor'].some(key => integer(row, key) !== 0)) {
+      unsupported('unsupported_invoice_charges');
+    }
+    add('operations', { id: operation, business_id: scope.businessId, operation_type: 'server.invoice_import', entity_type: 'invoice', entity_id: document, state: 'completed', result_json: null, created_at: capturedAt, completed_at: null });
+    add('invoices', { id: document, business_id: scope.businessId, invoice_number: number, customer_id: customer, warehouse_id: warehouse, operation_id: operation, currency_code: currency, transaction_date: transactionDate, due_date: transactionDate, state: 'finalized', subtotal_minor: gross, item_discount_minor: discount, document_discount_minor: 0, tax_minor: tax, shipping_minor: 0, charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: capturedAt, archived_at: null });
+    const sums = { gross: 0n, discount: 0n, net: 0n, tax: 0n, total: 0n };
+    for (const line of lines) {
+      const item = id(line, 'catalog_item_id'), snapshot = jsonObject(line.catalog_snapshot);
+      const grossMinor = integer(line, 'gross_minor'), discountMinor = integer(line, 'item_discount_minor');
+      const taxable = integer(line, 'subtotal_minor'), taxMinor = integer(line, 'tax_minor'), lineTotal = integer(line, 'total_minor');
+      const taxInclusive = flag(line, 'tax_inclusive'), taxRate = integer(line, 'tax_rate_bps');
+      if (snapshot.id !== item || snapshot.kind !== 'service' || catalog.get(item) !== 'service' || line.snapshot_status !== 'captured' ||
+        line.original_item_id !== null || line.restock !== false || line.cost_minor !== 0 || line.document_discount_minor !== 0 || line.landed_charges_minor !== 0 ||
+        taxRate > 10000 || discountMinor > grossMinor || grossMinor - discountMinor !== taxable + (taxInclusive ? taxMinor : 0) || taxable + taxMinor !== lineTotal) {
+        unsupported('unsupported_service_invoice_line');
+      }
+      sums.gross += BigInt(grossMinor); sums.discount += BigInt(discountMinor); sums.net += BigInt(taxable); sums.tax += BigInt(taxMinor); sums.total += BigInt(lineTotal);
+      add('invoice_items', { id: id(line), business_id: scope.businessId, invoice_id: document, catalog_item_id: item, item_type: 'service', description_snapshot: text(snapshot, 'name', false), sku_snapshot: nullableText(snapshot, 'sku') ?? '', quantity_milli: integer(line, 'quantity_milli', 1), unit_price_minor: integer(line, 'unit_price_minor'), gross_minor: grossMinor, discount_minor: discountMinor, document_discount_minor: 0, taxable_minor: taxable, tax_rate_bps: taxRate, tax_minor: taxMinor, total_minor: lineTotal, cost_minor: 0, tax_inclusive: taxInclusive });
+    }
+    if (sums.gross !== BigInt(gross) || sums.discount !== BigInt(discount) || sums.net !== BigInt(net) || sums.tax !== BigInt(tax) || sums.total !== BigInt(total)) {
+      unsupported('invoice_projection_total_mismatch');
+    }
+    invoices.set(operation, { id: document, customer, transactionDate, total, net, tax });
+    items.delete(document);
+  }
+  if (items.size) unsupported('orphan_invoice_line');
+  return invoices;
+}
+
 /**
- * Deliberately narrow: master data plus setup / owner capital journals. Server
- * financial_documents are NOT local invoices; unknown histories fail closed.
+ * Project master data, owner capital and a verified slice of service invoices.
+ * Other financial histories stay staged until their effects can be reconciled.
  * All inserts are planned before writing and retain the production triggers.
  */
 function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
@@ -76,7 +135,7 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     rows.push(row); grouped.set(record.table_name, rows);
   }
   const rows = (table: string) => grouped.get(table) ?? [];
-  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'journal_entries', 'journal_lines', 'accounting_periods', ...EVIDENCE_TABLES]);
+  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'financial_documents', 'financial_document_items', 'journal_entries', 'journal_lines', 'accounting_periods', ...EVIDENCE_TABLES]);
   for (const [table, records] of grouped) if (records.length && !supported.has(table)) unsupported(`unsupported_projection:${table}`);
   if (rows('businesses').length !== 1) unsupported('single_business_required');
   const business = rows('businesses')[0];
@@ -137,17 +196,46 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     add('chart_of_accounts', { id: cashLedgerId(accountId), business_id: scope.businessId, code: `F:${accountId}`, name: text(row, 'name', false), account_type: 'asset', normal_side: 'debit', system_key: `financial:${accountId}` });
     add('financial_accounts', { id: accountId, business_id: scope.businessId, name: text(row, 'name', false), account_type: type, currency_code: currency, ledger_account_id: cashLedgerId(accountId), is_default: defaultAccount === accountId ? 1 : 0, created_at: timestamp(row, 'created_at'), updated_at: timestamp(row, 'updated_at'), archived_at: nullableText(row, 'archived_at') });
   }
+  const invoices = planServiceInvoices(scope, currency, rows, add);
   const journals = new Map<string, Row>();
   const lines = rows('journal_lines');
+  const linesByJournal = new Map<string, Row[]>();
+  for (const line of lines) {
+    const journalId = id(line, 'journal_entry_id');
+    const linked = linesByJournal.get(journalId) ?? [];
+    linked.push(line);
+    linesByJournal.set(journalId, linked);
+  }
   const operationIds = new Set<string>();
   for (const row of rows('journal_entries')) {
     const journalId = id(row), operationId = id(row, 'operation_id');
     const command = text(row, 'source_type');
-    if (!['owner_contribution', 'owner_withdrawal'].includes(command) || row.state !== 'posted' || row.reversal_of_id !== null || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
+    const invoice = invoices.get(operationId);
+    if (row.state !== 'posted' || row.reversal_of_id !== null || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
     journals.set(journalId, row);
     operationIds.add(operationId);
     const transactionDate = date(row, 'transaction_date');
-    const journalLines = lines.filter(line => line.journal_entry_id === journalId);
+    const journalLines = linesByJournal.get(journalId) ?? [];
+    if (invoice) {
+      if (command !== 'invoice' || transactionDate !== invoice.transactionDate) unsupported('invoice_journal_mismatch');
+      let receivable = 0n, revenue = 0n, tax = 0n;
+      for (const line of journalLines) {
+        const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
+        if (!ledgerKeys.has(key) || line.financial_account_id !== null || (debit > 0) === (credit > 0)) unsupported('invoice_journal_mismatch');
+        if (key === 'accounts_receivable' && credit === 0 && line.party_type === 'customer' && line.party_id === invoice.customer) {
+          receivable += BigInt(debit);
+        } else if (debit === 0 && line.party_type === null && line.party_id === null && key === 'service_revenue') {
+          revenue += BigInt(credit);
+        } else if (debit === 0 && line.party_type === null && line.party_id === null && key === 'sales_tax_payable') {
+          tax += BigInt(credit);
+        } else unsupported('invoice_journal_mismatch');
+      }
+      if (receivable !== BigInt(invoice.total) || revenue !== BigInt(invoice.net) || tax !== BigInt(invoice.tax)) unsupported('invoice_journal_mismatch');
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: 'invoice', source_id: invoice.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      invoices.delete(operationId);
+      continue;
+    }
+    if (!['owner_contribution', 'owner_withdrawal'].includes(command)) unsupported('unsupported_capital_journal');
     if (journalLines.length !== 2) unsupported('capital_journal_requires_two_lines');
     const cash = journalLines.find(line => line.account_key === 'cash') ?? unsupported('capital_cash_line_missing');
     const accountId = id(cash, 'financial_account_id');
@@ -171,10 +259,11 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
     add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.journal_import', entity_type: 'journal', entity_id: journalId, state: 'completed', result_json: null, created_at: timestamp(row, 'created_at'), completed_at: null });
     add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: text(row, 'source_type'), source_id: operationId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
   }
+  if (invoices.size) unsupported('missing_invoice_journal');
   for (const line of lines) {
     if (!journals.has(id(line, 'journal_entry_id'))) unsupported('orphan_capital_line');
     const key = text(line, 'account_key');
-    add('journal_lines', { id: id(line), business_id: scope.businessId, journal_entry_id: id(line, 'journal_entry_id'), account_id: key === 'cash' ? cashLedgerId(id(line, 'financial_account_id')) : ledgerId(scope.businessId, key), debit_minor: integer(line, 'debit_minor'), credit_minor: integer(line, 'credit_minor'), party_type: null, party_id: null, memo: '' });
+    add('journal_lines', { id: id(line), business_id: scope.businessId, journal_entry_id: id(line, 'journal_entry_id'), account_id: key === 'cash' ? cashLedgerId(id(line, 'financial_account_id')) : ledgerId(scope.businessId, key), debit_minor: integer(line, 'debit_minor'), credit_minor: integer(line, 'credit_minor'), party_type: nullableText(line, 'party_type'), party_id: nullableText(line, 'party_id'), memo: '' });
   }
   for (const row of settings) {
     const key = text(row, 'key', false);
