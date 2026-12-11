@@ -295,3 +295,21 @@ On this documentation pass no native build, device installation, cloud build, si
 - [React Native 0.88 AppState](https://reactnative.dev/docs/0.88/appstate)
 - [Local native compilation](https://docs.expo.dev/guides/local-app-development/)
 - [Preview build profiles](https://docs.expo.dev/build/eas-json/)
+# Neon pilot Android upgrade
+
+The internal Android APK from `2d19e7d` uses the deployed Cloudflare pilot
+endpoint. Build code 5 upgraded build code 4 with `adb install -r` on the
+API 36 emulator. Android reported a successful cold launch and the app
+remained the resumed activity. The phone acceptance test is pending.
+
+| Check | Result |
+| --- | --- |
+| Artifact | `%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-neon-pilot-2d19e7d.apk` |
+| App | `app.tradebase.mobile` 0.1.0, version code 5 |
+| Architectures | `arm64-v8a`, `x86_64` |
+| Size | 68,029,030 bytes |
+| APK SHA-256 | `fd033c7adf2e9feff0ea982e39151f34b2046412d09b889b86ff2894aa9ba8fa` |
+| Signing | Same internal Android Debug SHA-256 certificate as build 4 |
+| Bundle | Worker origin verified in the packaged Hermes bundle. Credential-pattern scan passed. |
+| Hosted Worker | `7cd1d2cf-349f-4a04-b011-9442ef73eb6a` |
+| Database | Isolated `tradebase-migration-pilot` branch, baseline through 046 plus Neon session, RPC and file SQL |

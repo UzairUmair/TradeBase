@@ -24,14 +24,25 @@ verified missing bearer, unsupported operation, and logged-out session denial.
 The Worker also exchanged a real Firebase email/password token for the
 expected canonical account in an isolated synthetic fixture. The earlier
 exchange failure was resolved by opting into redirect rejection in the Worker
-runtime. Current tested Worker version is `7841ef2b-5d74-4aef-bca2-354e6d593c76`.
+runtime. The deployed Worker version after configuring the pilot identity is
+`7cd1d2cf-349f-4a04-b011-9442ef73eb6a`.
 Separately, a hosted synthetic PDF passed upload, duplicate rejection,
 finalization, SHA-256 comparison and cross-account denial. The hosted SQL
 fixture also passed enrolled-device file authorization and finalization.
 The public Worker endpoint also passed synthetic pilot enrollment, financial
 initialization, exact receipt replay and stable invoice range reservation.
-Source data import, mobile file delivery, recovery and Android cutover remain
-pending. No production account has been activated on the Neon pilot branch.
+The designated tester's canonical account was copied by Firebase UID after
+verifying the active source mapping and zero owned businesses or active
+memberships. Its Worker session can attest for enrollment. The phone must
+still create its pilot workspace and report its installation for approval.
+Source data import for other accounts, mobile file delivery, recovery and
+Android cutover remain pending.
+
+The signed version-code-5 pilot APK built from `2d19e7d` upgraded and cold
+launched on the API 36 emulator. See [native verification](NATIVE_VERIFICATION.md)
+for artifact and backend versions. The designated tester's physical phone
+still needs to sign in, create the workspace and complete enrollment before
+the offline invoice test.
 Keep the existing deployment available during migration. Acceptance requires an
 installed phone to save an offline invoice, reopen, reconnect and produce one
 cloud receipt with the original number.
