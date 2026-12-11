@@ -95,6 +95,29 @@ test('does not return bytes or finalize if R2 checksum metadata differs', async 
   assert.deepEqual(calls, []);
 });
 
+test('verifies bytes for imported attachments without a native R2 SHA-256', async () => {
+  const { env, access, calls } = fixture();
+  const imported = { ...grant, bucket_id: 'tradebase-attachments', object_path: `${business}/customers/${business}/${attachment}` };
+  access.attachmentDownloadGrant = async () => imported;
+  let bytes = content;
+  env.TRADEBASE_FILES.get = async key => {
+    assert.equal(key, imported.object_path);
+    return { size: content.length, httpMetadata: { contentType: imported.mime_type }, body: new Response(bytes).body };
+  };
+  const response = await handleFiles(request('download'), env, access);
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content);
+  for (const wrong of [new Uint8Array(content.length), new Uint8Array(content.length + 1)]) {
+    bytes = wrong;
+    assert.equal((await handleFiles(request('download'), env, access)).status, 502);
+  }
+  bytes = content;
+  let checks = 0;
+  access.attachmentDownloadGrant = async () => ++checks === 1 ? imported : null;
+  assert.equal((await handleFiles(request('download'), env, access)).status, 403);
+  assert.deepEqual(calls, []);
+});
+
 test('metadata reservations and mutations carry a complete bounded device scope', async () => {
   const { env, access } = fixture();
   const calls = [];

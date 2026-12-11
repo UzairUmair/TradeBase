@@ -181,7 +181,17 @@ export async function handleFiles(request, env, access) {
   if (!grant) return failure(403, 'attachment_unavailable');
   const object = finalizing ? await bucket.head(grant.path) : await bucket.get(grant.path);
   if (!object) return failure(404, 'attachment_bytes_unavailable');
-  if (!objectMatches(object, grant)) {
+  let body = object.body;
+  const verifyImportedBytes = !finalizing && legacyKey.test(grant.path)
+    && object.size === grant.size && object.httpMetadata?.contentType === grant.mime
+    && object.checksums?.sha256 == null;
+  if (verifyImportedBytes) {
+    const bytes = await readBounded({ body, headers: new Headers(), signal: request.signal }, grant.size);
+    if (!bytes || bytes.length !== grant.size || hex(await crypto.subtle.digest('SHA-256', bytes)) !== grant.sha) {
+      return failure(502, 'attachment_integrity_failed');
+    }
+    body = bytes;
+  } else if (!objectMatches(object, grant)) {
     await object.body?.cancel();
     return failure(502, 'attachment_integrity_failed');
   }
@@ -190,11 +200,11 @@ export async function handleFiles(request, env, access) {
     return new Response(null, { status: 204, headers: privateHeaders });
   }
   if (JSON.stringify(await authorize()) !== JSON.stringify(grant)) {
-    await object.body.cancel();
+    if (body instanceof ReadableStream) await body.cancel();
     return failure(403, 'attachment_unavailable');
   }
   const filename = grant.name.replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 180) || 'attachment';
-  return new Response(object.body, {
+  return new Response(body, {
     headers: {
       ...privateHeaders,
       'Content-Type': grant.mime,

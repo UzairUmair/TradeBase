@@ -2,6 +2,38 @@
 
 ## Neon and Cloudflare migration preparation
 
+A consistent source snapshot from the Supabase SQL Editor was imported
+atomically into the primary Neon branch on 11 December 2026. All 43 imported
+relations matched the source snapshot, including 8 account IDs, 5 Firebase
+mappings, 15 businesses, 17 membership rows, 18 financial documents, 96
+journal lines and 1 attachment metadata row. All 5 invoice numbers were
+retained. The import verified posted journal balance, preserved existing
+financial sequences and feed cursors, and copied no Supabase credentials or
+sessions. PostgreSQL foreign keys remained enforced during import.
+
+The original attachment was copied into private R2 under its unchanged
+object key. The source bytes and R2 readback both matched the recorded length
+and SHA-256. The Worker candidate verifies the full bytes for legacy objects
+that lack a native R2 SHA-256, then rechecks download authorization. The
+export and guarded importer are under `cloud/neon`. Customer data and object
+bytes are kept in local application data outside the repository.
+The imported attachment's business has no active member with a verified
+Firebase mapping, so authenticated app retrieval cannot yet be exercised
+for this object. The R2 readback and the Worker authorization tests passed.
+The exporter and importer also passed a synthetic PostgreSQL rehearsal
+that verified rollback left the target empty.
+
+This production copy is an unactivated snapshot. The source and pilot must
+be reconciled again at cutover. Four active source businesses have owners
+without a verified Firebase mapping. The active Neon pilot has four
+additional business IDs, three device records, five number reservations
+and three sync receipts. Its one shared Firebase identity has the same
+canonical UUID, and no business IDs overlap. Route the Worker to production
+only after safely preserving pilot device/number authority, resolving
+unmapped owners, and fencing and reconciling old writes. Existing financial
+history also needs an enrollment path beyond the first-installation rule for
+empty Worker-created businesses. Production enrollment remains closed.
+
 The app build now requires `EXPO_PUBLIC_TRADEBASE_WORKER_URL` for cloud
 access. It ignores legacy Supabase build settings. The previously persisted
 account origin is retained as a SQLite and credential namespace. The Expo
@@ -14,11 +46,8 @@ The primary Neon `production` branch (`br-holy-morning-bifczdtf`) now has
 the bootstrap, migrations 001–046, and Neon session, RPC, file, enrollment
 and recovery SQL. A rollback-only rehearsal passed before the atomic
 deployment. A separate connection confirmed the schema after commit.
-Production enrollment remains closed, with zero account mappings and
-businesses at schema deployment. The Cloudflare Worker still serves the
-existing isolated pilot branch and private R2 bucket. Account and history
-import, file checksum reconciliation, and the old writer cutover need to be
-verified before moving traffic to the primary branch.
+The Cloudflare Worker still serves the existing isolated pilot branch and
+private R2 bucket.
 
 On 11 December 2026, the Supabase dashboard returned 5 active Firebase
 identity mappings, 0 revoked mappings, 15 businesses, 15 active memberships,
