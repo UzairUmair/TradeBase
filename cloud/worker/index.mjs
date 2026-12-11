@@ -56,6 +56,13 @@ function makeAccess(env, hash) {
       const [row] = await sql`select tradebase_api.invoke_worker_rpc(decode(${hash}, 'hex'), ${operation}, ${JSON.stringify(args)}::jsonb) as result`;
       return row.result;
     },
+    async recoverySnapshot({ businessId, registrationId, requestId, snapshotId, cursor, limit }) {
+      const sql = database(env, 'RUNTIME_DATABASE_URL');
+      const [row] = await sql`select tradebase_api.read_recovery_snapshot(decode(${hash}, 'hex'),
+        ${businessId}::uuid, ${registrationId}::uuid, ${requestId}::uuid, ${snapshotId}::uuid,
+        ${cursor}::text, ${limit}::integer) as result`;
+      return row.result;
+    },
     async attachmentUploadGrant(path, scope) {
       const sql = database(env, 'FILES_DATABASE_URL');
       const [row] = await sql`select * from tradebase_api.attachment_upload_grant(decode(${hash}, 'hex'), ${path},
@@ -116,6 +123,7 @@ function safeError(error) {
     case '23514':
     case '40001': return [409, 'conflict'];
     case '0A000': return [404, 'operation_not_supported'];
+    case '54000': return [413, 'capacity_limit'];
     default: return [503, 'service_unavailable'];
   }
 }
@@ -153,6 +161,18 @@ export function createWorker({ verify = verifyFirebaseIdentity, issue = issueSes
         }
         if (!workerToken.test(bearer ?? '')) throw new RequestError(401, 'session_required');
         const access = accessFor(env, await hashToken(bearer));
+        if (url.pathname === '/recovery/v1/snapshot' && request.method === 'POST' && !url.search) {
+          const body = await readObject(request, 2048);
+          const { businessId, registrationId, requestId, snapshotId = null, cursor = '0', limit = 50 } = body;
+          const fields = ['businessId', 'registrationId', 'requestId', 'snapshotId', 'cursor', 'limit'];
+          if (Object.keys(body).some(key => !fields.includes(key))
+            || ![businessId, registrationId, requestId].every(id => typeof id === 'string' && uuid.test(id))
+            || (snapshotId !== null && (typeof snapshotId !== 'string' || !uuid.test(snapshotId)))
+            || typeof cursor !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(cursor)
+            || (snapshotId === null && cursor !== '0')
+            || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new RequestError(400, 'invalid_request');
+          return json(200, await access.recoverySnapshot({ businessId, registrationId, requestId, snapshotId, cursor, limit }));
+        }
         const fileResponse = await files(request, env, access);
         if (fileResponse) {
           const response = new Response(fileResponse.body, fileResponse);

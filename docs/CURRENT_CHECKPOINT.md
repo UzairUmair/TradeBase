@@ -2,6 +2,35 @@
 
 ## Neon and Cloudflare migration preparation
 
+On 11 December 2026, the Supabase dashboard returned 5 active Firebase
+identity mappings, 0 revoked mappings, 15 businesses, 15 active memberships,
+18 financial documents, 0 sync command receipts and 1 Storage object. The
+Neon pilot branch independently returned 8 active mappings, 4 businesses and
+0 financial documents. These aggregate counts do not establish account
+equivalence. The source still has financial history to preserve. Before
+general rollout, capture and reconcile source and destination by stable IDs,
+verify references and file checksums, and fence older writers for each
+migrated business before enabling it on the replacement backend.
+
+The second-installation recovery candidate adds a bounded authenticated
+snapshot route for initialized, Worker-origin businesses. Each reader uses
+its own session and installation ID. The read authorization exists only
+inside the snapshot transaction. Disposable PostgreSQL and rollback-only
+hosted Neon fixtures cover a separate sign-in, pinned-page resume,
+cross-business denial, capacity limits, billing-transfer denial and
+number-reservation denial. The candidate has no installed app entry point.
+The current deployment still runs automatic first-device enrollment for
+mapped accounts. General cutover, app recovery, and a successful controlled
+writer handoff remain pending. Only the Android emulator was attached for
+this checkpoint.
+
+The SQLite/loopback pilot regression also passed on this checkpoint. An
+offline invoice survived database reopen, reconnect woke the scheduler, and
+a simulated lost cloud response was reconciled to the original receipt.
+Both posted document numbers matched their local assignments. This exercised
+disposable PostgreSQL through the application scheduler and did not use two
+physical phones.
+
 The hosted replacement targets Neon PostgreSQL, a Cloudflare Worker and private
 R2 object storage. Firebase remains the sign-in provider and SQLite remains
 the mobile store for offline financial posting and its durable outbox.

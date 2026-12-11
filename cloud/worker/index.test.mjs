@@ -17,6 +17,28 @@ const account = '2145ed1d-1a42-4484-8f34-57a7af2b4efa';
 const root = 'https://example.test';
 const sessionToken = 'a'.repeat(64);
 
+test('recovery snapshot accepts only bounded session-scoped reads', async () => {
+  const input = { businessId: account, registrationId: account, requestId: account };
+  const calls = [];
+  const worker = createWorker({ accessFor: (_, hash) => ({
+    async recoverySnapshot(args) {
+      assert.notEqual(hash, sessionToken);
+      calls.push(args);
+      return { snapshotId: account };
+    },
+  }) });
+  const posting = (args, authenticated = true) => worker.fetch(new Request(root + '/recovery/v1/snapshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(authenticated ? { Authorization: `Bearer ${sessionToken}` } : {}) },
+    body: JSON.stringify(args),
+  }), {});
+  assert.equal((await posting(input, false)).status, 401);
+  assert.equal((await posting({ ...input, limit: 201 })).status, 400);
+  assert.equal((await posting({ ...input, cursor: '1' })).status, 400);
+  assert.equal((await posting(input)).status, 200);
+  assert.deepEqual(calls, [{ ...input, snapshotId: null, cursor: '0', limit: 50 }]);
+});
+
 test('exchanges verified Firebase identity for a hashed application session', async () => {
   const worker = createWorker({
     verify: async token => {

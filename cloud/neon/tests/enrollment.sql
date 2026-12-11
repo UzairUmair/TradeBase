@@ -12,6 +12,12 @@ declare
   device uuid;
   kind text;
   deadline timestamptz;
+  recovery_token bytea;
+  recovery_registration uuid;
+  recovery_request uuid;
+  recovery_device uuid;
+  recovery_snapshot uuid;
+  other_business uuid;
   pos integer;
 begin
   if current_database() not like 'tradebase_test_%' then
@@ -99,6 +105,58 @@ begin
     response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_eligibility_v1',
       jsonb_build_object('p_business_id',business,'p_device_id',device,'p_device_generation',1));
     if response->>'eligible' is distinct from 'true' then raise exception 'Active installation expired with intake'; end if;
+    reset role;
+    recovery_token := decode(repeat(lpad((pos+2)::text,2,'0'),32),'hex');
+    recovery_registration := gen_random_uuid();
+    recovery_request := gen_random_uuid();
+    set local role tradebase_session_api;
+    perform tradebase_api.issue_enrollment_session(subject,recovery_token,clock_timestamp()+interval '10 minutes',false,null);
+    reset role;
+    set local role tradebase_runtime_api;
+    response := tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
+      recovery_request,null,'0',1);
+    recovery_device := (response->>'deviceId')::uuid;
+    recovery_snapshot := (response->>'snapshotId')::uuid;
+    if recovery_device is null or recovery_device=device or recovery_snapshot is null then
+      raise exception 'Recovery did not use a separate device';
+    end if;
+    response := tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
+      recovery_request,recovery_snapshot,response->>'nextCursor',1);
+    if response->>'snapshotId' is distinct from recovery_snapshot::text
+      or nullif(current_setting('tradebase.worker_claims',true),'') is not null then
+      raise exception 'Recovery resume or authorization cleanup failed';
+    end if;
+    begin
+      perform tradebase_api.invoke_worker_rpc(recovery_token,'rpc/transfer_sync_device',
+        jsonb_build_object('p_business_id',business,'p_target_device_id',recovery_device,
+          'p_expected_generation',1,'p_expected_frontier',response->>'frontier'));
+      raise exception 'Snapshot reader could replace the billing device';
+    exception when insufficient_privilege then null;
+    end;
+    perform tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
+      gen_random_uuid(),null,'0',1);
+    begin
+      perform tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
+        gen_random_uuid(),null,'0',1);
+      raise exception 'Reader created more than two live snapshots';
+    exception when sqlstate '54000' then null;
+    end;
+    begin
+      perform tradebase_api.invoke_worker_rpc(recovery_token,'rpc/reserve_sync_document_numbers_v1',
+        jsonb_build_object('business_id',business,'device_id',recovery_device,'device_generation',1,
+          'request_id',gen_random_uuid(),'document_type','invoice','batch_size',64));
+      raise exception 'Recovery reader received an invoice number range';
+    exception when insufficient_privilege then null;
+    end;
+    if other_business is not null then
+      begin
+        perform tradebase_api.read_recovery_snapshot(recovery_token,other_business,recovery_registration,
+          gen_random_uuid(),null,'0',1);
+        raise exception 'Recovery crossed business memberships';
+      exception when insufficient_privilege then null;
+      end;
+    end if;
+    other_business := business;
     reset role;
     update app_private.sync_financial_pilot_grants g
       set revoked_at=clock_timestamp() where g.business_id=business;
