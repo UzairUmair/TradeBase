@@ -38,10 +38,26 @@ export function parseAccountCloudConfig(env: CloudEnvironment, development = fal
   return parseCloudConfig({ ...env, enabled: env.enabled ?? 'true', allowHosted: env.allowHosted ?? 'true' }, development);
 }
 
-export const cloudConfig = parseAccountCloudConfig({
+type WorkerEnvironment = Pick<CloudEnvironment, 'enabled' | 'allowHosted' | 'workerUrl'>;
+
+/** Application builds require the Worker. The account origin remains a
+ * local namespace for pre-cutover workspace and device state. */
+export function parseWorkerCloudConfig(env: WorkerEnvironment, development = false): CloudConfig {
+  const { enabled, allowHosted, workerUrl } = env;
+  if (enabled === 'false') return { enabled: false, reason: 'Cloud is disabled. Your workspace works locally.' };
+  if (!workerUrl) return { enabled: false, reason: 'The TradeBase cloud endpoint is not configured.' };
+  const config = parseAccountCloudConfig({ enabled, allowHosted, workerUrl }, development);
+  if (config.enabled) {
+    const host = new URL(cloudApiOrigin(config)).hostname.replace(/\.$/, '');
+    if (host === 'supabase.co' || host.endsWith('.supabase.co')) {
+      return { enabled: false, reason: 'The TradeBase cloud endpoint must be a Worker.' };
+    }
+  }
+  return config;
+}
+
+export const cloudConfig = parseWorkerCloudConfig({
   enabled: process.env.EXPO_PUBLIC_CLOUD_ENABLED,
   workerUrl: process.env.EXPO_PUBLIC_TRADEBASE_WORKER_URL || undefined,
-  url: process.env.EXPO_PUBLIC_SUPABASE_URL,
-  key: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,
   allowHosted: process.env.EXPO_PUBLIC_CLOUD_ALLOW_HOSTED,
 }, typeof __DEV__ !== 'undefined' && __DEV__);

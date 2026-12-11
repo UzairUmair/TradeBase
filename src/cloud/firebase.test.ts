@@ -1,5 +1,5 @@
 import { AuthError, CloudAuthClient, type CloudTransport } from './client';
-import { cloudApiOrigin, parseAccountCloudConfig } from './config';
+import { cloudApiOrigin, parseAccountCloudConfig, parseWorkerCloudConfig } from './config';
 import { FirebaseAuthProvider } from './firebase';
 import { memoryStorage } from './storage';
 
@@ -41,7 +41,7 @@ test('verified Firebase sign-in exchanges a canonical UUID and persists only Fir
 
 test('the Worker receives the Firebase exchange and opaque authenticated requests while SQLite keeps its existing scope', async () => {
   const workerUrl = 'https://tradebase-worker.example.invalid';
-  const cloud = parseAccountCloudConfig({ workerUrl });
+  const cloud = parseWorkerCloudConfig({ workerUrl });
   if (!cloud.enabled) throw new Error(cloud.reason);
   const firebaseTransport = jest.fn<ReturnType<CloudTransport>, Parameters<CloudTransport>>(async (url) => {
     if (url.includes('accounts:lookup')) return reply({ users: [{ localId: identity.localId, email: 'synthetic@example.invalid' }] });
@@ -65,6 +65,15 @@ test('the Worker receives the Firebase exchange and opaque authenticated request
   ]);
   expect(transport.mock.calls[1][1]?.headers).toMatchObject({ Authorization: `Bearer ${data.access_token}` });
   expect(parseAccountCloudConfig({ workerUrl: `${workerUrl}/wrong-path`, url: config.supabaseUrl, key: 'sb_publishable_fixture' }).enabled).toBe(false);
+});
+
+test('application configuration requires a real Worker origin and does not use legacy settings', () => {
+  const oldConfig = { url: config.supabaseUrl, key: 'sb_publishable_fixture' };
+  expect(parseWorkerCloudConfig({ ...oldConfig, enabled: 'true' }).enabled).toBe(false);
+  expect(parseWorkerCloudConfig({ workerUrl: config.supabaseUrl }).enabled).toBe(false);
+  expect(parseWorkerCloudConfig({ workerUrl: 'https://legacy.supabase.co.' }).enabled).toBe(false);
+  expect(parseWorkerCloudConfig({ workerUrl: 'https://worker.example.invalid', enabled: 'false' }).enabled).toBe(false);
+  expect(parseWorkerCloudConfig({ workerUrl: 'http://localhost:8787' }, true).enabled).toBe(true);
 });
 
 test('unverified signup exchanges its identity without sending verification', async () => {

@@ -2,6 +2,24 @@
 
 ## Neon and Cloudflare migration preparation
 
+The app build now requires `EXPO_PUBLIC_TRADEBASE_WORKER_URL` for cloud
+access. It ignores legacy Supabase build settings. The previously persisted
+account origin is retained as a SQLite and credential namespace. The Expo
+web export pointed at the deployed Worker and the artifact scan confirmed
+the old publishable key is absent. The Firebase public client key was the
+only scan finding. Jest passed 611 tests, the Worker passed 8 tests, and
+Expo lint and TypeScript checks passed.
+
+The primary Neon `production` branch (`br-holy-morning-bifczdtf`) now has
+the bootstrap, migrations 001–046, and Neon session, RPC, file, enrollment
+and recovery SQL. A rollback-only rehearsal passed before the atomic
+deployment. A separate connection confirmed the schema after commit.
+Production enrollment remains closed, with zero account mappings and
+businesses at schema deployment. The Cloudflare Worker still serves the
+existing isolated pilot branch and private R2 bucket. Account and history
+import, file checksum reconciliation, and the old writer cutover need to be
+verified before moving traffic to the primary branch.
+
 On 11 December 2026, the Supabase dashboard returned 5 active Firebase
 identity mappings, 0 revoked mappings, 15 businesses, 15 active memberships,
 18 financial documents, 0 sync command receipts and 1 Storage object. The
