@@ -1,4 +1,12 @@
 export default {
+  cloudHistory: 'کلاؤڈ ریکارڈ کھولیں',
+  cloudHistoryReadOnly: 'بحال شدہ کلاؤڈ ریکارڈ دیکھیں۔ بلنگ کے لیے تصدیق شدہ آلہ درکار ہے۔',
+  cloudHistoryUnavailable: 'کلاؤڈ ریکارڈ نہیں کھل سکے۔ انٹرنیٹ سے جڑ کر دوبارہ کوشش کریں۔',
+  restoringCloudHistory: 'کاروباری ریکارڈ بحال ہو رہے ہیں…',
+  cloudHistorySections: { customers: 'گاہک', catalog_items: 'مصنوعات اور خدمات', financial_documents: 'انوائسز' },
+  cloudHistoryEmpty: 'دکھانے کے لیے کوئی تصدیق شدہ ریکارڈ نہیں ہے۔',
+  moreCloudHistory: 'اگلا صفحہ',
+  firstCloudHistoryPage: 'پہلا صفحہ',
   retryTitle: 'آئیے سائن ان مکمل کریں۔', retry: 'دوبارہ کوشش کریں', noAccount: 'اکاؤنٹ نہیں ہے؟',
   invalidCredentials: 'ای میل یا پاس ورڈ درست نہیں۔', networkFailure: 'انٹرنیٹ کنکشن چیک کر کے دوبارہ کوشش کریں۔',
   googleCancelled: 'Google سائن ان منسوخ ہو گیا۔ دوبارہ کوشش کر سکتے ہیں۔', popupBlocked: 'TradeBase کے لیے پاپ اپ کی اجازت دے کر دوبارہ کوشش کریں۔',

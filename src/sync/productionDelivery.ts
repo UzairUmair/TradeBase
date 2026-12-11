@@ -160,7 +160,7 @@ export function createProductionDelivery(input: {
   });
 }
 
-async function readReceipt(body: Response['body'], signal: AbortSignal, check: () => void, byteLimit = MAX_RECEIPT_BYTES): Promise<unknown> {
+export async function readReceipt(body: Response['body'], signal: AbortSignal, check: () => void, byteLimit = MAX_RECEIPT_BYTES): Promise<unknown> {
   if (!body || typeof body.getReader !== 'function') throw new SyncFailure('network');
   const reader = body.getReader();
   const cancel = () => { void reader.cancel().catch(() => undefined); };

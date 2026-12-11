@@ -17,6 +17,7 @@ const mockAuth = {
 const mockCompleteGoogleBrowserSession = jest.fn();
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockAuth, cloudEmailCodesEnabled: false, cloudRecoveryCallback: 'http://localhost:8081/cloud/recovery', completeGoogleBrowserSession: mockCompleteGoogleBrowserSession }));
 jest.mock('@/cloud/config', () => ({ cloudConfig: { enabled: true } }));
+jest.mock('@/sync/recoveredBusiness', () => ({ recoverCloudBusiness: jest.fn() }));
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key) => key }) }));
 jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useFocusEffect: (effect) => require('react').useEffect(effect, [effect]), router: { replace: jest.fn(), push: jest.fn() } }));
 jest.mock('react-native', () => ({ View: ({ children }) => require('react').createElement('div', null, children), Platform: { OS: 'web' }, AppState: { addEventListener: () => ({ remove() {} }) } }));

@@ -2,6 +2,22 @@
 
 ## Fresh production rollout
 
+The Android version-code-6 candidate now downloads confirmed cloud history
+automatically after login for cloud-only businesses. The account screen
+opens a read-only snapshot view with customer names, products and services,
+and original invoice numbers. Snapshot pages use the existing SQLite
+validation and account/business scope. No posting intent, billing device
+proof, or numbering reservation is created during recovery. Full writable
+workspace hydration, attachment browsing and billing transfer remain open.
+
+The live Worker and Neon API passed a fresh Firebase sign-in that fetched
+a synthetic business, customer, product and exactly one invoice with its
+original number across multiple snapshot pages. The app's file-backed SQLite
+regression passed the same record classes after database reopen. Jest passed
+612 tests, Expo lint and typecheck passed, and the web export built with the
+live Worker endpoint. These checks are separate from installed Android
+clear-data acceptance.
+
 On 11 December 2026 the owner selected a fresh start. Cloudflare serves
 `tradebase-pilot` version `89540305-2884-471e-a3db-57fa2ffdba9f` at 100%.
 It connects to the new database `tradebase_live` on the primary Neon

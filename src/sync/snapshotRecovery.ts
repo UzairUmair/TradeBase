@@ -36,6 +36,18 @@ export async function recoverSnapshot(
       p_limit: PAGE_ROWS,
     }, inner));
     guard();
+    const result = await applyCloudSnapshotPage(store, scope, progress, payload);
+    if (!result.hasMore) return finish();
+  }
+  return { state: 'downloading' as const };
+}
+
+export async function applyCloudSnapshotPage(
+  store: ReturnType<typeof createDownloadStore>,
+  scope: DownloadScope,
+  progress: { requestId: string; snapshotId: string | null; afterOrdinal: string },
+  payload: unknown,
+) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new DownloadIntegrityError('invalid_snapshot_page');
     const reply = payload as Record<string, unknown>;
     if (reply.accountId !== scope.accountId || reply.fromCursor !== progress.afterOrdinal ||
@@ -50,13 +62,10 @@ export async function recoverSnapshot(
       if (decimalCursor(revision) !== frontier) throw new DownloadIntegrityError('snapshot_record_frontier_mismatch');
       return { ordinal, table, key, row, deleted: false };
     });
-    const result = await store.applyMaterializedSnapshot({
+    return store.applyMaterializedSnapshot({
       schemaVersion: reply.schemaVersion, cursorVersion: reply.cursorVersion, recordFormat: reply.recordFormat,
       businessId: reply.businessId, deviceId: reply.deviceId, generation: reply.deviceGeneration, revisionEncoding: 'decimal_string',
       snapshotId: reply.snapshotId, frontier, rowCount: reply.rowCount, tables: reply.tables, expiresAt: reply.expiresAt,
       afterOrdinal: reply.fromCursor, nextOrdinal: reply.nextCursor, hasMore: reply.hasMore, records,
     }, progress.requestId);
-    if (!result.hasMore) return finish();
-  }
-  return { state: 'downloading' as const };
 }

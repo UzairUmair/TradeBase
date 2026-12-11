@@ -1,4 +1,12 @@
 export default {
+  cloudHistory: 'Open cloud history',
+  cloudHistoryReadOnly: 'View recovered cloud records. Billing needs a verified billing device.',
+  cloudHistoryUnavailable: 'Cloud history could not be opened. Reconnect and try again.',
+  restoringCloudHistory: 'Restoring business history…',
+  cloudHistorySections: { customers: 'Customers', catalog_items: 'Products and services', financial_documents: 'Invoices' },
+  cloudHistoryEmpty: 'No confirmed records to show.',
+  moreCloudHistory: 'Next page',
+  firstCloudHistoryPage: 'First page',
   retryTitle: 'Let’s finish signing you in.', retry: 'Retry', noAccount: "Don't have an account?",
   invalidCredentials: 'The email or password is incorrect.', networkFailure: "You're not connected. Check your internet and try again.",
   googleCancelled: 'Google sign-in was cancelled. You can try again.', popupBlocked: 'Allow popups for TradeBase, then try Google sign-in again.',

@@ -602,9 +602,17 @@ export class CloudAuthClient {
   }
   /** Fixed versioned RPC boundary; never accepts a caller-controlled REST path. */
   async requestSyncRpc(scope: CloudAccountScope, rpc: typeof syncRpcs[number], input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (!syncRpcs.includes(rpc)) throw new Error('Invalid synchronization RPC.');
+    return this.requestSyncPost(scope, `/rest/v1/rpc/${rpc}`, input, signal);
+  }
+  requestRecoverySnapshot(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (!this.requireConfig().workerUrl) throw new Error('Cloud recovery requires the TradeBase Worker.');
+    return this.requestSyncPost(scope, '/recovery/v1/snapshot', input, signal);
+  }
+  private async requestSyncPost(scope: CloudAccountScope, path: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
     const account = { ...scope };
     this.assertAccount(account);
-    if (!syncRpcs.includes(rpc) || signal.aborted) throw new Error('Invalid synchronization RPC.');
+    if (signal.aborted) throw new Error('Synchronization cancelled.');
     const body = canonicalJson(input);
     if (utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
     if (this.session!.expires <= Date.now() + 30000) await this.refresh();
@@ -617,7 +625,7 @@ export class CloudAuthClient {
     signal.addEventListener('abort', abort, { once: true });
     this.activeRequests.add(controller);
     try {
-      const response = await this.syncTransport(`${cloudApiOrigin(config)}/rest/v1/rpc/${rpc}`, {
+      const response = await this.syncTransport(`${cloudApiOrigin(config)}${path}`, {
         method: 'POST', body, signal: controller.signal,
         headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
         credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { router } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Building2, Plus } from 'lucide-react-native';
@@ -6,6 +6,8 @@ import { AppButton, AppText, AppTextInput, BottomSheet, Card } from '@/component
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { openBusiness, refreshBusinesses, setAccountBusinessArchived, signOut } from '@/services/accountCoordinator';
 import { useAppStore } from '@/stores/appStore';
+import { cloudConfig } from '@/cloud/config';
+import { recoverCloudBusiness } from '@/sync/recoveredBusiness';
 import { colors } from '@/theme';
 import { AccountFrame } from './AccountFrame';
 import { useAccountAction } from './useAccountAction';
@@ -21,6 +23,20 @@ export function MyBusinessesScreen() {
   const [change, setChange] = useState<{ id: string; archived: boolean } | null>(null);
   const [reason, setReason] = useState('');
   const { busy, error, setError, run } = useAccountAction();
+  const canRecover = cloudConfig.enabled && Boolean(cloudConfig.workerUrl);
+  useEffect(() => {
+    if (!canRecover || !online || !user || phase !== 'business_selection') return;
+    let cancelled = false;
+    void (async () => {
+      for (const business of businesses) {
+        if (cancelled) return;
+        if (!business.archivedAt && !business.localAvailable) {
+          try { await recoverCloudBusiness(business.id); } catch { /* Opening history can retry. */ }
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [businesses, canRecover, online, phase, user]);
   const disabled = busy || phase === 'opening_business';
   const selected = businesses.find((business) => business.id === change?.id);
   const mayManage = (role: string) => role === 'owner' || role === 'admin';
@@ -37,7 +53,9 @@ export function MyBusinessesScreen() {
       <AppText color="textSecondary">{t('businessMetadata', { currency: business.currencyCode, role: t(`roles.${business.role}`, { defaultValue: t('roles.member') }) })}</AppText>
       <AppText variant="caption" color={business.archivedAt ? 'warning' : business.localAvailable ? 'primary' : 'textMuted'}>{t(business.archivedAt ? 'archived' : business.localAvailable ? 'availableLocally' : 'cloudOnly')}</AppText>
       {business.localAvailable || business.archivedAt ? <AppButton label={t('openBusiness')} disabled={disabled || !!business.archivedAt} loading={phase === 'opening_business'} onPress={() => void run(async () => { await openBusiness(business.id); router.replace('/(tabs)'); })} /> : <>
-        <AppText variant="caption" color="textSecondary">{t('noSync')}</AppText>
+        <AppText variant="caption" color="textSecondary">{t(canRecover ? 'cloudHistoryReadOnly' : 'noSync')}</AppText>
+        {canRecover ? <AppButton label={t('cloudHistory')} disabled={disabled}
+          onPress={() => router.push({ pathname: '/account/cloud-history', params: { id: business.id } })} /> : null}
         <AppButton label={t('restoreWorkspace')} disabled={disabled} onPress={() => router.push('/account/workspace-restore')} />
       </>}
       {mayManage(business.role) ? <>

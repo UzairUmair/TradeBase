@@ -29,12 +29,18 @@ jest.mock('expo-crypto', () => ({
   digestStringAsync: async (_, value) => jest.requireActual('node:crypto').createHash('sha256').update(value).digest('hex'),
 }));
 
+const mockCloudAuth = { captureAccount: jest.fn(), assertAccount: jest.fn(), requestRecoverySnapshot: jest.fn() };
+const mockRecoverySession = { getState: jest.fn() };
+jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockCloudAuth }));
+jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: mockRecoverySession }));
+
 const { randomUUID: uuid } = require('node:crypto');
 const { Buffer } = require('node:buffer');
 const db = require('@/database/client');
 const { createDownloadStore, validateDownloadPage, DOWNLOAD_TABLES } = require('../download');
 const { createBusinessRecovery } = require('../recovery');
 const { createProductionDelivery } = require('../productionDelivery');
+const { readRecoveredBusiness, recoverCloudBusiness } = require('../recoveredBusiness');
 const { getFinancialReport } = require('@/services/reportService');
 const now = '2026-12-08T10:00:00.000Z';
 let scope;
@@ -286,6 +292,37 @@ function snapshotTransport(records, pages = [3, records.length]) {
   });
   return { snapshotId, frontier, sent, reply, deliver };
 }
+
+test('fresh account SQLite opens recovered customers, products and original invoice numbers without a writer', async () => {
+  const businessId = scope.businessId;
+  const customer = { id: uuid(), business_id: businessId, name: 'Recovered customer', phone: '', archived_at: null };
+  const product = { id: uuid(), business_id: businessId, name: 'Recovered product', sku: 'ORIGINAL', retail_price_minor: 1500, archived_at: null };
+  const invoice = { id: uuid(), business_id: businessId, kind: 'invoice', document_number: 'INV-000074', transaction_date: '2026-12-08', total_minor: 4500 };
+  const fixture = snapshotTransport(nativeRecords([
+    capitalSnapshot().changes[0], ['customers', customer], ['catalog_items', product], ['financial_documents', invoice],
+  ]), [2, 4]);
+  mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
+  mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
+  mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) => {
+    expect(input.businessId).toBe(businessId);
+    if (input.cursor === '2') expect(input.snapshotId).toBe(fixture.snapshotId);
+    return new Response(JSON.stringify(fixture.reply({ p_from_cursor: input.cursor })), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  expect(await readRecoveredBusiness(businessId, 'customers')).toBeNull();
+  await Promise.all([recoverCloudBusiness(businessId), recoverCloudBusiness(businessId)]);
+  expect(fixture.sent).toHaveLength(2);
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);
+  expect((await readRecoveredBusiness(businessId, 'catalog_items')).rows[0].label).toBe(product.name);
+  expect((await readRecoveredBusiness(businessId, 'financial_documents')).rows[0]).toMatchObject({ id: invoice.id, label: invoice.document_number, amount: invoice.total_minor });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_device_authority'))).toEqual([]);
+  mockRecoverySession.getState.mockReturnValue({ user: { id: uuid() }, businesses: [] });
+  await expect(readRecoveredBusiness(businessId, 'customers')).rejects.toThrow('recovery_membership_unavailable');
+});
 
 test('authenticated snapshot delivery resumes the same server request after response loss and SQLite restart', async () => {
   const fixture = snapshotTransport(nativeRecords(capitalSnapshot().changes));
