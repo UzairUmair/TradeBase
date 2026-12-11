@@ -157,6 +157,27 @@ begin
       jsonb_build_object('p_business_id',business,'p_device_id',device,'p_device_generation',1));
     if response->>'eligible' is distinct from 'true' then raise exception 'Active installation expired with intake'; end if;
     reset role;
+    if position('lifecycle_allowed' in pg_get_functiondef('app_private.business_lifecycle_guard()'::regprocedure))>0 then
+      select b.version into strict expected_next_number from public.businesses b where b.id=business;
+      set local role tradebase_runtime_api;
+      response := tradebase_api.invoke_worker_rpc(token,'rpc/set_business_archived',
+        jsonb_build_object('p_business_id',business,'p_archived',true,'p_expected_version',expected_next_number,'p_reason','Archive test'));
+      if response is distinct from to_jsonb(expected_next_number+1) then raise exception 'Archive did not advance the business version'; end if;
+      begin
+        perform tradebase_api.invoke_worker_rpc(token,'rpc/reserve_sync_document_numbers_v1',
+          jsonb_build_object('business_id',business,'device_id',device,'device_generation',1,
+            'request_id',gen_random_uuid(),'document_type','invoice','batch_size',16));
+        raise exception 'Archived business still reserves invoice numbers';
+      exception when insufficient_privilege then null;
+      end;
+      response := tradebase_api.invoke_worker_rpc(token,'rpc/set_business_archived',
+        jsonb_build_object('p_business_id',business,'p_archived',false,'p_expected_version',expected_next_number+1,'p_reason','Restore test'));
+      if response is distinct from to_jsonb(expected_next_number+2) then raise exception 'Restore did not advance the business version'; end if;
+      reset role;
+      if not exists(select from app_private.business_sync_state s where s.business_id=business and s.active_device_id=device and s.generation=1) then
+        raise exception 'Archive or restore changed billing authority';
+      end if;
+    end if;
     recovery_token := decode(repeat(lpad((pos+2)::text,2,'0'),32),'hex');
     recovery_registration := gen_random_uuid();
     recovery_request := gen_random_uuid();

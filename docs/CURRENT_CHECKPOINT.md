@@ -20,6 +20,13 @@ the active workspace on membership refresh. Archive and restore are
 reversible. Permanent deletion and cloud delivery of posted invoice
 cancellations remain open.
 
+`cloud/neon/business-lifecycle.sql` is active on `tradebase_live`. It admits
+only the existing audited archive/restore transition from a verified owner
+or administrator session. Ordinary business settings and financial writes
+still require billing device authority. Rollback tests verified authority
+stays with the same device and an archived business cannot reserve numbers.
+A live synthetic business was archived and restored via the Worker API.
+
 The live Worker returned a synthetic business, invoice, purchase, receipt
 and stock position with their original confirmed values. Full writable
 recovery, billing transfer rollout and the Android offline-post/reconnect
