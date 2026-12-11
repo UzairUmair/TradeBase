@@ -15,8 +15,10 @@ a synthetic business, customer, product and exactly one invoice with its
 original number across multiple snapshot pages. The app's file-backed SQLite
 regression passed the same record classes after database reopen. Jest passed
 612 tests, Expo lint and typecheck passed, and the web export built with the
-live Worker endpoint. These checks are separate from installed Android
-clear-data acceptance.
+live Worker endpoint. The signed build-6 APK also passed the live scenario
+on a disposable API 36 Android emulator before and after clearing app data
+and signing in again with the same Firebase account. See [native
+verification](NATIVE_VERIFICATION.md) for the artifact and checksum.
 
 On 11 December 2026 the owner selected a fresh start. Cloudflare serves
 `tradebase-pilot` version `89540305-2884-471e-a3db-57fa2ffdba9f` at 100%.

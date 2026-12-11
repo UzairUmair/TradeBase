@@ -1,5 +1,30 @@
 # Native verification and encryption preparation
 
+## Android cloud recovery build 6
+
+The signed Android APK built from `22916d4` is
+`%LOCALAPPDATA%\TradeBaseBuild\artifacts\TradeBase-0.1.0-cloud-recovery-build6.apk`.
+It is package `app.tradebase.mobile`, version 0.1.0, code 6, with ARM64 and
+x86-64 native libraries. It is 68,046,254 bytes with SHA-256
+`a894fe9e4cbf67ab7a08a52feb0aa74379052adf44669811658a326643b7a0d3`. Its
+internal signing certificate matches build 5. The bundled app contains the
+live Worker HTTPS endpoint and the snapshot recovery UI. EAS reported no
+signed-in account, so the APK was assembled using the local short-path
+development setup.
+
+On a verified Firebase login, missing local workspaces start downloading
+confirmed history automatically. The account screen's **Open cloud history**
+action opens the recovered customer and product lists and invoice numbers.
+History recovery does not transfer billing authority or restore unsynced
+local work.
+
+The exact APK passed the live Firebase recovery scenario on a disposable
+API 36 x86-64 emulator. It showed the synthetic business, customer,
+product/service and original invoice number. After `pm clear` succeeded,
+the same Firebase sign-in displayed the same records and number again
+through the deployed Cloudflare Worker and Neon. The test was not run on
+a physical phone.
+
 ## Scope and current status
 
 TradeBase uses Expo SDK 58 (`expo ~58.1.1`) and React Native 0.88. App identity remains in `src/config/brand.json`; neither the preview profiles nor these changes override its package, bundle identifier, name, scheme, or version.
