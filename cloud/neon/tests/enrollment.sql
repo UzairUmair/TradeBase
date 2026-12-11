@@ -1,0 +1,82 @@
+begin;
+do $$
+declare
+  token bytea;
+  actor uuid;
+  subject text;
+  business uuid;
+  operation uuid;
+  registration uuid;
+  candidate jsonb;
+  response jsonb;
+  device uuid;
+  kind text;
+  pos integer;
+begin
+  if current_database() not like 'tradebase_test_%' then
+    raise exception 'Disposable test database required';
+  end if;
+  set local role tradebase_session_api;
+  begin
+    perform tradebase_api.issue_enrollment_session('before-readiness', decode(repeat('aa',32),'hex'),
+      clock_timestamp() + interval '10 minutes', true, null);
+    raise exception 'Account was provisioned before readiness';
+  exception when insufficient_privilege then null;
+  end;
+  reset role;
+  insert into app_private.worker_enrollment_readiness default values;
+
+  for pos in 1..2 loop
+    token := decode(repeat(lpad(pos::text,2,'0'),32),'hex');
+    subject := 'enrollment-fixture-' || pos;
+    operation := gen_random_uuid();
+    registration := gen_random_uuid();
+    set local role tradebase_session_api;
+    select s.account_id into strict actor from tradebase_api.issue_enrollment_session(
+      subject, token, clock_timestamp() + interval '10 minutes', true, null) s;
+    reset role;
+    set local role tradebase_runtime_api;
+    business := (tradebase_api.invoke_worker_rpc(token,'rpc/create_business',jsonb_build_object(
+      'p_name','Enrollment fixture '||pos,'p_currency_code','PKR','p_operation_id',operation))#>>'{}')::uuid;
+    candidate := jsonb_build_object('p_business_id',business,'p_registration_id',registration,'p_initialization_operation_id',operation);
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_enrollment_status_v1',
+      candidate || jsonb_build_object('p_initialization_operation_id',gen_random_uuid()));
+    if response->>'registrationAllowed' is distinct from 'false' then
+      raise exception 'An unrecognized creation operation permitted enrollment';
+    end if;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_enrollment_status_v1',candidate);
+    if response->>'registrationAllowed' is distinct from 'true' then raise exception 'First installation was denied'; end if;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_pilot_enrollment_status_v1',
+      candidate || jsonb_build_object('p_registration_id',gen_random_uuid()));
+    if response->>'registrationAllowed' is distinct from 'false' then raise exception 'Second installation was allowed'; end if;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/register_sync_device',
+      (candidate - 'p_initialization_operation_id') || jsonb_build_object('p_label','TradeBase financial pilot'));
+    device := (response->>'deviceId')::uuid;
+    if device is null then raise exception 'First device did not enroll'; end if;
+    response := tradebase_api.invoke_worker_rpc(token,'rpc/sync_post_command',jsonb_build_object(
+      'business_id',business,'operation_id',operation,'command','business_init',
+      'envelope',jsonb_build_object('schemaVersion',1,'accountId',actor,'businessId',business,
+        'operationId',operation,'localCommandType','business.create','deviceId',device,
+        'deviceGeneration',1,'bindings','[]'::jsonb,'payloadHash',repeat('a',64)),
+      'payload',jsonb_build_object('name','Cash','warehouse',
+        jsonb_build_object('name','Main','address','','city','','is_default',true),
+        'units','[]'::jsonb,'categories','[]'::jsonb,
+        'profile',jsonb_build_object('name','Enrollment fixture '||pos,'currency_code','PKR'),
+        'preferences',jsonb_build_object('prefix','INV','notes','','terms','','tax_inclusive',false),
+        'default_tax_rate_bps',0)));
+    if response is null then raise exception 'Business initialization did not post'; end if;
+    foreach kind in array array['invoice','purchase'] loop
+      response := tradebase_api.invoke_worker_rpc(token,'rpc/reserve_sync_document_numbers_v1',
+        jsonb_build_object('business_id',business,'device_id',device,'device_generation',1,
+          'request_id',gen_random_uuid(),'document_type',kind,'batch_size',64));
+      if response is null then raise exception 'Number reservation did not return a result'; end if;
+    end loop;
+    reset role;
+    if not exists(select 1 from app_private.sync_document_numbering_authority n
+      where n.business_id = business and n.owner_user_id = actor) then
+      raise exception 'Numbering authority was not set';
+    end if;
+  end loop;
+end;
+$$;
+rollback;

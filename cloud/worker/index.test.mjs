@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createWorker } from './index.mjs';
+import { createWorker, permitsNewAccount } from './index.mjs';
+
+test('new account rollout uses provider creation time and protects legacy mappings', () => {
+  const env = { NEW_ACCOUNT_PROVISIONING_FROM: '2026-12-11T12:00:00Z', PILOT_FIREBASE_SUBJECT: 'pilot' };
+  const cutoff = Date.parse(env.NEW_ACCOUNT_PROVISIONING_FROM);
+  assert.equal(permitsNewAccount(env, { subject: 'first-new-user', createdAt: cutoff + 1 }), true);
+  assert.equal(permitsNewAccount(env, { subject: 'second-new-user', createdAt: cutoff + 2 }), true);
+  assert.equal(permitsNewAccount(env, { subject: 'legacy-user', createdAt: cutoff }), false);
+  assert.equal(permitsNewAccount(env, { subject: 'legacy-user', createdAt: null }), false);
+  assert.equal(permitsNewAccount({}, { subject: 'first-new-user', createdAt: cutoff + 1 }), false);
+  assert.equal(permitsNewAccount(env, { subject: 'pilot' }), true);
+});
 
 const account = '2145ed1d-1a42-4484-8f34-57a7af2b4efa';
 const root = 'https://example.test';

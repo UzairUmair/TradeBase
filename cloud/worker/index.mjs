@@ -84,10 +84,25 @@ function makeAccess(env, hash) {
 
 async function issueSession(env, identity, hash) {
   const sql = database(env, 'SESSION_DATABASE_URL');
-  const allowProvision = identity.subject === env.PILOT_FIREBASE_SUBJECT;
+  const allowProvision = permitsNewAccount(env, identity);
+  if (Number.isFinite(Date.parse(env.NEW_ACCOUNT_PROVISIONING_FROM ?? ''))) {
+    const [session] = await sql`select * from tradebase_api.issue_enrollment_session(${identity.subject}, decode(${hash}, 'hex'),
+      ${identity.expiresAt.toISOString()}::timestamptz, ${allowProvision}, ${env.PILOT_ACCOUNT_ID || null}::uuid)`;
+    return session;
+  }
   const [session] = await sql`select * from tradebase_api.issue_worker_session(${identity.subject}, decode(${hash}, 'hex'),
     ${identity.expiresAt.toISOString()}::timestamptz, ${allowProvision}, ${env.PILOT_ACCOUNT_ID || null}::uuid)`;
   return session;
+}
+
+// Accounts created before cutover must use their imported canonical mapping.
+// Use Firebase's server-verified creation time, independent of the client clock,
+// auth_time (which changes on sign-in), and any claims supplied in the request.
+export function permitsNewAccount(env, identity) {
+  if (identity.subject === env.PILOT_FIREBASE_SUBJECT) return true;
+  const cutoff = Date.parse(env.NEW_ACCOUNT_PROVISIONING_FROM ?? '');
+  return Number.isSafeInteger(identity.createdAt) && Number.isFinite(cutoff)
+    && identity.createdAt > cutoff;
 }
 
 function safeError(error) {

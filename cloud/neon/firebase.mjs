@@ -68,5 +68,10 @@ export async function verifyFirebaseIdentity(token, apiKey, transport = (url, in
     || !account.providerUserInfo.some(entry => entry?.providerId === provider)
     || claims.exp <= Math.floor(Date.now() / 1000)) throw unauthorized();
 
-  return { subject: claims.sub, expiresAt: new Date(claims.exp * 1000) };
+  const createdAt = Number(account.createdAt);
+  return {
+    subject: claims.sub,
+    expiresAt: new Date(claims.exp * 1000),
+    createdAt: Number.isSafeInteger(createdAt) && createdAt > 0 && createdAt <= Date.now() ? createdAt : null,
+  };
 }

@@ -50,6 +50,22 @@ different installation without transfer. Another account cannot use the
 reservation either. These checks ran in a rollback-only transaction on the
 isolated branch. General enrollment and controlled replacement-device
 authorization remain release requirements for multi-phone use.
+
+The ordinary-user enrollment candidate adds a cutover-time gate for creating
+new canonical accounts. Older Firebase identities still need their existing
+mapping. The candidate stages the first installation for newly created Worker
+businesses using the authenticated owner, immutable creation operation and a
+verified session. It leaves existing businesses and historical pilot records
+outside automatic staging. No readiness row or provisioning cutoff is active
+in the deployed environment.
+
+Two independent synthetic accounts passed automatic first-device enrollment
+in disposable PostgreSQL and in a rollback-only hosted Neon test. The local
+suite also initialized each business and reserved both document number types.
+The phase-046 loopback integration passed SQLite reopen/reconnect and invoice
+receipt replay. This candidate still uses the existing seven-day pilot grant
+and single-writer authority. Production grant lifecycle, migrated identities,
+second-device recovery and transfers remain open before general rollout.
 Keep the existing deployment available during migration. Acceptance requires an
 installed phone to save an offline invoice, reopen, reconnect and produce one
 cloud receipt with the original number.
