@@ -1,5 +1,21 @@
 # Current development checkpoint
 
+## Build 11 interface and loading checkpoint · 12 December 2026
+
+Source 777ce7d on feature/sync-foundation. This is an internal test APK.
+The shared controls, daily screens, contact filters, inventory, settings, sign-in,
+invoice gallery and progress states have a first redesign pass. Action-specific
+progress prevents unrelated controls looking busy during account, business,
+lock, backup, import and export work. The original mutual exclusion remains.
+No financial service, billing permissions, account storage or cloud deployment changed.
+
+[Android and web evidence](evidence/ui-redesign/README.md)
+
+Next, complete the remaining route and dialog audit with a writable synthetic
+business. Test large fonts, tablets, RTL details, transaction entry, recovery,
+screen readers and physical launchers. The receiver has read-only history.
+Do not infer billing access, complete synchronization or a full UX pass.
+
 ## Cloud invoice template defaults
 
 The new authenticated Worker settings endpoint reads and updates the default
