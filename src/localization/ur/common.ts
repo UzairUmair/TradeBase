@@ -1,4 +1,5 @@
 export default {
+  daily: {collect:'وصول طلب', add:'اشیا شامل کریں', month:'یہ ماہ', allDates:'تمام تاریخیں', paid:'ادا شدہ', unpaid:'بقایا', share:'انوائس شیئر کریں', call:'کال', message:'پیغام', complete:'مکمل ادائیگیاں', whatsapp:'واٹس ایپ تصویر', template:'ڈیزائن'},
   invoiceDesign: {
     design: 'انوائس کا ڈیزائن',
     waiting: 'اپ لوڈ کا انتظار ہے',

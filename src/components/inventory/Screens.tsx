@@ -1,13 +1,13 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
-import { Package, ChevronRight } from 'lucide-react-native';
+import { Plus, ChevronRight } from 'lucide-react-native';
 import { colors, spacing } from '@/theme';
 import { useTranslation } from 'react-i18next';
 import { DomainError } from '@/domain/errors';
 import {
   AppButton,
-  AppHeader,
+  SegmentedControl, AppHeader,
   AppText,
   AppTextInput,
   InfoBanner,
@@ -76,7 +76,7 @@ function Frame({
       header={<AppHeader title={title} variant={root ? 'root' : 'stack'} />}
       footer={footer}
     >
-      <View style={{ gap: spacing.lg }}>{children}</View>
+      <View style={{ gap: spacing.lg }}>{root && <AppText variant="h1">{title}</AppText>}{children}</View>
     </ScreenContainer>
   );
 }
@@ -151,14 +151,14 @@ export function ProductsScreen({ root = false }: { root?: boolean }) {
       `${v.product.name} ${v.product.sku}`
         .toLowerCase()
         .includes(search.toLowerCase()) &&
-      (filter === 'all' || v.status === filter),
+      (filter === 'all' || v.status === filter || (root && filter==='low' && v.status==='out')),
   );
   const summary = inventorySummary(db);
   return (
-    <Frame title={t('products')} root={root} footer={<StickyFooter><AppButton block label={t('addProduct')} icon={Package} onPress={() => go('/products/new')} /></StickyFooter>}>
+    <Frame title={t(root ? 'stock' : 'products')} root={root} footer={<StickyFooter><AppButton block label={t('addProduct')} icon={Plus} onPress={() => go('/products/new')} /></StickyFooter>}>
       <SearchBar placeholder={t('searchProducts')} value={search} onChangeText={setSearch} />
-      <SelectField
-        label={t('stockStatus')}
+      {root ? <SegmentedControl value={filter} onChange={setFilter} options={[{value:'all',label:t('allProducts')},{value:'low',label:t('lowStock')}]}/> :
+      <SelectField label={t('stockStatus')}
         value={filter}
         onChange={setFilter}
         options={[
@@ -167,7 +167,7 @@ export function ProductsScreen({ root = false }: { root?: boolean }) {
           { value: 'low', label: t('lowStock') },
           { value: 'out', label: t('outOfStock') },
         ]}
-      />
+      />}
       <SectionHeader title={t('catalogCount', { count: rows.length })} />
       <Card padding="none">
         {rows.map((v) => (

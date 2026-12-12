@@ -1,4 +1,5 @@
 export default {
+  daily: {collect:'To collect', add:'Add items', month:'This month', allDates:'All dates', paid:'Paid', unpaid:'Unpaid', share:'Share invoice', call:'Call', message:'Message', complete:'Completed payments', whatsapp:'WhatsApp image', template:'Template'},
   invoiceDesign: {
     design: 'Invoice design',
     waiting: 'Waiting to upload',

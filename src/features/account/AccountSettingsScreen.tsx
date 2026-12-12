@@ -23,17 +23,17 @@ export function AccountSettingsScreen({ security = false }: { security?: boolean
       {Platform.OS !== 'web' && <AppText color="textSecondary">{t('offlineSecurityHint')}</AppText>}
       {offlineSaveFailed && <>
         <AppText accessibilityLiveRegion="polite" color="warning">{t('offlineSaveFailed')}</AppText>
-        <AppButton label={t('retry')} variant="secondary" disabled={busy || !online} onPress={() => void run(enforceAccountLifetime)} />
+        <AppButton label={t('retry')} loading={pending==='retry'} variant="secondary" disabled={busy || !online} onPress={() => void run(enforceAccountLifetime,"retry")} />
       </>}
       {Platform.OS !== 'web' && ready && <AppButton label={t('devicePin')} variant="secondary" onPress={() => router.push('/security/pin-setup')} />}
       <AppText variant="caption" color="textSecondary">{t('passwordSignOutHint')}</AppText>
-      <AppButton label={t('changePassword')} disabled={busy} onPress={() => void run(async () => { await signOut(); router.replace('/(auth)/forgot-password'); })} />
+      <AppButton label={t('changePassword')} loading={pending==='password'} disabled={busy} onPress={() => void run(async () => { await signOut(); router.replace('/(auth)/forgot-password'); }, 'password')} />
       <AppButton label={t('revalidate')} variant="secondary" loading={pending === 'verify'} disabled={busy} onPress={() => void run(revalidateAccount, 'verify')} />
       <AppButton label={t('signOut')} loading={pending === 'logout'} variant="dangerOutline" disabled={busy} onPress={() => void run(signOut, 'logout')} />
     </> : <>
       <AppTextInput label={t('name')} value={name} onChangeText={(value) => { setName(value); setSaved(false); }} autoComplete="name" autoCapitalize="words" maxLength={100} editable={!busy} />
       <AppTextInput label={t('email')} value={user?.email ?? ''} editable={false} helper={t('emailReadOnly')} />
-      <AppButton label={t('saveProfile')} loading={busy} disabled={busy} onPress={() => {
+      <AppButton label={t('saveProfile')} loading={pending==='submit'} disabled={busy} onPress={() => {
         if (name.trim().length < 2) { setError(t('invalidName')); return; }
         void run(async () => { await updateAccountProfile(name.trim()); setSaved(true); });
       }} />

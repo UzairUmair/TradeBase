@@ -54,7 +54,7 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
     <AppButton label={t('unlockBiometric')} loading={pending === 'bio'} variant="secondary" disabled={busy} onPress={() => void run(unlockOfflineAccount, 'bio')} />
     <AppButton label={t('signOut')} loading={pending === 'logout'} variant="ghost" disabled={busy} onPress={() => void run(signOut, 'logout')} />
   </AccountFrame>;
-  return <AccountFrame title={t(signup ? 'signupTitle' : 'loginTitle')} subtitle={t(signup ? 'signupSubtitle' : 'loginSubtitle')}>
+  return <AccountFrame welcome title={t(signup ? 'signupTitle' : 'loginTitle')} subtitle={t(signup ? 'signupSubtitle' : 'loginSubtitle')}>
     {initializing ? <LoadingState compact label={t('initializing')} /> : null}
     {!cloudConfig.enabled || phase === 'configuration_error' ? <AppText accessibilityRole="alert" color="danger">{t('configurationError')}</AppText> : null}
     {phase === 'oauth' ? <>

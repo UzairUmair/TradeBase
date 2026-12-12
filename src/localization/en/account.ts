@@ -27,7 +27,7 @@ export default {
   googleCallbackTitle: 'Finishing sign-in…', googleCallbackSubtitle: 'Securely returning you to TradeBase.', googleCallbackInstructions: 'Please wait while TradeBase verifies your Google account.', googleCallbackFailed: 'We could not finish Google sign-in. Check your connection or start again.',
   initializing: 'Checking your saved account…', offlineTitle: 'Welcome back, offline.', offlineSubtitle: 'Unlock this device to open an authorized local business. Connect to the internet to refresh account access.', devicePin: 'Device PIN', unlockOffline: 'Unlock with PIN', unlockBiometric: 'Unlock with biometrics', googleWaiting: 'Returning to TradeBase after Google sign-in…', cancelGoogle: 'Cancel Google sign in',
   language: 'Change language', eyebrow: 'YOUR BUSINESS, CONNECTED', footer: 'One account. Your businesses, in one place.',
-  loginTitle: 'Welcome back.', loginSubtitle: 'Sign in to your account.',
+  loginTitle: 'Welcome back', loginSubtitle: 'Sign in to your account',
   signupTitle: 'A fresh start for your business.', signupSubtitle: 'Create your account. Set up your business next.',
   name: 'Your name', email: 'Email address', password: 'Password', confirmPassword: 'Confirm password',
   passwordHint: 'Use at least 8 characters.', showPassword: 'Show password', hidePassword: 'Hide password',

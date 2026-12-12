@@ -58,7 +58,7 @@ export function RecoveredBusinessScreen() {
   }, [userId, business?.id, online, section, after, key]);
 
   if (business && userId && invoiceId) return <AccountFrame title={(invoice?.key === invoiceKey ? invoice.model?.number : undefined) ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
-    <AppButton variant="secondary" label={t('cloudHistory')} onPress={() => setInvoiceId(undefined)} />
+    <AppButton variant="secondary" label={t('common:actions.back')} onPress={() => setInvoiceId(undefined)} />
     {invoice?.key !== invoiceKey ? <LoadingState compact label={t('common:states.invoice')} />
       : invoice.model ? <InvoiceExportPanel key={invoiceKey} model={invoice.model} initial={{ businessDefault: templateChoice?.businessDefault ?? defaultInvoiceTemplate, override: null }} />
         : <AppText accessibilityRole="alert">{t('cloudHistoryUnavailable')}</AppText>}

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { Redirect, router, useLocalSearchParams, type Href } from 'expo-router';
 import {
     AppButton as Button,
-    AppHeader,
+    SegmentedControl, AppHeader,
     AppText,
     AppTextInput,
     Card,
@@ -98,7 +98,8 @@ export function FinanceScreen({ area, mode = 'index' }: {
         type?: string;
     }>();
     const [search, setSearch] = useState('');
-    const [filter, setFilter] = useState('all');
+    const [month,setMonth]=useState(false);
+    const [filter, setFilter] = useState(area==='payments'?'in':'all');
     if (area === 'payments' && mode === 'refund') return <Redirect href="/payments" />;
     if (area === 'returns' && mode === 'new' && type && type !== 'sale') return <Redirect href="/returns" />;
     const create = ['new', 'receive', 'pay-supplier', 'transfer', 'transaction', 'edit', 'allocate'].includes(mode);
@@ -162,21 +163,23 @@ export function FinanceScreen({ area, mode = 'index' }: {
         return <Reports mode="receivables"/>;
     if (mode === 'closing')
         return <Shell heading="Account closing balances"><AppText>As of {f.date(todayLocal())}. Transfers move money between accounts.</AppText>{rows.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)}/>)}</Shell>;
-    const visible = rows.filter(r => (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
+    const periodIds = new Set(db.payments.filter(p=>p.date.slice(0,7)===todayLocal().slice(0,7)).map(p=>p.id));
+    const visible = rows.filter(r => (!month || periodIds.has(r.id)) && (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
     const reversedExpenseIds = new Set(db.expenses.filter(e => e.state === 'reversed').map(e => e.id));
-    const activeTotal = visible.reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
+    const completed = new Set(db.payments.filter(p=>p.status==="completed").map(p=>p.id));
+    const activeTotal = visible.filter(r=>area!=="payments" || completed.has(r.id)).reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
     const actionLabel = (action: string) => t(action === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : action, { defaultValue: title(action) });
     const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
-    const primaryAction = actions[0];
-    const secondaryActions = actions.slice(1);
+    const primaryAction = area==='payments' && filter==='out' ? 'pay-supplier' : actions[0];
+    const secondaryActions = actions.filter(a=>a!==primaryAction);
     const emptyKey = area === 'payments' ? 'emptyPayments' : area === 'expenses' ? 'emptyExpenses' : area === 'accounts' ? 'emptyAccounts' : 'emptyReturns';
     const filters = [{ id: 'all', name: t('all') }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: t(`filters.${k}`, { defaultValue: title(k) }) }))];
     return <Shell heading={mode === 'index' ? t(`areas.${area}`) : actionLabel(mode)}>
         <Button block label={actionLabel(primaryAction)} onPress={() => go(`/${area}/${primaryAction}`)}/>
         {secondaryActions.length ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{secondaryActions.map(a => <Button key={a} label={actionLabel(a)} variant="secondary" size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View> : null}
         <SearchBar placeholder={t('search')} value={search} onChangeText={setSearch}/>
-        {filters.length > 2 ? <Choices value={filter} onChange={setFilter} values={filters}/> : null}
-        <Card tone="mint"><AppText variant="amountMd">{f.money(activeTotal)}</AppText><AppText color="textSecondary">{t('recordSummary', { count: visible.length })}</AppText>{area === 'expenses' ? <AppText variant="caption" color="textMuted">{t('activeExpenses')}</AppText> : null}</Card>
+        {area==='payments' ? <><SegmentedControl value={filter} onChange={setFilter} options={[{value:'in',label:t('received')},{value:'out',label:t('paid')}]}/><FilterChip selected={month} label={t('common:daily.month')} onPress={()=>setMonth(!month)}/></> : filters.length > 2 ? <Choices value={filter} onChange={setFilter} values={filters}/> : null}
+        <Card tone="mint">{area==="payments" && <AppText>{t("common:daily.complete")}</AppText>}<AppText variant="amountMd">{f.money(activeTotal)}</AppText><AppText color="textSecondary">{t('recordSummary', { count: visible.length })}</AppText>{area === 'expenses' ? <AppText variant="caption" color="textMuted">{t('activeExpenses')}</AppText> : null}</Card>
         {visible.length ? <Card padding="none">{visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>)}</Card> : <EmptyState title={t(rows.length ? 'noMatches' : 'noRecords')} message={t(rows.length ? 'searchHelp' : emptyKey)} actionLabel={!rows.length ? actionLabel(primaryAction) : undefined} onAction={!rows.length ? () => go(`/${area}/${primaryAction}`) : undefined}/>}
     </Shell>;
 }
@@ -197,7 +200,8 @@ function FinanceForm({ area, mode, id }: {
     const [category, setCategory] = useState(existing?.categoryId ?? '');
     const outgoing = mode === 'pay-supplier';
     const parties = outgoing ? db.suppliers : db.customers;
-    const [party, setParty] = useState(parties[0]?.id ?? '');
+    const {customer}=useLocalSearchParams<{customer?:string}>();
+    const [party, setParty] = useState((!outgoing && parties.find(p=>p.id===customer)?.id) || parties[0]?.id || '');
     const [kind, setKind] = useState(mode === 'transaction' ? 'deposit' : 'cash');
     const invoices = db.invoices.filter(i => i.state === 'final' && i.customerId);
     const originalDocs = invoices;

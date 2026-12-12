@@ -1,4 +1,4 @@
-import { InventoryScreen } from "@/components/inventory/Screens";
+import { ProductsScreen } from "@/components/inventory/Screens";
 export default function Screen() {
-  return <InventoryScreen />;
+  return <ProductsScreen root />;
 }

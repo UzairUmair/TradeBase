@@ -10,8 +10,8 @@ import {
   CircleCheck,
   CloudOff,
   HardDriveDownload,
-  Menu,
-  Search,
+
+
 } from 'lucide-react-native';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,7 +27,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Logo, LogoMark } from '@/components/brand/Logo';
+import { Image } from 'react-native';
 import { useBusiness, useData } from '@/hooks/useData';
 import { useResponsive } from '@/hooks/useResponsive';
 import { periodRange } from '@/mock';
@@ -176,7 +176,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const isRTL = useIsRTL();
-  const { gutter, isCompact } = useResponsive();
+  const { gutter } = useResponsive();
   const openDrawer = useUIStore((s) => s.openDrawer);
   const business = useBusiness();
   const unread = useData().notifications.some((n) => !n.read);
@@ -191,19 +191,14 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
       <View style={styles.headerBar}>
         {variant === 'root' ? (
           <>
-            <IconButton icon={Menu} label={t('actions.menu')} onPress={openDrawer} />
-            {title ? (
-              <AppText variant="h3" numberOfLines={1} style={{ flex: 1 }} accessibilityRole="header">
-                {title}
-              </AppText>
-            ) : (
-              <View style={{ flex: 1, minWidth: 0, alignItems: 'flex-start' }}>
-                {isCompact ? <LogoMark size={24} /> : <Logo size={24} />}
-              </View>
-            )}
+            <PressableScale accessibilityLabel={t('actions.menu')} onPress={openDrawer}>
+              <Image source={require('../../../assets/branding/icon.png')} style={{ width: 44, height: 44, borderRadius: 11 }} />
+            </PressableScale>
+            <View style={{flex:1,minWidth:0,paddingHorizontal:10}}>
+              {title ? <><AppText variant="h3">{t('appName')}</AppText><AppText color="textSecondary" numberOfLines={1}>{business.name}</AppText></> : <BusinessSwitcher />}
+            </View>
             {right}
             <SyncStatusIndicator />
-            <IconButton icon={Search} label={t('actions.openSearch')} onPress={() => router.push('/search')} />
             <IconButton icon={Bell} label={t('actions.openNotifications')} dot={unread} onPress={() => router.push('/notifications')} />
             <PressableScale
               onPress={() => router.push('/settings/profile')}
@@ -431,7 +426,7 @@ export function DateRangePicker({ showRange = true, onDark }: { showRange?: bool
 
 const styles = StyleSheet.create({
   header: { backgroundColor: colors.background, borderBottomWidth: 1, borderBottomColor: colors.divider },
-  headerBar: { height: sizes.header, flexDirection: 'row', alignItems: 'center', gap: 2 },
+  headerBar: { minHeight: sizes.header, flexDirection: 'row', alignItems: 'center', gap: 2 },
   sync: {
     flexDirection: 'row',
     alignItems: 'center',

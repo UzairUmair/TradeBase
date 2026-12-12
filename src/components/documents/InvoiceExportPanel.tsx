@@ -1,7 +1,8 @@
+import { ChevronDown, FileText, ImageDown, MessageCircle, Printer, Share2 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, View } from 'react-native';
-import { AppButton, AppText, Card, InfoBanner, LoadingState, SectionHeader } from '@/components/ui';
+import { BottomSheet, AppButton, AppText, Card, InfoBanner, LoadingState, SectionHeader } from '@/components/ui';
 import { bundledInvoiceFont, deliverInvoice, invoiceGallerySaveAvailable, invoiceImagesAvailable, type InvoiceDelivery } from '@/services/invoiceDelivery';
 import { invoiceTemplate, invoiceTemplates, renderInvoice, type InvoicePrintModel, type InvoiceTemplateId } from '@/services/invoicePresentation';
 import { sampleInvoice } from '@/services/invoiceSample';
@@ -22,6 +23,9 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
   const [override, setOverride] = useState(initial.override);
   const [picked, setPicked] = useState<InvoiceTemplateId>();
   const selected = picked ?? override ?? businessDefault;
+  const { t: translate } = useTranslation();
+  const [sharing,setSharing]=useState(false);
+  const [expanded,setExpanded]=useState(defaultOnly);
   const [demo, setDemo] = useState(false);
   const [font, setFont] = useState<string>();
   const [message, setMessage] = useState('');
@@ -44,7 +48,7 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Invoice export failed. Try again.'); }
     finally { lock.current = false; setBusy(undefined); }
   };
-  const save = (kind: 'default' | 'invoice', value: InvoiceTemplateId | null) => perform(kind, async epoch => {
+  const save = (kind: 'default' | 'invoice', value: InvoiceTemplateId | null) => perform(kind==='invoice' && !value?'reset':kind, async epoch => {
     if (!saveChoice) return;
     await saveChoice(kind, value);
     assertAccountAccess(epoch);
@@ -63,7 +67,8 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
     if (typeof savedCount === 'number') setMessage(savedCount + ' invoice pages saved to Pictures/TradeBase.');
   });
   return <>
-    <Card style={{ gap: 12 }}>
+    {!defaultOnly && <AppButton variant="secondary" icon={FileText} iconRight={ChevronDown} label={translate("daily.template")+" · "+invoiceTemplate(selected).name} onPress={()=>setExpanded(!expanded)} />}
+    {(expanded || demo || initial.pending || initial.conflict) && <Card style={{ gap: 12 }}>
       <SectionHeader title={t('design')} subtitle={t('current', { name: invoiceTemplate(businessDefault).name })} />
       {initial.pending && <InfoBanner tone="warning" title={t('waiting')} message={t('pending')} />}
       {initial.conflict && <InfoBanner tone="warning" title={t('conflict')} message={t('latest')} />}
@@ -77,27 +82,32 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
         </Pressable>)}
       </ScrollView>
       {saveChoice && <View style={{ gap: 8 }}>
-        {!defaultOnly && <AppButton label={t('apply')} disabled={Boolean(busy) || override === selected} onPress={() => void save('invoice', selected)} />}
+        {!defaultOnly && <AppButton loading={busy==='invoice'} label={t('apply')} disabled={Boolean(busy) || override === selected} onPress={() => void save('invoice', selected)} />}
         {maySetDefault && <AppButton label={t('set')} loading={busy === 'default'} variant="secondary" disabled={Boolean(busy) || businessDefault === selected} onPress={() => void save('default', selected)} />}
-        {override && <AppButton label={t('reset')} variant="secondary" disabled={Boolean(busy)} onPress={() => void save('invoice', null)} />}
+        {override && <AppButton loading={busy==='reset'} label={t('reset')} variant="secondary" disabled={Boolean(busy)} onPress={() => void save('invoice', null)} />}
       </View>}
       {!defaultOnly && <AppButton variant="secondary" label={t(demo ? 'real' : 'sample')} disabled={Boolean(busy)} onPress={() => setDemo(!demo)} />}
-    </Card>
+    </Card>}
     {preview ? <>
       <AppText color="textSecondary">{preview.pageCount} {preview.pageCount === 1 ? 'page' : 'pages'} · A4</AppText>
       <InvoicePreviewFrame html={preview.html} />
     </> : !error && <LoadingState compact label={t('prepare')} />}
-    {!demo && !defaultOnly && <Card style={{ gap: 10 }}>
-      <SectionHeader title={t('share')} />
-      <AppButton label={t('pdf')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'pdf'} onPress={() => void delivery('pdf')} />
-      <AppButton label={t('print')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'print'} onPress={() => void delivery('print')} />
+    {!demo && !defaultOnly && <>
+      <AppButton label={translate('daily.share')} icon={Share2} disabled={!preview} onPress={()=>setSharing(true)} />
+      <BottomSheet visible={sharing} title={translate('daily.share')} onClose={()=>{if(!busy)setSharing(false)}}>
+      <View style={{gap:12}}>
+      <AppButton icon={FileText} label={t('pdf')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'pdf'} onPress={() => void delivery('pdf')} />
+      <AppButton icon={Printer} label={t('print')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'print'} onPress={() => void delivery('print')} />
       {invoiceImagesAvailable && <>
-        <AppButton label={t('whatsapp')} disabled={!font || Boolean(busy)} loading={busy === 'whatsapp'} onPress={() => void delivery('whatsapp')} />
+        <AppButton icon={MessageCircle} label={translate('daily.whatsapp')} disabled={!font || Boolean(busy)} loading={busy === 'whatsapp'} onPress={() => void delivery('whatsapp')} />
         <AppText variant="caption" color="textSecondary">{t('menu')}</AppText>
         <AppButton label={t('images')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'images'} onPress={() => void delivery('images')} />
-        {invoiceGallerySaveAvailable && <AppButton label={t('gallery')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'save'} onPress={() => void delivery('save')} />}
+        {invoiceGallerySaveAvailable && <AppButton icon={ImageDown} label={t('gallery')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'save'} onPress={() => void delivery('save')} />}
       </>}
-    </Card>}
+      {!!error && <AppText accessibilityRole="alert" color="danger">{error}</AppText>}
+      {!!message && <AppText accessibilityRole="alert">{message}</AppText>}
+      <AppButton variant="ghost" disabled={!!busy} label={translate('actions.cancel')} onPress={()=>setSharing(false)} />
+      </View></BottomSheet></>}
     {!!message && <AppText accessibilityRole="alert">{message}</AppText>}
     {!!error && <AppText accessibilityRole="alert" color="danger">{error}</AppText>}
   </>;
