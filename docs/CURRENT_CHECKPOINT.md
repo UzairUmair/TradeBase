@@ -1,5 +1,13 @@
 # Current development checkpoint
 
+## Build 12 · 12 December 2026
+
+Source e7c913c on feature/sync-foundation. [Checks and screenshots](evidence/build12/README.md).
+Android API 36 upgraded from 11 with retained read-only history. PDF and image
+choosers opened offline. No cloud, database or posting changes. Internal only.
+Next, validate the writable flows and remaining dialogs on a synthetic billing
+device, including larger type, error recovery and RTL. Check the cold-start gap.
+
 ## Build 11 interface and loading checkpoint · 12 December 2026
 
 Source 777ce7d on feature/sync-foundation. This is an internal test APK.
