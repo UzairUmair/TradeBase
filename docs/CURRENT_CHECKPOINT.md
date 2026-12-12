@@ -18,6 +18,16 @@ integration checked app reopen while offline, a lost server response, a
 second local edit, and a fresh SQLite installation recovering the result
 and reopening offline.
 
+The signed Build 10 APK was installed in place on the API 36 Android
+emulator. The app loaded the live Urdu / English default, reopened the
+original Cloud History invoice in airplane mode with Wi-Fi disabled, and
+generated its image in the Android share sheet. The APK SHA-256 is
+`3ab7790105ddf14473a4a0e865c9216e3bcbcbe2817529ecc774af16690a4ee4`.
+The implementation is in `e9950da`. Jest passed 642 tests across 52 suites.
+Expo lint, TypeScript, the web export, Worker tests, and the local SQLite
+schema checks passed. The staged code and release exports passed their
+credential scans.
+
 ## Invoice presentation and export
 
 Version code 9 adds ten invoice templates, invoice preview, per-business
