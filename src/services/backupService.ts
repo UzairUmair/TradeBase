@@ -50,7 +50,7 @@ async function validateSnapshot(source: Database, current: Database, bytes: numb
     assertBackupAccountOwner(owner, { version: 1, projectNamespace: account.projectNamespace, projectUrl: account.projectUrl, userId: account.userId }, ids.map(row => row.id), useAccountSessionStore.getState().businesses.map(business => business.id));
   } else if (process.env.NODE_ENV !== 'test') throw new Error('Verify the account before inspecting a backup.');
   const version = await source.getFirstAsync<{ version: number }>('SELECT MAX(version) AS version FROM schema_migrations');
-  if (version?.version === 11 && CURRENT_SCHEMA_VERSION === 12) {
+  if (version && [11, 12].includes(version.version) && version.version < CURRENT_SCHEMA_VERSION) {
     // Upgrade only the in-memory backup copy. The existing exact schema,
     // migration history and integrity checks below still apply.
     await initializeDatabase(source);

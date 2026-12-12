@@ -8,9 +8,10 @@ jest.mock('expo-sqlite', () => {
   const path = jest.requireActual('node:path');
   const directory = fs.mkdtempSync(path.join(jest.requireActual('node:os').tmpdir(), 'tradebase-download-'));
   const handles = [];
+  let installation = 1;
   return {
     openDatabaseAsync: async name => {
-      const native = new DatabaseSync(path.join(directory, name)); handles.push(native);
+      const native = new DatabaseSync(path.join(directory, installation + "-" + name)); handles.push(native);
       return {
         execAsync: async sql => native.exec(sql),
         runAsync: async (sql, ...params) => native.prepare(sql).run(...params),
@@ -20,6 +21,7 @@ jest.mock('expo-sqlite', () => {
         withTransactionAsync: async work => { native.exec('BEGIN'); try { await work(); native.exec('COMMIT'); } catch (error) { native.exec('ROLLBACK'); throw error; } },
       };
     },
+    __useInstallation: value => { installation = value; },
     __cleanup: () => { handles.forEach(handle => { if (handle.isOpen) handle.close(); }); fs.rmSync(directory, { recursive: true }); },
   };
 });
@@ -29,7 +31,7 @@ jest.mock('expo-crypto', () => ({
   digestStringAsync: async (_, value) => jest.requireActual('node:crypto').createHash('sha256').update(value).digest('hex'),
 }));
 
-const mockCloudAuth = { captureAccount: jest.fn(), assertAccount: jest.fn(), requestRecoverySnapshot: jest.fn() };
+const mockCloudAuth = { captureAccount: jest.fn(), assertAccount: jest.fn(), requestRecoverySnapshot: jest.fn(), requestInvoiceTemplate: jest.fn() };
 const mockRecoverySession = { getState: jest.fn() };
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockCloudAuth }));
 jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: mockRecoverySession }));
@@ -563,4 +565,67 @@ test('migration016 native feed validates object identity, string generation and 
   expect(() => store.applyFeedPage({ ...envelope, records: [{ ...records[0], key: { id: uuid() } }] })).toThrow('record_key_mismatch');
   expect(() => store.applyFeedPage({ ...envelope, records: [{ ...records[0], table: 'operations' }] })).toThrow('unsupported_table');
   expect(await store.applyFeedPage(envelope)).toMatchObject({ cursor: '7', staged: 7 });
+});
+
+test('an offline business default survives reopen, replays safely and restores to a second installation', async () => {
+  const { readInvoiceTemplates, saveInvoiceTemplate } = require('@/services/invoiceExportData');
+  const { watchInvoiceDefault } = require('@/services/invoiceDefaultStore');
+  const { createInvoiceTemplateSync } = require('../invoiceTemplateSync');
+  const sqlite = require('expo-sqlite');
+  const business = { id: scope.businessId, ownerUserId: scope.accountId, role: 'owner', archivedAt: null };
+  let online = false;
+  mockRecoverySession.getState.mockImplementation(() => ({
+    user: { id: scope.accountId }, phase: 'business_selection', online, businesses: [business],
+  }));
+  mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
+  let receipt = { businessId: business.id, templateId: null, revision: 0, outcome: 'read' };
+  let lastOperation;
+  let loseResponse = true;
+  const attempts = [];
+  mockCloudAuth.requestInvoiceTemplate.mockImplementation(async (_, request) => {
+    attempts.push(request);
+    if (request.operationId && request.operationId !== lastOperation) {
+      expect(request.revision).toBe(receipt.revision);
+      receipt = { ...receipt, templateId: request.templateId, revision: receipt.revision + 1, outcome: 'saved' };
+      lastOperation = request.operationId;
+      if (loseResponse) { loseResponse = false; throw new Error('response lost'); }
+    }
+    return new Response(JSON.stringify({ ...receipt, outcome: request.operationId ? 'saved' : 'read' }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  const sync = createInvoiceTemplateSync(() => online);
+  const stopWatch = watchInvoiceDefault(business.id, () => {});
+  try {
+    await saveInvoiceTemplate(business.id, null, 'urdu_english');
+    await db.detachAccountDatabase();
+    await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'urdu_english', pending: true });
+    await sync.run();
+    expect(attempts).toHaveLength(0);
+    online = true;
+    await sync.run();
+    online = false;
+    await saveInvoiceTemplate(business.id, null, 'soft_indigo');
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: true });
+    online = true;
+    sync.refresh();
+    await sync.run();
+    await sync.run();
+    expect(attempts[0]).toEqual(attempts[1]);
+    expect(attempts[2]).toMatchObject({ revision: 1, templateId: 'soft_indigo' });
+    expect(receipt.revision).toBe(2);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: false });
+    expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+
+    await db.detachAccountDatabase();
+    sqlite.__useInstallation(2);
+    await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'modern_minimal', pending: false });
+    await createInvoiceTemplateSync(() => online).run();
+    await db.detachAccountDatabase();
+    online = false;
+    await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: false });
+  } finally { stopWatch(); await db.detachAccountDatabase(); sqlite.__useInstallation(1); }
 });

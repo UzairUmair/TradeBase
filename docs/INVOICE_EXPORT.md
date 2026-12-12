@@ -2,11 +2,26 @@
 
 Open an invoice and choose **Document preview**. Browse the ten thumbnails,
 choose a design, and preview your invoice or the marked sample. Select
-**Apply to this invoice** to remember an override, **Set as business default**
-to change the default for that business on this installation, or **Use business
-default** to clear an override. The existing cloud preferences contract does
-not carry presentation settings. These choices live in account-scoped SQLite
-and do not create a financial operation. The **Invoice templates** button on the invoice list also opens the business default selector.
+**Apply to this invoice** to remember a device-local override, or **Use
+business default** to clear it. The business owner can select **Set as
+business default** in the preview or in **Invoice templates** on the invoice
+list.
+
+Build 10 saves the business default in account-scoped SQLite immediately and
+uploads it automatically through the authenticated TradeBase Worker. The
+default is shared with other authorized installations of the same business.
+A new installation or a reinstalled app loads it when that business's
+invoice templates or Cloud History is opened online. The app keeps the
+downloaded choice for offline preview and export. The invoice and any files
+needed for its presentation should already be available locally.
+
+**Cloud sync pending** means the change is still queued on that installation.
+The queue survives closing and reopening the app. A retry after a lost
+response uses the same operation ID, and a newer local choice is retained
+while an earlier save is being acknowledged. If another phone has already
+saved a conflicting revision, the app loads the cloud choice and displays
+a message so the owner can choose again. Presentation preferences are
+business-scoped and use no financial operations or billing-device transfer.
 
 A shared A4 renderer presents stored invoice numbers, currency, line values
 and totals. Local balances use the same completed payments and credits as

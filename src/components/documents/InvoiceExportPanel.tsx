@@ -8,15 +8,17 @@ import { assertAccountAccess, captureAccountAccess } from '@/services/accountAcc
 import { InvoicePreviewFrame } from './InvoicePreviewFrame';
 import { invoiceThumbnails } from './invoiceThumbnails';
 
-export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = false }: {
+export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = false, maySetDefault = true }: {
   model: InvoicePrintModel;
   defaultOnly?: boolean;
-  initial: { businessDefault: InvoiceTemplateId; override: InvoiceTemplateId | null };
+  maySetDefault?: boolean;
+  initial: { businessDefault: InvoiceTemplateId; override: InvoiceTemplateId | null; pending?: boolean; conflict?: boolean };
   saveChoice?: (kind: 'default' | 'invoice', value: InvoiceTemplateId | null) => Promise<void>;
 }) {
-  const [businessDefault, setBusinessDefault] = useState(initial.businessDefault);
+  const { businessDefault } = initial;
   const [override, setOverride] = useState(initial.override);
-  const [selected, setSelected] = useState(initial.override ?? initial.businessDefault);
+  const [picked, setPicked] = useState<InvoiceTemplateId>();
+  const selected = picked ?? override ?? businessDefault;
   const [demo, setDemo] = useState(false);
   const [font, setFont] = useState<string>();
   const [message, setMessage] = useState('');
@@ -43,13 +45,13 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
     if (!saveChoice) return;
     await saveChoice(kind, value);
     assertAccountAccess(epoch);
-    if (kind === 'default' && value) setBusinessDefault(value);
+    if (kind === 'default') setPicked(undefined);
     if (kind === 'invoice') {
       setOverride(value);
-      if (!value) setSelected(businessDefault);
+      setPicked(undefined);
     }
     setDemo(false);
-    setMessage(kind === 'default' ? 'Business default saved on this device.' : 'Invoice template updated.');
+    setMessage(kind === 'default' ? '' : 'Invoice template updated.');
   });
   const delivery = (kind: InvoiceDelivery) => perform(kind, async epoch => {
     if (!font || demo) return;
@@ -60,11 +62,13 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
   return <>
     <Card>
       <AppText variant="h3">Invoice design</AppText>
-      {saveChoice && <AppText color="textSecondary">Business default · {invoiceTemplate(businessDefault).name}</AppText>}
+      <AppText color="textSecondary">Business default · {invoiceTemplate(businessDefault).name}</AppText>
+      {initial.pending && <AppText color="textSecondary">Default saved locally. Cloud sync pending.</AppText>}
+      {initial.conflict && <AppText color="textSecondary">The business default was updated on another phone. Choose a design to change it again.</AppText>}
       <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ gap: 10, paddingVertical: 8 }}>
         {invoiceTemplates.map(template => <Pressable key={template.id} accessibilityRole="button"
           accessibilityState={{ selected: template.id === selected, disabled: Boolean(busy) }}
-          disabled={Boolean(busy)} onPress={() => { setSelected(template.id); setMessage(''); }}
+          disabled={Boolean(busy)} onPress={() => { setPicked(template.id); setMessage(''); }}
           style={{ width: 128, gap: 6, borderWidth: 2, borderColor: template.id === selected ? template.accent : '#dbe0de', borderRadius: 8, padding: 7 }}>
           <Image source={invoiceThumbnails[template.id]} resizeMode="contain" accessible={false} style={{ height: 136, width: '100%' }} />
           <AppText variant="bodyMedium">{template.name}</AppText>
@@ -72,7 +76,7 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
       </ScrollView>
       {saveChoice && <View style={{ gap: 8 }}>
         {!defaultOnly && <AppButton label="Apply to this invoice" disabled={Boolean(busy) || override === selected} onPress={() => void save('invoice', selected)} />}
-        <AppButton label="Set as business default" variant="secondary" disabled={Boolean(busy) || businessDefault === selected} onPress={() => void save('default', selected)} />
+        {maySetDefault && <AppButton label="Set as business default" variant="secondary" disabled={Boolean(busy) || businessDefault === selected} onPress={() => void save('default', selected)} />}
         {override && <AppButton label="Use business default" variant="secondary" disabled={Boolean(busy)} onPress={() => void save('invoice', null)} />}
       </View>}
       {!defaultOnly && <AppButton variant="secondary" label={demo ? 'Preview real invoice' : 'Preview with sample data'} disabled={Boolean(busy)} onPress={() => setDemo(!demo)} />}

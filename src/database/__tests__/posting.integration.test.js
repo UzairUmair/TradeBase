@@ -384,10 +384,10 @@ describe('persistent accounting service integration', () => {
     await saveInvoiceTemplate(business.id, null, 'corporate_blue');
     await saveInvoiceTemplate(business.id, invoice.id, 'urdu_english');
     await saveInvoiceTemplate(other.id, null, 'olive_compact');
-    expect(await readInvoiceTemplates(business.id, invoice.id)).toEqual({ businessDefault: 'corporate_blue', override: 'urdu_english' });
-    expect(await readInvoiceTemplates(other.id, invoice.id)).toEqual({ businessDefault: 'olive_compact', override: null });
+    expect(await readInvoiceTemplates(business.id, invoice.id)).toMatchObject({ businessDefault: 'corporate_blue', override: 'urdu_english' });
+    expect(await readInvoiceTemplates(other.id, invoice.id)).toMatchObject({ businessDefault: 'olive_compact', override: null });
     await saveInvoiceTemplate(business.id, invoice.id, null);
-    expect(await readInvoiceTemplates(business.id, invoice.id)).toEqual({ businessDefault: 'corporate_blue', override: null });
+    expect(await readInvoiceTemplates(business.id, invoice.id)).toMatchObject({ businessDefault: 'corporate_blue', override: null });
     expect(await operationCount()).toEqual(beforeExport);
     await inReadTransaction(async (db) => {
       expect((await db.getFirstAsync("SELECT COUNT(*) AS n FROM journal_entries WHERE business_id=? AND state='posted'", business.id)).n).toBe(6);

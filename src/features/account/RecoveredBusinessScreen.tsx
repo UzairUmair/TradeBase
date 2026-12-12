@@ -10,6 +10,7 @@ import { InvoiceExportPanel } from '@/components/documents/InvoiceExportPanel';
 import { defaultInvoiceTemplate, type InvoicePrintModel } from '@/services/invoicePresentation';
 import { useAppStore } from '@/stores/appStore';
 import { formatDate } from '@/utils/format';
+import { useInvoiceTemplateChoice } from '@/hooks/useInvoiceTemplateChoice';
 
 type Page = NonNullable<Awaited<ReturnType<typeof readRecoveredBusiness>>>;
 
@@ -17,6 +18,7 @@ export function RecoveredBusinessScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { t } = useTranslation('account');
   const business = useAccountSessionStore(s => s.businesses.find(row => row.id === id && !row.archivedAt && !row.localAvailable));
+  const { choice: templateChoice } = useInvoiceTemplateChoice(business?.id);
   const userId = useAccountSessionStore(s => s.user?.id);
   const online = useAccountSessionStore(s => s.online);
   const language = useAppStore(state => state.language);
@@ -58,7 +60,7 @@ export function RecoveredBusinessScreen() {
   if (business && invoiceId) return <AccountFrame title={invoice?.model?.number ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
     <AppButton variant="secondary" label="Back to cloud history" onPress={() => setInvoiceId(undefined)} />
     {invoice?.key !== invoiceKey ? <AppText accessibilityRole="progressbar">Loading invoice…</AppText>
-      : invoice.model ? <InvoiceExportPanel key={invoiceKey} model={invoice.model} initial={{ businessDefault: defaultInvoiceTemplate, override: null }} />
+      : invoice.model ? <InvoiceExportPanel key={invoiceKey} model={invoice.model} initial={{ businessDefault: templateChoice?.businessDefault ?? defaultInvoiceTemplate, override: null }} />
         : <AppText accessibilityRole="alert">{t('cloudHistoryUnavailable')}</AppText>}
   </AccountFrame>;
 

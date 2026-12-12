@@ -87,3 +87,28 @@ test('normalizes business listing and keeps SQL errors out of responses', async 
   assert.equal(denied.status, 404);
   assert.deepEqual(await denied.json(), { error: 'operation_not_supported' });
 });
+
+test('invoice template preference endpoint uses the Worker session and accepts only complete writes', async () => {
+  const calls = [];
+  const worker = createWorker({ accessFor: (_, hash) => ({
+    async invoiceTemplateDefault(input) {
+      assert.notEqual(hash, sessionToken);
+      calls.push(input);
+      return { businessId: input.businessId, templateId: null, revision: 0, outcome: 'read' };
+    },
+  }) });
+  const post = (input, authenticated = true) => worker.fetch(new Request(root + '/settings/v1/invoice-template', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(authenticated ? { Authorization: `Bearer ${sessionToken}` } : {}) },
+    body: JSON.stringify(input),
+  }), {});
+  const read = { businessId: account };
+  const write = { ...read, operationId: account, revision: 0, templateId: 'urdu_english' };
+  assert.equal((await post(read, false)).status, 401);
+  assert.equal((await post({ ...read, revision: 0 })).status, 400);
+  assert.equal((await post({ ...write, templateId: 'arbitrary' })).status, 400);
+  assert.equal((await post({ ...write, revision: -1 })).status, 400);
+  assert.equal((await post(read)).status, 200);
+  assert.equal((await post(write)).status, 200);
+  assert.deepEqual(calls, [read, write]);
+});

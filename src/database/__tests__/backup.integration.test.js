@@ -158,12 +158,21 @@ test('schema 11 backup opens through the additive numbering upgrade', async () =
     DROP TABLE sync_document_number_claims;
     DROP TABLE sync_document_number_reservations;
     DROP TABLE sync_document_number_authority;
-    DELETE FROM schema_migrations WHERE version=12;
+    DROP TABLE invoice_template_defaults;
+    DELETE FROM schema_migrations WHERE version>=12;
   `);
   const bytes = await source.serializeAsync();
   await source.closeAsync();
-  expect((await previewBackup(bytes)).schemaVersion).toBe(12);
-  expect((await restoreBackup(bytes)).schemaVersion).toBe(12);
+  expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+  expect((await restoreBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+});
+
+test('schema 12 backup is upgraded with the cloud invoice template cache', async () => {
+  const source = await require('expo-sqlite').deserializeDatabaseAsync(await createBackup());
+  await source.execAsync('DROP TABLE invoice_template_defaults; DELETE FROM schema_migrations WHERE version=13;');
+  const bytes = await source.serializeAsync();
+  await source.closeAsync();
+  expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
 });
 
 test('portable backup cannot introduce or rewind document-number authority', async () => {
@@ -420,7 +429,8 @@ test('legacy local-only billing resumes on its original installation and stays g
         DROP TABLE sync_document_number_claims;
         DROP TABLE sync_document_number_reservations;
         DROP TABLE sync_document_number_authority;
-        DELETE FROM schema_migrations WHERE version=12;
+        DROP TABLE invoice_template_defaults;
+        DELETE FROM schema_migrations WHERE version>=12;
       `);
       legacy = await source.serializeAsync();
     } finally { await source.closeAsync(); }

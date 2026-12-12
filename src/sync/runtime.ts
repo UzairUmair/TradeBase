@@ -17,6 +17,8 @@ import { cloudAuth } from '@/cloud/runtime';
 import { resumeOnlineAccount } from '@/services/accountCoordinator';
 import { AutomaticAttachmentSync } from './attachments';
 import { TransferError, type AuthorizedRequest } from '@/cloud/attachments/types';
+import { subscribeInvoiceDefaultWake } from '@/services/invoiceDefaultStore';
+import { createInvoiceTemplateSync } from './invoiceTemplateSync';
 
 let stopRuntime: (() => void) | null = null;
 let wakeRuntime: (() => void) | null = null;
@@ -36,9 +38,12 @@ export function startAutomaticSync(): () => void {
   let enrollment: AbortController | null = null;
   const enrollmentChecks = new Map<string, { attempts: number; retryAt: number }>();
   const canTransfer = () => active && connected === true;
+  const templates = createInvoiceTemplateSync(canTransfer);
+  const settingsScheduler = new SyncScheduler(() => templates.run(), () => undefined);
+  settingsScheduler.conditions(active, false);
   const clearWorker = () => { worker?.stop(); worker = null; pilot = null; workerKey = ''; };
   const clearEnrollment = () => { enrollment?.abort(); enrollmentChecks.clear(); };
-  const reset = () => { clearWorker(); clearEnrollment(); attachments?.stop(); attachments = null; workspaceGeneration = null; accountRetryAt = 0; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
+  const reset = () => { templates.cancel(); clearWorker(); clearEnrollment(); attachments?.stop(); attachments = null; workspaceGeneration = null; accountRetryAt = 0; useSyncStatus.setState({ businessId: '', state: 'local', summary: EMPTY_SUMMARY, accepted: false, connected }); };
   const scheduler = new SyncScheduler(async () => {
     const account = getAccountScope();
     const session = useAccountSessionStore.getState();
@@ -165,11 +170,12 @@ export function startAutomaticSync(): () => void {
     connected = state.isConnected === false || state.isInternetReachable === false ? false : state.isConnected === true ? true : null;
     if (connected === true && previous !== true) { accountRetryAt = 0; enrollmentChecks.clear(); }
     useSyncStatus.setState({ connected });
-    if (connected !== true) { worker?.stop(); clearEnrollment(); pilot?.clearApproval(); attachments?.stop(); attachments = null; }
+    if (connected !== true) { templates.cancel(); worker?.stop(); clearEnrollment(); pilot?.clearApproval(); attachments?.stop(); attachments = null; }
     // Still refresh local durable status when offline. The worker itself performs no HTTP.
     scheduler.conditions(active, true);
+    settingsScheduler.conditions(active, connected === true);
   };
-  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) { worker?.stop(); clearEnrollment(); pilot?.clearApproval(); attachments?.stop(); attachments = null; } scheduler.conditions(active, true); });
+  const app = AppState.addEventListener('change', state => { active = state === 'active'; if (!active) templates.cancel(); settingsScheduler.conditions(active, connected === true); if (!active) { worker?.stop(); clearEnrollment(); pilot?.clearApproval(); attachments?.stop(); attachments = null; } scheduler.conditions(active, true); });
   let receivedNetworkEvent = false;
   const net = Network.addNetworkStateListener(state => {
     receivedNetworkEvent = true;
@@ -177,15 +183,17 @@ export function startAutomaticSync(): () => void {
   });
   void Network.getNetworkStateAsync().then(state => { if (!stopped && !receivedNetworkEvent) network(state); }).catch(() => undefined);
   const commit = subscribeCommittedCommands(() => scheduler.trigger());
+  const settingsCommit = subscribeInvoiceDefaultWake(() => settingsScheduler.trigger());
   const sessions = useAccountSessionStore.subscribe((state, previous) => {
     if (state.user?.id !== previous.user?.id || !['ready','authorized_offline','business_selection','no_businesses'].includes(state.phase)) reset();
     scheduler.trigger();
+    settingsScheduler.trigger();
   });
   const business = useAppStore.subscribe((state, previous) => { if (state.activeBusinessId !== previous.activeBusinessId) scheduler.trigger(); });
   scheduler.trigger();
   const wake = () => scheduler.trigger();
   wakeRuntime = wake;
-  const stop = () => { stopped = true; scheduler.stop(); reset(); app.remove(); net.remove(); commit(); sessions(); business(); if (stopRuntime === stop) stopRuntime = null; if (wakeRuntime === wake) wakeRuntime = null; };
+  const stop = () => { stopped = true; settingsScheduler.stop(); settingsCommit(); scheduler.stop(); reset(); app.remove(); net.remove(); commit(); sessions(); business(); if (stopRuntime === stop) stopRuntime = null; if (wakeRuntime === wake) wakeRuntime = null; };
   stopRuntime = stop;
   return stop;
 }

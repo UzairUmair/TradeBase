@@ -605,6 +605,10 @@ export class CloudAuthClient {
     if (!syncRpcs.includes(rpc)) throw new Error('Invalid synchronization RPC.');
     return this.requestSyncPost(scope, `/rest/v1/rpc/${rpc}`, input, signal);
   }
+  requestInvoiceTemplate(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (!this.requireConfig().workerUrl) throw new Error('Invoice template sync requires the TradeBase Worker.');
+    return this.requestSyncPost(scope, '/settings/v1/invoice-template', input, signal);
+  }
   requestRecoverySnapshot(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
     if (!this.requireConfig().workerUrl) throw new Error('Cloud recovery requires the TradeBase Worker.');
     return this.requestSyncPost(scope, '/recovery/v1/snapshot', input, signal);

@@ -4,6 +4,10 @@ import { handleFiles } from './files.mjs';
 
 const workerToken = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const invoiceTemplates = new Set([
+  'corporate_blue','modern_minimal','emerald_sidebar','editorial_serif','graphite_ledger',
+  'swiss_coral','copper_boutique','soft_indigo','urdu_english','olive_compact',
+]);
 const hex = bytes => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const hashToken = async token => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
 
@@ -54,6 +58,12 @@ function makeAccess(env, hash) {
     async invoke(operation, args = {}) {
       const sql = database(env, 'RUNTIME_DATABASE_URL');
       const [row] = await sql`select tradebase_api.invoke_worker_rpc(decode(${hash}, 'hex'), ${operation}, ${JSON.stringify(args)}::jsonb) as result`;
+      return row.result;
+    },
+    async invoiceTemplateDefault({ businessId, templateId = null, revision = null, operationId = null }) {
+      const sql = database(env, 'RUNTIME_DATABASE_URL');
+      const [row] = await sql`select tradebase_api.invoice_template_default(decode(${hash}, 'hex'),
+        ${businessId}::uuid, ${templateId}::text, ${revision}::integer, ${operationId}::uuid) as result`;
       return row.result;
     },
     async recoverySnapshot({ businessId, registrationId, requestId, snapshotId, cursor, limit }) {
@@ -161,6 +171,18 @@ export function createWorker({ verify = verifyFirebaseIdentity, issue = issueSes
         }
         if (!workerToken.test(bearer ?? '')) throw new RequestError(401, 'session_required');
         const access = accessFor(env, await hashToken(bearer));
+        if (url.pathname === '/settings/v1/invoice-template' && request.method === 'POST' && !url.search) {
+          const body = await readObject(request, 512);
+          const { businessId, templateId, revision, operationId } = body;
+          const size = Object.keys(body).length;
+          const write = size === 4 && invoiceTemplates.has(templateId)
+            && Number.isInteger(revision) && revision >= 0 && revision < 2147483647
+            && typeof operationId === 'string' && uuid.test(operationId);
+          if (typeof businessId !== 'string' || !uuid.test(businessId) || (size !== 1 && !write)) {
+            throw new RequestError(400, 'invalid_request');
+          }
+          return json(200, await access.invoiceTemplateDefault(body));
+        }
         if (url.pathname === '/recovery/v1/snapshot' && request.method === 'POST' && !url.search) {
           const body = await readObject(request, 2048);
           const { businessId, registrationId, requestId, snapshotId = null, cursor = '0', limit = 50 } = body;

@@ -1,5 +1,23 @@
 # Current development checkpoint
 
+## Cloud invoice template defaults
+
+The new authenticated Worker settings endpoint reads and updates the default
+invoice template in the live Neon `tradebase_live` database. Build 10 stores
+the pending choice and confirmed revision in account-scoped SQLite. The
+business owner can publish a choice, and authorized members can recover it
+independently of billing-device authority. Existing per-invoice overrides
+are stored locally.
+
+The production Worker deployment is `78db5876-b591-496a-a1cd-73df634a79c1`.
+A smoke test used the existing synthetic Android QA business to save a
+default, retry with the same operation ID, and recover the same revision
+from a second Firebase session. The disposable PostgreSQL suite also
+checked business scoping and stale-write rejection. The file-backed SQLite
+integration checked app reopen while offline, a lost server response, a
+second local edit, and a fresh SQLite installation recovering the result
+and reopening offline.
+
 ## Invoice presentation and export
 
 Version code 9 adds ten invoice templates, invoice preview, per-business

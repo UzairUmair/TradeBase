@@ -3,20 +3,41 @@ import { invoiceView } from '@/mock/select/documents';
 import { readBusinessLogoDataUri } from '@/services/businessLogo';
 import type { Dataset, Invoice } from '@/types';
 import { todayLocal } from '@/utils/localDate';
+import { newUuid } from '@/database/ids';
+import { useAccountSessionStore } from '@/stores/accountSessionStore';
+import { invoiceDefaultSelect, publishInvoiceDefault, wakeInvoiceDefaults, type CachedInvoiceDefault } from './invoiceDefaultStore';
 import { defaultInvoiceTemplate, invoiceTemplate, type InvoicePrintModel, type InvoiceTemplateId } from './invoicePresentation';
 
-export async function readInvoiceTemplates(businessId: string, invoiceId: string) {
-  const rows = await inReadTransaction(tx => tx.getAllAsync<{ key: string; value_json: string }>(
-    'SELECT key,value_json FROM app_settings WHERE business_id=? AND key IN (?,?)',
-    businessId, 'invoice_template', 'invoice_template:' + invoiceId));
-  const read = (key: string) => {
-    try { return invoiceTemplate(JSON.parse(rows.find(row => row.key === key)?.value_json ?? 'null')).id; }
-    catch { return defaultInvoiceTemplate; }
-  };
-  return { businessDefault: read('invoice_template'), override: rows.some(row => row.key === 'invoice_template:' + invoiceId) ? read('invoice_template:' + invoiceId) : null };
+export function readInvoiceTemplates(businessId: string, invoiceId: string) {
+  return inReadTransaction(async tx => {
+    const rows = await tx.getAllAsync<{ key: string; value_json: string }>(
+      'SELECT key,value_json FROM app_settings WHERE business_id=? AND key IN (?,?)',
+      businessId, 'invoice_template', 'invoice_template:' + invoiceId);
+    const read = (key: string) => {
+      try { return invoiceTemplate(JSON.parse(rows.find(row => row.key === key)?.value_json ?? 'null')).id; }
+      catch { return defaultInvoiceTemplate; }
+    };
+    const cached = await tx.getFirstAsync<CachedInvoiceDefault>(invoiceDefaultSelect, businessId);
+    return { pending: Boolean(cached?.operation_id), conflict: Boolean(cached?.conflict),
+      businessDefault: cached ? invoiceTemplate(cached.queued_template_id ?? cached.pending_template_id ?? cached.template_id).id : read('invoice_template'), override: rows.some(row => row.key === 'invoice_template:' + invoiceId) ? read('invoice_template:' + invoiceId) : null };
+  });
 }
 
 export async function saveInvoiceTemplate(businessId: string, invoiceId: string | null, value: InvoiceTemplateId | null) {
+  if (!invoiceId && getAccountScope()) {
+    const membership = useAccountSessionStore.getState().businesses.find(b => b.id === businessId);
+    if (membership && (membership.archivedAt || membership.role !== 'owner')) throw new Error('Only the business owner can set the default template.');
+    const template = value ?? defaultInvoiceTemplate;
+    await inWriteTransaction(tx => tx.runAsync(`INSERT INTO invoice_template_defaults(business_id,pending_template_id,operation_id)
+      VALUES (?,?,?) ON CONFLICT(business_id) DO UPDATE SET pending_template_id=COALESCE(invoice_template_defaults.pending_template_id,excluded.pending_template_id),
+        operation_id=COALESCE(invoice_template_defaults.operation_id,excluded.operation_id),
+        queued_template_id=CASE WHEN invoice_template_defaults.operation_id IS NOT NULL THEN excluded.pending_template_id END,
+        queued_operation_id=CASE WHEN invoice_template_defaults.operation_id IS NOT NULL THEN excluded.operation_id END,
+        conflict=0`, businessId, template, newUuid()));
+    publishInvoiceDefault(businessId);
+    wakeInvoiceDefaults();
+    return;
+  }
   const key = invoiceId ? 'invoice_template:' + invoiceId : 'invoice_template';
   await inWriteTransaction(async tx => {
     if (value === null) await tx.runAsync('DELETE FROM app_settings WHERE business_id=? AND key=?', businessId, key);
