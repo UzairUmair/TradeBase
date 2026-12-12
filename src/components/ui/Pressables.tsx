@@ -2,7 +2,6 @@ import type { LucideIcon } from 'lucide-react-native';
 import { Plus } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   StyleSheet,
   View,
@@ -17,6 +16,7 @@ import { colors, motion, radius, shadows, sizes, spacing } from '@/theme';
 import { haptics } from '@/utils/haptics';
 
 import { AppText } from './AppText';
+import { BrandLoader } from './Loading';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -93,7 +93,7 @@ const BUTTON: Record<ButtonVariant, { bg: string; fg: string; border?: string }>
   dangerOutline: { bg: colors.surface, fg: colors.danger, border: colors.dangerBorder },
   inverse: { bg: colors.onPrimarySubtle, fg: colors.onPrimary },
 };
-const BUTTON_HEIGHT: Record<ButtonSize, number> = { lg: 52, md: 48, sm: 40 };
+const BUTTON_HEIGHT: Record<ButtonSize, number> = { lg: 52, md: 48, sm: 48 };
 
 export function AppButton({
   label,
@@ -131,13 +131,12 @@ export function AppButton({
         style,
       ]}>
       {loading ? (
-        <ActivityIndicator size="small" color={v.fg} />
+        <BrandLoader size={size === 'sm' ? 18 : 20} color={v.fg} decorative />
       ) : (
         Icon && <Icon size={iconSize} color={v.fg} strokeWidth={2.2} />
       )}
       <AppText
         variant={size === 'sm' ? 'buttonSm' : 'button'}
-        numberOfLines={1}
         align="center"
         style={{ color: v.fg, flexShrink: 1 }}>
         {label}

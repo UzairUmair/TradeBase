@@ -1,12 +1,14 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, View } from 'react-native';
-import { AppButton, AppText, Card } from '@/components/ui';
+import { AppButton, AppText, Card, InfoBanner, LoadingState, SectionHeader } from '@/components/ui';
 import { bundledInvoiceFont, deliverInvoice, invoiceGallerySaveAvailable, invoiceImagesAvailable, type InvoiceDelivery } from '@/services/invoiceDelivery';
 import { invoiceTemplate, invoiceTemplates, renderInvoice, type InvoicePrintModel, type InvoiceTemplateId } from '@/services/invoicePresentation';
 import { sampleInvoice } from '@/services/invoiceSample';
 import { assertAccountAccess, captureAccountAccess } from '@/services/accountAccessEpoch';
 import { InvoicePreviewFrame } from './InvoicePreviewFrame';
 import { invoiceThumbnails } from './invoiceThumbnails';
+import { colors } from '@/theme';
 
 export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = false, maySetDefault = true }: {
   model: InvoicePrintModel;
@@ -15,6 +17,7 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
   initial: { businessDefault: InvoiceTemplateId; override: InvoiceTemplateId | null; pending?: boolean; conflict?: boolean };
   saveChoice?: (kind: 'default' | 'invoice', value: InvoiceTemplateId | null) => Promise<void>;
 }) {
+  const { t } = useTranslation('common', { keyPrefix: 'invoiceDesign' });
   const { businessDefault } = initial;
   const [override, setOverride] = useState(initial.override);
   const [picked, setPicked] = useState<InvoiceTemplateId>();
@@ -60,40 +63,39 @@ export function InvoiceExportPanel({ model, initial, saveChoice, defaultOnly = f
     if (typeof savedCount === 'number') setMessage(savedCount + ' invoice pages saved to Pictures/TradeBase.');
   });
   return <>
-    <Card>
-      <AppText variant="h3">Invoice design</AppText>
-      <AppText color="textSecondary">Business default · {invoiceTemplate(businessDefault).name}</AppText>
-      {initial.pending && <AppText color="textSecondary">Default saved locally. Cloud sync pending.</AppText>}
-      {initial.conflict && <AppText color="textSecondary">The business default was updated on another phone. Choose a design to change it again.</AppText>}
+    <Card style={{ gap: 12 }}>
+      <SectionHeader title={t('design')} subtitle={t('current', { name: invoiceTemplate(businessDefault).name })} />
+      {initial.pending && <InfoBanner tone="warning" title={t('waiting')} message={t('pending')} />}
+      {initial.conflict && <InfoBanner tone="warning" title={t('conflict')} message={t('latest')} />}
       <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ gap: 10, paddingVertical: 8 }}>
         {invoiceTemplates.map(template => <Pressable key={template.id} accessibilityRole="button"
           accessibilityState={{ selected: template.id === selected, disabled: Boolean(busy) }}
           disabled={Boolean(busy)} onPress={() => { setPicked(template.id); setMessage(''); }}
-          style={{ width: 128, gap: 6, borderWidth: 2, borderColor: template.id === selected ? template.accent : '#dbe0de', borderRadius: 8, padding: 7 }}>
+          style={{ width: 128, gap: 6, borderWidth: 2, borderColor: template.id === selected ? colors.primary : colors.border, backgroundColor: template.id === selected ? colors.mintSoft : colors.surface, borderRadius: 12, padding: 7 }}>
           <Image source={invoiceThumbnails[template.id]} resizeMode="contain" accessible={false} style={{ height: 136, width: '100%' }} />
           <AppText variant="bodyMedium">{template.name}</AppText>
         </Pressable>)}
       </ScrollView>
       {saveChoice && <View style={{ gap: 8 }}>
-        {!defaultOnly && <AppButton label="Apply to this invoice" disabled={Boolean(busy) || override === selected} onPress={() => void save('invoice', selected)} />}
-        {maySetDefault && <AppButton label="Set as business default" variant="secondary" disabled={Boolean(busy) || businessDefault === selected} onPress={() => void save('default', selected)} />}
-        {override && <AppButton label="Use business default" variant="secondary" disabled={Boolean(busy)} onPress={() => void save('invoice', null)} />}
+        {!defaultOnly && <AppButton label={t('apply')} disabled={Boolean(busy) || override === selected} onPress={() => void save('invoice', selected)} />}
+        {maySetDefault && <AppButton label={t('set')} loading={busy === 'default'} variant="secondary" disabled={Boolean(busy) || businessDefault === selected} onPress={() => void save('default', selected)} />}
+        {override && <AppButton label={t('reset')} variant="secondary" disabled={Boolean(busy)} onPress={() => void save('invoice', null)} />}
       </View>}
-      {!defaultOnly && <AppButton variant="secondary" label={demo ? 'Preview real invoice' : 'Preview with sample data'} disabled={Boolean(busy)} onPress={() => setDemo(!demo)} />}
+      {!defaultOnly && <AppButton variant="secondary" label={t(demo ? 'real' : 'sample')} disabled={Boolean(busy)} onPress={() => setDemo(!demo)} />}
     </Card>
     {preview ? <>
       <AppText color="textSecondary">{preview.pageCount} {preview.pageCount === 1 ? 'page' : 'pages'} · A4</AppText>
       <InvoicePreviewFrame html={preview.html} />
-    </> : !error && <AppText accessibilityRole="progressbar">Preparing preview…</AppText>}
-    {!demo && !defaultOnly && <Card>
-      <AppText variant="h3">Export invoice</AppText>
-      <AppButton label="Share PDF" variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'pdf'} onPress={() => void delivery('pdf')} />
-      <AppButton label="Print" variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'print'} onPress={() => void delivery('print')} />
+    </> : !error && <LoadingState compact label={t('prepare')} />}
+    {!demo && !defaultOnly && <Card style={{ gap: 10 }}>
+      <SectionHeader title={t('share')} />
+      <AppButton label={t('pdf')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'pdf'} onPress={() => void delivery('pdf')} />
+      <AppButton label={t('print')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'print'} onPress={() => void delivery('print')} />
       {invoiceImagesAvailable && <>
-        <AppButton label="Share images to WhatsApp" disabled={!font || Boolean(busy)} loading={busy === 'whatsapp'} onPress={() => void delivery('whatsapp')} />
-        <AppText color="textSecondary">Choose WhatsApp, WhatsApp Business, or another app in the Android share menu.</AppText>
-        <AppButton label="Share images" variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'images'} onPress={() => void delivery('images')} />
-        {invoiceGallerySaveAvailable && <AppButton label="Save images to Gallery" variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'save'} onPress={() => void delivery('save')} />}
+        <AppButton label={t('whatsapp')} disabled={!font || Boolean(busy)} loading={busy === 'whatsapp'} onPress={() => void delivery('whatsapp')} />
+        <AppText variant="caption" color="textSecondary">{t('menu')}</AppText>
+        <AppButton label={t('images')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'images'} onPress={() => void delivery('images')} />
+        {invoiceGallerySaveAvailable && <AppButton label={t('gallery')} variant="secondary" disabled={!font || Boolean(busy)} loading={busy === 'save'} onPress={() => void delivery('save')} />}
       </>}
     </Card>}
     {!!message && <AppText accessibilityRole="alert">{message}</AppText>}

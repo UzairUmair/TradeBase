@@ -1,5 +1,6 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { AppText } from '@/components/ui';
+import { AppText, LoadingState } from '@/components/ui';
 import { useFormatters } from '@/hooks/useData';
 import { captureAccountAccess, assertAccountAccess } from '@/services/accountAccessEpoch';
 import { localInvoicePrintModel, saveInvoiceTemplate } from '@/services/invoiceExportData';
@@ -11,6 +12,7 @@ import { useInvoiceTemplateChoice } from '@/hooks/useInvoiceTemplateChoice';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 
 export function LocalInvoiceExport({ dataset, invoice }: { dataset: Dataset; invoice: Invoice }) {
+  const { t } = useTranslation();
   const language = useAppStore(state => state.language);
   const { date } = useFormatters();
   const [model, setModel] = useState<Awaited<ReturnType<typeof localInvoicePrintModel>>>();
@@ -31,17 +33,18 @@ export function LocalInvoiceExport({ dataset, invoice }: { dataset: Dataset; inv
     return () => { current = false; };
   }, [dataset, invoice, language, date, businessId]);
   if (error || failed) return <AppText accessibilityRole="alert" color="danger">{error || 'Template settings are unavailable.'}</AppText>;
-  if (!model || !choice) return <AppText accessibilityRole="progressbar">Loading invoice…</AppText>;
+  if (!model || !choice) return <LoadingState compact label={t('states.invoice')} />;
   return <InvoiceExportPanel model={model} initial={choice} maySetDefault={maySetDefault}
     saveChoice={(kind, value) => saveInvoiceTemplate(businessId, kind === 'invoice' ? invoice.id : null, value)} />;
 }
 
 export function InvoiceTemplateSettings({ businessId }: { businessId: string }) {
+  const { t } = useTranslation();
   const language = useAppStore(state => state.language);
   const { choice, failed } = useInvoiceTemplateChoice(businessId);
   const maySetDefault = useAccountSessionStore(state => !state.businesses.some(b => b.id === businessId && b.role !== 'owner'));
   if (failed) return <AppText accessibilityRole="alert" color="danger">Template settings are unavailable.</AppText>;
-  if (!choice) return <AppText accessibilityRole="progressbar">Loading templates…</AppText>;
+  if (!choice) return <LoadingState compact label={t('states.templates')} />;
   return <InvoiceExportPanel model={{ ...sampleInvoice, language }} defaultOnly initial={choice} maySetDefault={maySetDefault}
     saveChoice={(_, value) => saveInvoiceTemplate(businessId, null, value)} />;
 }

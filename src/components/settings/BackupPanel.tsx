@@ -18,7 +18,7 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
   const { t } = useTranslation();
   const businessId = useAppStore(state => state.activeBusinessId);
   const [legacyConfirmation,setLegacyConfirmation] = useState('');
-  const [busy, setBusy] = useState(false); const lock = useRef(false);
+  const [task, setTask] = useState<string>(); const busy = !!task; const lock = useRef(false);
   const [error, setError] = useState(''); const [message, setMessage] = useState('');
   const [history, setHistory] = useState<BackupEvent[]>([]);
   const [selected, setSelected] = useState<{ name: string; bytes: Uint8Array; preview: BackupPreview } | null>(null);
@@ -32,10 +32,10 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
   const focused = useRef(true);
   useFocusEffect(useCallback(() => { focused.current = true; return () => { focused.current = false; setRecoveryKey(''); setSavedKey(''); }; },[]));
   useEffect(() => { let active = true; backupHistory().then(rows => { if (active) setHistory(rows); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, []);
-  const run = async (work: () => Promise<void>) => {
-    if (lock.current) return; lock.current = true; setBusy(true); setError(''); setMessage('');
+  const run = async (key: string, work: () => Promise<void>) => {
+    if (lock.current) return; lock.current = true; setTask(key); setError(''); setMessage('');
     try { await work(); } catch (cause) { setError(cause instanceof Error ? cause.message : t('recovery.failed')); }
-    finally { lock.current = false; setBusy(false); }
+    finally { lock.current = false; setTask(undefined); }
   };
   const reload = async () => {
     const bootstrap = await loadLocalBootstrap();
@@ -49,12 +49,12 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
     <Card><AppText>{t('recovery.localOnly')}</AppText></Card>
     <AppText>{t('recovery.contents')}</AppText>
     {page === 'backup' && <>
-      <AppButton label={t('recovery.prepare')} loading={busy} onPress={() => run(async () => { setRecoveryKey(''); setSavedKey(''); const key = await generateRecoveryKey(); if (focused.current) setRecoveryKey(key); })}/>
+      <AppButton label={t('recovery.prepare')} disabled={busy} loading={task === 'prepare'} onPress={() => run('prepare', async () => { setRecoveryKey(''); setSavedKey(''); const key = await generateRecoveryKey(); if (focused.current) setRecoveryKey(key); })}/>
       {!!recoveryKey && <Card>
         <AppText>{t('recovery.keyHelp')}</AppText>
         <AppText selectable>{recoveryKey}</AppText>
         <AppTextInput label={t('recovery.savedKeyLabel')} value={savedKey} onChangeText={setSavedKey}/>
-        <AppButton label={t('recovery.exportEncrypted')} loading={busy} onPress={() => run(async () => {
+        <AppButton label={t('recovery.exportEncrypted')} disabled={busy} loading={task === 'encrypted'} onPress={() => run('encrypted', async () => {
           if (savedKey !== 'SAVED') throw new Error(t('recovery.savedKeyRequired'));
           const bytes = await encryptBackup(await createWorkspaceBackup(), recoveryKey);
           setRecoveryKey(''); setSavedKey('');
@@ -67,7 +67,7 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
       </Card>}
       <AppText>{t('recovery.unencryptedHelp')}</AppText>
       <AppTextInput label={t('recovery.unencryptedLabel')} value={plaintextConfirmation} onChangeText={setPlaintextConfirmation}/>
-      <AppButton label={t('recovery.exportUnencrypted')} loading={busy} onPress={() => run(async () => {
+      <AppButton label={t('recovery.exportUnencrypted')} disabled={busy} loading={task === 'plain'} onPress={() => run('plain', async () => {
         if (plaintextConfirmation !== 'UNENCRYPTED') throw new Error(t('recovery.unencryptedRequired'));
         const bytes = await createWorkspaceBackup();
         const name = `tradebase-${new Date().toISOString().replace(/[:.]/g, '-')}.tbworkspace`;
@@ -84,11 +84,11 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
       <AppText>{t('recovery.restoreHelp')}</AppText>
       <FilePicker label={t('recovery.chooseFile')} maxBytes={MAX_PORTABLE_BACKUP_BYTES} accept=".tbbackup,.tbworkspace,.db,.sqlite,.sqlite3" disabled={busy}
         onPickStart={() => { setSelected(null); setEncryptedFile(null); setRecoveryKey(''); setConfirmation(''); setLegacyConfirmation(''); restored.current = false; setWasRestored(false); setError(''); setMessage(''); }}
-        onError={cause => setError(cause.message)} onPick={file => run(async () => {
+        onError={cause => setError(cause.message)} onPick={file => run('pick', async () => {
         if (validateBackupFilename(file.name) === 'encrypted') { setEncryptedFile(file); return; }
         setSelected({ ...file, preview: await previewBackup(file.bytes) });
       })}/>
-      <AppButton label={t('recovery.previewSnapshot')} variant="secondary" loading={busy} onPress={() => run(async () => {
+      <AppButton label={t('recovery.previewSnapshot')} variant="secondary" disabled={busy} loading={task === 'preview'} onPress={() => run('preview', async () => {
         setSelected(null); setEncryptedFile(null); setRecoveryKey(''); setConfirmation(''); setLegacyConfirmation(''); restored.current = false; setWasRestored(false);
         const file = await loadLatestRecoverySnapshot();
         if (!file) throw new Error(t('recovery.noSnapshot'));
@@ -97,7 +97,7 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
       {encryptedFile && <Card>
         <AppText>{encryptedFile.name}</AppText>
         <AppTextInput label={t('recovery.key')} value={recoveryKey} onChangeText={setRecoveryKey} autoCapitalize="none" autoCorrect={false} secureTextEntry/>
-        <AppButton label={t('recovery.decrypt')} loading={busy} onPress={() => run(async () => {
+        <AppButton label={t('recovery.decrypt')} disabled={busy} loading={task === 'decrypt'} onPress={() => run('decrypt', async () => {
           const bytes = await decryptBackup(encryptedFile.bytes, recoveryKey);
           setRecoveryKey('');
           setSelected({ name: encryptedFile.name, bytes, preview: await previewBackup(bytes) });
@@ -111,7 +111,7 @@ export function BackupPanel({ page, onRestore }: { page: string; onRestore?: () 
         {selected.preview.businesses.map(b => <AppText key={b.id}>{b.name}</AppText>)}
         {!!selected.preview.billingReviewIds?.length && <AppText>{t('recovery.billingReview')}</AppText>}
         <AppTextInput label={t('recovery.restoreLabel')} value={confirmation} onChangeText={setConfirmation}/>
-        <AppButton label={t(wasRestored ? 'recovery.reload' : 'recovery.replace')} loading={busy} onPress={() => run(async () => {
+        <AppButton label={t(wasRestored ? 'recovery.reload' : 'recovery.replace')} disabled={busy} loading={task === 'restore'} onPress={() => run('restore', async () => {
           if (confirmation !== 'RESTORE') throw new Error(t('recovery.restoreRequired'));
           if (!restored.current) { await restoreBackup(selected.bytes,{ allowLegacyRaw: legacyConfirmation === 'LEGACY' }); restored.current = true; setWasRestored(true); await recordBackupEvent('restored', selected.name); }
           await (onRestore ?? reload)();

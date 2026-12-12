@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { AppButton, AppText, Card } from '@/components/ui';
+import { LoadingState, AppButton, AppText, Card } from '@/components/ui';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { readRecoveredBusiness, readRecoveredInvoice, recoverCloudBusiness, recoveredSections, type RecoveredSection } from '@/sync/recoveredBusiness';
 import { AccountFrame } from './AccountFrame';
@@ -57,16 +57,16 @@ export function RecoveredBusinessScreen() {
     return () => { current = false; };
   }, [userId, business?.id, online, section, after, key]);
 
-  if (business && invoiceId) return <AccountFrame title={invoice?.model?.number ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
-    <AppButton variant="secondary" label="Back to cloud history" onPress={() => setInvoiceId(undefined)} />
-    {invoice?.key !== invoiceKey ? <AppText accessibilityRole="progressbar">Loading invoice…</AppText>
+  if (business && userId && invoiceId) return <AccountFrame title={(invoice?.key === invoiceKey ? invoice.model?.number : undefined) ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
+    <AppButton variant="secondary" label={t('cloudHistory')} onPress={() => setInvoiceId(undefined)} />
+    {invoice?.key !== invoiceKey ? <LoadingState compact label={t('common:states.invoice')} />
       : invoice.model ? <InvoiceExportPanel key={invoiceKey} model={invoice.model} initial={{ businessDefault: templateChoice?.businessDefault ?? defaultInvoiceTemplate, override: null }} />
         : <AppText accessibilityRole="alert">{t('cloudHistoryUnavailable')}</AppText>}
   </AccountFrame>;
 
   return <AccountFrame title={business?.name ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
     {!business || !userId || failed ? <AppText accessibilityRole="alert">{t('cloudHistoryUnavailable')}</AppText> : null}
-    {business && userId && !failed && !page ? <AppText accessibilityRole="progressbar">{t('restoringCloudHistory')}</AppText> : null}
+    {business && userId && !failed && !page ? <LoadingState compact label={t('restoringCloudHistory')} /> : null}
     {failed && online ? <AppButton label={t('retry')} onPress={() => setAttempt(attempt + 1)} /> : null}
     {page ? <>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -76,7 +76,7 @@ export function RecoveredBusinessScreen() {
       {!page.rows.length ? <AppText>{t('cloudHistoryEmpty')}</AppText> : null}
       {page.rows.map(row => <Card key={row.id}>
         <AppText variant="bodyMedium">{row.label}</AppText>
-        {section === 'financial_documents' && <AppButton variant="secondary" label="Preview and export invoice" onPress={() => setInvoiceId(row.id)} />}
+        {section === 'financial_documents' && <AppButton variant="secondary" label={t('previewInvoice')} onPress={() => setInvoiceId(row.id)} />}
         {row.cancelled === 1 ? <AppText color="warning">{t('cloudHistoryInvoiceCancelled')}</AppText> : null}
         {row.detail ? <AppText>{row.detail}</AppText> : null}
         {typeof row.quantityMilli === 'number' ? <AppText>{t('cloudHistoryStockQuantity', { quantity: row.quantityMilli / 1000 })}</AppText> : null}

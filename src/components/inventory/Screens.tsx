@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { Package, ChevronRight } from 'lucide-react-native';
+import { colors, spacing } from '@/theme';
 import { useTranslation } from 'react-i18next';
 import { DomainError } from '@/domain/errors';
 import {
@@ -15,7 +16,11 @@ import {
   ScreenContainer,
   StickyFooter,
   SelectField,
-  PressableScale,
+  SearchBar,
+  SectionHeader,
+  EmptyState,
+  KeyValueRow,
+  ProductCard,
 } from '@/components/ui';
 import { ProductThumb } from '@/components/brand/ProductThumb';
 import { QuickCatalogForm } from './QuickCatalogForm';
@@ -71,14 +76,7 @@ function Frame({
       header={<AppHeader title={title} variant={root ? 'root' : 'stack'} />}
       footer={footer}
     >
-      <View style={{ gap: 16 }}>
-        <InfoBanner
-          tone="info"
-          title="Local workspace"
-          message="Catalog, stock and posted purchases are saved on this device."
-        />
-        {children}
-      </View>
+      <View style={{ gap: spacing.lg }}>{children}</View>
     </ScreenContainer>
   );
 }
@@ -96,27 +94,21 @@ function Row({
   image?: Product['image'];
 }) {
   return (
-    <PressableScale
-      onPress={onPress}
-      disabled={!onPress}
-      accessibilityLabel={title}
-    >
-      <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          {image !== undefined && <ProductThumb image={image} />}
-          <View style={{ flex: 1, gap: 4 }}>
-            <AppText variant="label">{title}</AppText>
-            {Boolean(subtitle) && (
-              <AppText variant="caption" color="textMuted">
-                {subtitle}
-              </AppText>
-            )}
-          </View>
-          {value}
-          {onPress && <ChevronRight size={16} color="#687C74" />}
+    <Card onPress={onPress} accessibilityLabel={title}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 40 }}>
+        {image !== undefined && <ProductThumb image={image} />}
+        <View style={{ flex: 1, minWidth: 0, gap: spacing.xs }}>
+          <AppText variant="title">{title}</AppText>
+          {Boolean(subtitle) && (
+            <AppText variant="caption" color="textMuted">
+              {subtitle}
+            </AppText>
+          )}
         </View>
-      </Card>
-    </PressableScale>
+        {value ? <View style={{ alignItems: 'flex-end', maxWidth: '44%' }}>{value}</View> : null}
+        {onPress ? <ChevronRight size={18} color={colors.textDisabled} /> : null}
+      </View>
+    </Card>
   );
 }
 function Empty({
@@ -124,11 +116,7 @@ function Empty({
 }: {
   text?: string;
 }) {
-  return (
-    <Card>
-      <AppText color="textMuted">{text}</AppText>
-    </Card>
-  );
+  return <EmptyState compact illustration="inventory" title="Nothing here yet" message={text} />;
 }
 function ErrorText({ text }: { text: string }) {
   return text ? (
@@ -144,7 +132,7 @@ function Links({ links }: { links: [string, string][] }) {
         <AppButton
           key={path}
           label={label}
-          variant="secondary"
+          variant="tonal"
           size="sm"
           onPress={() => go(path)}
         />
@@ -155,6 +143,7 @@ function Links({ links }: { links: [string, string][] }) {
 
 export function ProductsScreen({ root = false }: { root?: boolean }) {
   const db = useData();
+  const { t } = useTranslation('inventory');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const rows = productViews(db).filter(
@@ -166,52 +155,39 @@ export function ProductsScreen({ root = false }: { root?: boolean }) {
   );
   const summary = inventorySummary(db);
   return (
-    <Frame title="Products" root={root}>
-      <Card>
-        <AppText color="textMuted">Stock value · at purchase cost</AppText>
-        <FinancialAmount value={summary.totalValue} variant="amountLg" />
-        <AppText>{db.products.length} products in your catalog</AppText>
-      </Card>
-      <AppButton
-        label="Add product"
-        icon={Package}
-        onPress={() => go('/products/new')}
-      />
-      <AppTextInput
-        label="Search products"
-        placeholder="Name or SKU"
-        value={search}
-        onChangeText={setSearch}
-      />
+    <Frame title={t('products')} root={root} footer={<StickyFooter><AppButton block label={t('addProduct')} icon={Package} onPress={() => go('/products/new')} /></StickyFooter>}>
+      <SearchBar placeholder={t('searchProducts')} value={search} onChangeText={setSearch} />
       <SelectField
-        label="Stock status"
+        label={t('stockStatus')}
         value={filter}
         onChange={setFilter}
         options={[
-          { value: 'all', label: 'All products' },
-          { value: 'in', label: 'In stock' },
-          { value: 'low', label: 'Low stock' },
-          { value: 'out', label: 'Out of stock' },
+          { value: 'all', label: t('allProducts') },
+          { value: 'in', label: t('inStock') },
+          { value: 'low', label: t('lowStock') },
+          { value: 'out', label: t('outOfStock') },
         ]}
       />
-      <Links
-        links={[
-          ['Stock', '/inventory/stock'],
-          ['Categories', '/products/categories'],
-          ['Units', '/products/units'],
-        ]}
-      />
-      {rows.map((v) => (
-        <Row
-          key={v.product.id}
-          title={v.product.name}
-          subtitle={`${v.product.sku} · ${v.stock} on hand · ${v.status === 'low' ? 'Low stock' : v.status === 'out' ? 'Out of stock' : 'In stock'}`}
-          image={v.product.image}
-          value={<FinancialAmount value={v.product.retailPrice} />}
-          onPress={() => go(`/products/${v.product.id}`)}
-        />
-      ))}
-      {!rows.length && <Empty text="No products match your search." />}
+      <SectionHeader title={t('catalogCount', { count: rows.length })} />
+      <Card padding="none">
+        {rows.map((v) => (
+          <ProductCard
+            key={v.product.id}
+            name={v.product.name}
+            sku={v.product.sku}
+            price={v.product.retailPrice}
+            stock={v.stock}
+            threshold={v.product.lowStockThreshold}
+            unit={db.units.find(u => u.id === v.product.unitId)?.short}
+            image={v.product.image}
+            inactive={v.product.status === 'inactive'}
+            onPress={() => go(`/products/${v.product.id}`)}
+          />
+        ))}
+      </Card>
+      {!rows.length ? <EmptyState compact illustration="inventory" title={t(db.products.length ? 'noMatches' : 'noProducts')} message={t(db.products.length ? 'searchHelp' : 'addProductHelp')} /> : null}
+      <Card tone="alt"><KeyValueRow label={t('stockValueLabel')}><FinancialAmount value={summary.totalValue} /></KeyValueRow><AppText variant="caption" color="textSecondary">{t('stockValueHelp')}</AppText></Card>
+      <Links links={[[t('stock'), '/inventory/stock'], [t('categories'), '/products/categories'], [t('units'), '/products/units']]} />
     </Frame>
   );
 }

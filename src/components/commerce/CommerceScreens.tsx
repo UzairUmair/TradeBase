@@ -1,8 +1,13 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
+import { FileText, Plus, Receipt, Users } from 'lucide-react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
-import { AppButton, AppHeader, AppText, AppTextInput, Card, ScreenContainer, SelectField, StickyFooter } from '@/components/ui';
+import {
+  AppButton, AppHeader, AppText, AppTextInput, Card, ChipRow, CustomerCard,
+  EmptyState, FilterChip, FinancialAmount, InvoiceCard, KeyValueRow,
+  ListGroup, ListRow, NoResults, ScreenContainer, SearchBar, SectionHeader,
+  SelectField, StickyFooter, } from '@/components/ui';
 import { QuickCatalogForm } from '@/components/inventory/QuickCatalogForm';
 import { invoicePaymentPlan, PaymentPlanError, saveDocumentStages, type PaymentChoice, type SaveProgress } from './paymentPlan';
 import { postPayment, type PaymentInput } from '@/services/paymentService';
@@ -33,40 +38,59 @@ function Page({ title, children, root = false, footer }: { title: string; childr
   </ScreenContainer>;
 }
 function Row({ title, detail, onPress }: { title: string; detail?: string; onPress?: () => void }) {
-  return <Card onPress={onPress} accessibilityLabel={title}><AppText variant="bodyMedium">{title}</AppText>{detail ? <AppText color="textSecondary">{detail}</AppText> : null}</Card>;
+  return <Card onPress={onPress} accessibilityLabel={title} style={{ gap: spacing.xs }}><AppText variant="bodyMedium">{title}</AppText>{detail ? <AppText color="textSecondary">{detail}</AppText> : null}</Card>;
 }
-function Empty() { return <Row title="Nothing here yet" detail="Create a record or try a different search." />; }
 
 export function SalesScreen() {
-  const db = useData(); const { money } = useFormatters();
+  const { t } = useTranslation('commerceV2');
+  const db = useData(); const { money, date } = useFormatters();
   const views = db.invoices.filter(i => i.state === 'final').map(i => invoiceView(db, i));
-  return <Page title="Sales" root>
-    <Card tone="mint"><AppText variant="h3">{money(views.reduce((s, v) => s + v.totals.total, 0))}</AppText><AppText>Finalized sales · all dates</AppText><AppText color="textSecondary">Outstanding {money(views.reduce((s, v) => s + v.balance, 0))}</AppText></Card>
-    <AppButton label="Create invoice" onPress={() => go('/invoices/new')} />
-    <Row title="Point of sale" detail="Build a cart and record a cash sale" onPress={() => go('/pos')} />
-    <Row title="Invoices" detail={`${db.invoices.length} documents`} onPress={() => go('/invoices')} />
-    <Row title="Quotations" detail={`${db.quotations.length} proposals`} onPress={() => go('/quotations')} />
-    <Row title="Customers" detail={`${db.customers.length} customers and their ledgers`} onPress={() => go('/customers')} />
-    <AppText variant="h3">Recent invoices</AppText>{db.invoices.slice(0, 5).map(i => <Row key={i.id} title={i.number} detail={`${invoiceView(db, i).customerName} · ${money(docTotals(i).total)}`} onPress={() => go(`/invoices/${i.id}`)} />)}
+  const sales = views.reduce((sum, view) => sum + view.totals.total, 0);
+  const due = views.reduce((sum, view) => sum + view.balance, 0);
+  const recent = views.slice().sort((a, b) => b.invoice.date.localeCompare(a.invoice.date)).slice(0, 5);
+  return <Page title={t('salesTitle')} root>
+    <Card tone="mint" padding="xl" style={{ gap: spacing.md }}>
+      <View style={{ gap: spacing.xs }}><AppText color="textSecondary">{t('salesRecorded')}</AppText><FinancialAmount value={sales} variant="amountLg" /></View>
+      <KeyValueRow label={t('stillToCollect')} value={money(due)} strong />
+    </Card>
+    <AppButton block icon={Plus} label={t('newInvoice')} onPress={() => go('/invoices/new')} />
+    <SectionHeader title={t('salesTasks')} />
+    <ListGroup>
+      <ListRow icon={Receipt} iconTone="brand" title={t('pointOfSale')} subtitle={t('pointOfSaleHelp')} chevron onPress={() => go('/pos')} />
+      <ListRow icon={FileText} iconTone="brand" title={t('invoices')} subtitle={t('documentCount', { count: db.invoices.length })} chevron onPress={() => go('/invoices')} />
+      <ListRow icon={FileText} title={t('quotations')} subtitle={t('quotationCount', { count: db.quotations.length })} chevron onPress={() => go('/quotations')} />
+      <ListRow icon={Users} title={t('customers')} subtitle={t('customerCount', { count: db.customers.length })} chevron onPress={() => go('/customers')} />
+    </ListGroup>
+    <SectionHeader title={t('recentInvoices')} actionLabel={views.length > recent.length ? t('viewAll') : undefined} onAction={views.length > recent.length ? () => go('/invoices') : undefined} />
+    {recent.length ? <ListGroup>{recent.map(view => <InvoiceCard key={view.invoice.id} number={view.invoice.number} partyName={view.customerName} date={date(view.invoice.date)} total={view.totals.total} balance={view.balance} status={view.status} onPress={() => go(`/invoices/${view.invoice.id}`)} />)}</ListGroup> : <EmptyState compact illustration="invoices" title={t('noInvoices')} message={t('noInvoicesHelp')} actionLabel={t('newInvoice')} onAction={() => go('/invoices/new')} />}
   </Page>;
 }
 export function DocumentList({ quotation = false, root = false }: { quotation?: boolean; root?: boolean }) {
   const { t } = useTranslation();
-  const db = useData(); const { money } = useFormatters(); const [search, setSearch] = useState(''); const [filter, setFilter] = useState('all');
+  const db = useData(); const { date } = useFormatters(); const [search, setSearch] = useState(''); const [filter, setFilter] = useState<'all' | 'filtered'>('all');
   const base = quotation ? '/quotations' : '/invoices';
   const docs = quotation ? db.quotations : db.invoices;
-  const rows = docs.filter(d => `${d.number} ${db.customers.find(c => c.id === d.customerId)?.name ?? 'Walk-in customer'}`.toLowerCase().includes(search.toLowerCase())).filter(d => filter === 'all' || ('state' in d ? invoiceView(db, d).balance > 0 : d.status === 'draft'));
-  return <Page root={root} title={t(quotation ? 'nav:items.quotations' : 'nav:items.invoices')}><AppButton label={t(quotation ? 'nav:create.newQuotation' : 'nav:create.newInvoice')} onPress={() => go(`${base}/new`)} /><AppTextInput label="Search" placeholder="Number or customer" value={search} onChangeText={setSearch} />
-    <AppButton variant="secondary" label={filter === 'all' ? (quotation ? 'Show drafts' : 'Show outstanding') : 'Show all'} onPress={() => setFilter(filter === 'all' ? 'filtered' : 'all')} />
-    {!quotation && <AppButton variant="secondary" label="Invoice templates" onPress={() => go('/invoices/templates')} />}
-    {rows.length ? rows.map(d => <Row key={d.id} title={d.number} detail={`${db.customers.find(c => c.id === d.customerId)?.name ?? 'Walk-in customer'} · ${money(docTotals(d).total)} · ${'state' in d ? invoiceView(db, d).status : d.status}`} onPress={() => go(`${base}/${d.id}`)} />) : <Empty />}</Page>;
+  const query = search.trim().toLowerCase();
+  const rows = docs.filter(d => `${d.number} ${db.customers.find(c => c.id === d.customerId)?.name ?? t('commerceV2:walkIn')}`.toLowerCase().includes(query)).filter(d => filter === 'all' || ('state' in d ? invoiceView(db, d).balance > 0 : d.status === 'draft'));
+  const createLabel = t(quotation ? 'nav:create.newQuotation' : 'nav:create.newInvoice');
+  return <Page root={root} title={t(quotation ? 'nav:items.quotations' : 'nav:items.invoices')}>
+    <AppButton block icon={Plus} label={createLabel} onPress={() => go(`${base}/new`)} />
+    <SearchBar value={search} onChangeText={setSearch} placeholder={t('commerceV2:documentSearch')} />
+    <ChipRow><FilterChip label={t('commerceV2:all')} selected={filter === 'all'} count={docs.length} onPress={() => setFilter('all')} /><FilterChip label={t(quotation ? 'commerceV2:drafts' : 'commerceV2:outstanding')} selected={filter === 'filtered'} onPress={() => setFilter('filtered')} /></ChipRow>
+    {!quotation ? <AppButton variant="secondary" label={t('commerceV2:invoiceTemplates')} onPress={() => go('/invoices/templates')} /> : null}
+    {rows.length ? <ListGroup>{rows.map(d => {
+      const partyName = db.customers.find(c => c.id === d.customerId)?.name ?? t('commerceV2:walkIn');
+      const view = 'state' in d ? invoiceView(db, d) : null;
+      return <InvoiceCard key={d.id} number={d.number} partyName={partyName} date={date(d.date)} total={docTotals(d).total} balance={view?.balance} status={'state' in d ? view!.status : d.status} onPress={() => go(`${base}/${d.id}`)} />;
+    })}</ListGroup> : query || filter !== 'all' ? <NoResults query={search || undefined} onClear={() => { setSearch(''); setFilter('all'); }} /> : <EmptyState illustration="invoices" title={t(quotation ? 'commerceV2:noQuotations' : 'commerceV2:noInvoices')} message={t(quotation ? 'commerceV2:noQuotationsHelp' : 'commerceV2:noInvoicesHelp')} actionLabel={createLabel} onAction={() => go(`${base}/new`)} />}
+  </Page>;
 }
 export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotation?: boolean; mode?: 'detail' | 'preview' | 'activity' | 'receipt' }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const actions = useDataActions(); const { money, date } = useFormatters();
   const [conversionId] = useState(newUuid); const converting = useRef(false);
   const [conversionBusy, setConversionBusy] = useState(false); const [conversionError, setConversionError] = useState('');
   const d = quotation ? db.quotations.find(q => q.id === id) : db.invoices.find(i => i.id === id);
-  if(!d) return <Page title="Document not found"><Empty /><AppButton label="View invoices" onPress={() => go('/invoices')} /></Page>;
+  if(!d) return <Page title="Document not found"><EmptyState compact /><AppButton label="View invoices" onPress={() => go('/invoices')} /></Page>;
   const totals = docTotals(d); const v = 'state' in d ? invoiceView(db, d) : null;
   const documentProps = { business: toDocBusiness(db.business), customer: db.customers.find(c => c.id === d.customerId) ?? { name: 'Walk-in customer' }, number: d.number, date: d.date, lines: toDocLines(d.items), totals, notes: d.notes, terms: d.terms, currency: db.business.currency, taxRate: d.taxRate };
   const convert = async () => {
@@ -179,8 +203,26 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
 }
 
 export function CustomerList() {
-  const db = useData(); const { money } = useFormatters(); const [search, setSearch] = useState(''); const rows = db.customers.filter(c => `${c.name} ${c.phone}`.toLowerCase().includes(search.toLowerCase()));
-  return <Page title="Customers"><AppButton label="New customer" onPress={() => go('/customers/new')} /><AppTextInput label="Search customers" value={search} onChangeText={setSearch} />{rows.length ? rows.map(c => <Row key={c.id} title={c.name} detail={`${c.phone} · Balance ${money(customerSummary(db, c.id).outstanding)}`} onPress={() => go(`/customers/${c.id}`)} />) : <Empty />}</Page>;
+  const { t } = useTranslation();
+  const db = useData();
+  const [search, setSearch] = useState('');
+  const [owing, setOwing] = useState(false);
+  const query = search.trim().toLowerCase();
+  const rows = db.customers.filter(c => [c.name, c.phone].join(' ').toLowerCase().includes(query))
+    .map(c => ({ c, balance: customerSummary(db, c.id).outstanding }))
+    .filter(row => !owing || row.balance > 0);
+  return <Page title={t('nav:items.customers')}>
+    <AppButton block icon={Plus} label={t('nav:create.addCustomer')} onPress={() => go('/customers/new')} />
+    <SearchBar value={search} onChangeText={setSearch} placeholder={t('commerceV2:findCustomer')} />
+    <ChipRow>
+      <FilterChip selected={!owing} label={t('commerceV2:all')} onPress={() => setOwing(false)} />
+      <FilterChip selected={owing} label={t('commerceV2:outstanding')} onPress={() => setOwing(true)} />
+    </ChipRow>
+    {rows.length ? <ListGroup>{rows.map(({ c, balance }) =>
+      <CustomerCard key={c.id} name={c.name} code={c.phone || ''} balance={balance}
+        balanceLabel={t('common:totals.balance')} onPress={() => go('/customers/' + c.id)} />
+    )}</ListGroup> : query || owing ? <NoResults /> : <EmptyState compact />}
+  </Page>;
 }
 export function CustomerForm({ edit = false }: { edit?: boolean }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const actions = useDataActions(); const existing = db.customers.find(c => c.id === id);
@@ -200,12 +242,12 @@ export function CustomerForm({ edit = false }: { edit?: boolean }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save customer.'); }
     finally { setSaving(false); }
   };
-  if(edit && !existing) return <Page title="Customer not found"><Empty /></Page>;
+  if(edit && !existing) return <Page title="Customer not found"><EmptyState compact /></Page>;
   return <Page title={edit ? 'Edit customer' : 'New customer'} footer={<StickyFooter><AppButton label="Save customer" loading={saving} onPress={save} /></StickyFooter>}><AppTextInput label="Customer name" value={name} onChangeText={setName} /><AppTextInput label="Phone" keyboardType="phone-pad" value={phone} onChangeText={setPhone} /><AppTextInput label="Email (optional)" keyboardType="email-address" autoCapitalize="none" value={email} onChangeText={setEmail} /><AppTextInput label="Address" value={address} onChangeText={setAddress} />{error ? <AppText color="danger">{error}</AppText> : null}</Page>;
 }
 export function CustomerDetail({ mode = 'detail' }: { mode?: 'detail' | 'ledger' | 'statement' | 'payments' | 'advance' | 'credit' }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const { money, date } = useFormatters(); const c = db.customers.find(c => c.id === id);
-  if(!c) return <Page title="Customer not found"><Empty /></Page>;
+  if(!c) return <Page title="Customer not found"><EmptyState compact /></Page>;
   const summary = customerSummary(db, c.id);
   const entries = customerLedger(db, id);
   return <Page title={mode === 'detail' ? c.name : `${c.name} · ${mode}`}><Card tone="mint"><AppText variant="h3">{money(summary.outstanding)}</AppText><AppText>Outstanding balance</AppText><AppText>{c.phone}</AppText></Card>
@@ -213,7 +255,7 @@ export function CustomerDetail({ mode = 'detail' }: { mode?: 'detail' | 'ledger'
     {mode === 'statement' && <DocumentPreview><StatementDocument partyType="customer" business={toDocBusiness(db.business)} party={c} range={{ from: entries[0]?.date ?? todayLocal(), to: entries.at(-1)?.date ?? todayLocal() }} opening={c.openingBalance} entries={entries.filter(e => e.type !== 'opening').map(e => ({ ...e, ref: e.refNumber }))} totals={{ debit: entries.filter(e => e.type !== 'opening').reduce((s, e) => s + e.debit, 0), credit: entries.filter(e => e.type !== 'opening').reduce((s, e) => s + e.credit, 0), closing: entries.at(-1)?.balance ?? c.openingBalance }} currency={db.business.currency} /></DocumentPreview>}
     {(mode === 'ledger' || mode === 'statement') && <ExportTableButtons title={`${c.name} customer statement`} columns={['Date', 'Reference', 'Description', 'Debit', 'Credit', 'Balance']} rows={entries.map(e => [e.date, e.refNumber, e.description, e.debit.toFixed(2), e.credit.toFixed(2), e.balance.toFixed(2)])} notes={`All posted dates. Currency: ${db.business.currency}. Closing balance: ${(entries.at(-1)?.balance ?? c.openingBalance).toFixed(2)}`}/>}
     {(mode === 'ledger' || mode === 'statement') && <>{customerLedger(db, id).map(e => <Row key={e.id} title={`${e.refNumber} · ${date(e.date)}`} detail={`${e.description}\nDebit ${money(e.debit)} · Credit ${money(e.credit)}\nBalance ${money(e.balance)}`} />)}</>}
-    {mode === 'payments' && (db.payments.some(p => p.partyId === id && p.direction === 'in') ? db.payments.filter(p => p.partyId === id && p.direction === 'in').map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.method} · ${p.status}`} />) : <Empty />)}
+    {mode === 'payments' && (db.payments.some(p => p.partyId === id && p.direction === 'in') ? db.payments.filter(p => p.partyId === id && p.direction === 'in').map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.method} · ${p.status}`} />) : <EmptyState compact />)}
     {mode === 'advance' && <Row title="Available advance credit" detail={money(summary.advanceCredit)} />}
     {mode === 'credit' && <><Row title="Credit limit" detail={money(c.creditLimit)} /><Row title="Payment terms" detail={`${c.creditDays} days`} /><Row title="Overdue" detail={money(summary.overdueAmount)} /></>}
   </Page>;

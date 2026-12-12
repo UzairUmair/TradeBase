@@ -1,7 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { Redirect, router, useLocalSearchParams, type Href } from 'expo-router';
-import { AppText, AppTextInput, AppButton as Button, Card, EmptyState, ScreenContainer } from '@/components/ui';
+import {
+    AppButton as Button,
+    AppHeader,
+    AppText,
+    AppTextInput,
+    Card,
+    EmptyState,
+    FilterChip,
+    ListRow,
+    LoadingState,
+    ScreenContainer,
+    SearchBar,
+    SelectField,
+} from '@/components/ui';
 import { BarChart } from '@/components/charts/BarChart';
 import { useData, useFormatters, useDataActions } from '@/hooks/useData';
 import { AccountCorrections, CorrectionPanel } from './CorrectionPanel';
@@ -24,22 +37,40 @@ import type { PeriodKey } from '@/types';
 type Area = 'payments' | 'expenses' | 'accounts' | 'returns' | 'reports';
 const title = (s: string) => s.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 const go = (path: string) => router.push(path as Href);
-function Choices({ values, value, onChange }: {
-    values: {
-        id: string;
-        name: string;
-    }[];
+type Choice = { id: string; name: string; detail?: string; amount?: string };
+
+/** Compact segmented choices are kept for short status/date filters. */
+function Choices({ values, value, onChange }: { values: Choice[]; value: string; onChange: (v: string) => void }) {
+    return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{values.map(v =>
+        <FilterChip key={v.id} label={v.name} selected={value === v.id} onPress={() => onChange(v.id)}/>,
+    )}</View>;
+}
+
+/** Long or financially meaningful choices use one labeled, searchable field. */
+function ChoiceField({ label, values, value, onChange, disabled, searchable = values.length > 6 }: {
+    label: string;
+    values: Choice[];
     value: string;
     onChange: (v: string) => void;
+    disabled?: boolean;
+    searchable?: boolean;
 }) {
-    return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{values.map(v => <Button key={v.id} label={v.name} variant={value === v.id ? 'primary' : 'secondary'} size="sm" onPress={() => onChange(v.id)}/>)}</View>;
+    return <SelectField
+        label={label}
+        value={value}
+        options={values.map(item => ({ value: item.id, label: item.name, description: item.detail, meta: item.amount }))}
+        onChange={onChange}
+        searchable={searchable}
+        disabled={disabled}
+        placeholder={label}
+    />;
 }
-function Shell({ heading, children }: {
+function Shell({ heading, children, subtitle }: {
     heading: string;
     children: React.ReactNode;
+    subtitle?: string;
 }) {
-    const { t } = useTranslation('financeV2');
-    return <ScreenContainer><View style={{ gap: 16, paddingBottom: 24 }}><AppText variant="h2">{heading}</AppText><AppText color="textSecondary">{t('workspace')}</AppText>{children}</View></ScreenContainer>;
+    return <ScreenContainer header={<AppHeader title={heading} subtitle={subtitle}/>}><View style={{ gap: 16, paddingBottom: 24 }}>{children}</View></ScreenContainer>;
 }
 function Line({ name, detail, amount, onPress }: {
     name: string;
@@ -47,7 +78,13 @@ function Line({ name, detail, amount, onPress }: {
     amount?: string;
     onPress?: () => void;
 }) {
-    return <Card onPress={onPress}><View style={{ gap: 6 }}><AppText variant="title">{name}</AppText>{detail ? <AppText color="textSecondary">{detail}</AppText> : null}{amount ? <AppText variant="amountMd">{amount}</AppText> : null}</View></Card>;
+    return <ListRow
+        title={name}
+        subtitle={detail}
+        onPress={onPress}
+        chevron={!!onPress}
+        trailing={amount ? <AppText variant="amountSm" tabular align="right">{amount}</AppText> : undefined}
+    />;
 }
 export function FinanceScreen({ area, mode = 'index' }: {
     area: Area;
@@ -69,7 +106,36 @@ export function FinanceScreen({ area, mode = 'index' }: {
         return <Reports mode={mode}/>;
     if (create)
         return <FinanceForm key={`${db.business.id}-${area}-${mode}-${id}`} area={area} mode={mode} id={id}/>;
-    const rows = area === 'payments' ? db.payments.map(p => ({ id: p.id, name: p.number, detail: `${p.date} · ${p.direction === 'in' ? 'Received' : 'Paid'} · ${p.method} · ${p.status}`, amount: p.amount, kind: p.direction })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || (e.recurring && e.state !== 'reversed')).map(e => ({ id: e.id, name: e.title, detail: `${e.date} · ${db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? 'Other'} · ${e.payee} · ${e.state ?? 'posted'}`, amount: e.amount, kind: e.categoryId })) : area === 'accounts' ? db.accounts.map(a => ({ id: a.id, name: a.name, detail: `${a.type} · ${a.maskedNumber ?? a.provider ?? ''}`, amount: select.accountBalance(db, a.id), kind: a.type })) : db.returns.map(r => ({ id: r.id, name: r.number, detail: `${r.date} · ${r.type} return · ${r.reason.replace(/_/g, ' ')} · ${r.settlement}`, amount: returnValue(r), kind: r.type }));
+    const rows = area === 'payments' ? db.payments.map(p => ({
+        id: p.id,
+        name: p.number,
+        detail: [
+            (p.partyType === 'supplier' ? db.suppliers : db.customers).find(party => party.id === p.partyId)?.name,
+            f.date(p.date),
+            t(p.direction === 'in' ? 'received' : 'paid'),
+            t(`paymentStates.${p.status}`, { defaultValue: p.status }),
+        ].filter(Boolean).join(' · '),
+        amount: p.amount,
+        kind: p.direction,
+    })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || (e.recurring && e.state !== 'reversed')).map(e => ({
+        id: e.id,
+        name: e.title,
+        detail: [f.date(e.date), db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? t('uncategorized'), e.payee, e.state === 'reversed' ? t('reversed') : null].filter(Boolean).join(' · '),
+        amount: e.amount,
+        kind: e.categoryId,
+    })) : area === 'accounts' ? db.accounts.map(a => ({
+        id: a.id,
+        name: a.name,
+        detail: [t(`accountKinds.${a.type}`, { defaultValue: a.type }), a.maskedNumber ?? a.provider].filter(Boolean).join(' · '),
+        amount: select.accountBalance(db, a.id),
+        kind: a.type,
+    })) : db.returns.map(r => ({
+        id: r.id,
+        name: r.number,
+        detail: [f.date(r.date), t(r.type === 'sale' ? 'customerReturn' : 'supplierReturn'), t(`returnReasons.${r.reason}`, { defaultValue: r.reason.replace(/_/g, ' ') })].join(' · '),
+        amount: returnValue(r),
+        kind: r.type,
+    }));
     const selected = id ? rows.find(r => r.id === id) : undefined;
     if (id && !selected)
         return <Shell heading="Record not found"><EmptyState title="This record is unavailable" message="Switch back to its business or choose another record."/></Shell>;
@@ -101,14 +167,17 @@ export function FinanceScreen({ area, mode = 'index' }: {
     const activeTotal = visible.reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
     const actionLabel = (action: string) => t(action === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : action, { defaultValue: title(action) });
     const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
+    const primaryAction = actions[0];
+    const secondaryActions = actions.slice(1);
     const emptyKey = area === 'payments' ? 'emptyPayments' : area === 'expenses' ? 'emptyExpenses' : area === 'accounts' ? 'emptyAccounts' : 'emptyReturns';
+    const filters = [{ id: 'all', name: t('all') }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: t(`filters.${k}`, { defaultValue: title(k) }) }))];
     return <Shell heading={mode === 'index' ? t(`areas.${area}`) : actionLabel(mode)}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={actionLabel(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View>
-        <AppTextInput label={t('search')} value={search} onChangeText={setSearch}/>
-        <Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: t('all') }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/>
-        <AppText>{t('recordCount', { count: visible.length, amount: f.money(activeTotal) })}</AppText>
-        {area === 'expenses' && <AppText color="textSecondary">{t('activeExpenses')}</AppText>}
-        {visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title={t(rows.length ? 'noMatches' : 'noRecords')} message={t(rows.length ? 'searchHelp' : emptyKey)}/>}
+        <Button block label={actionLabel(primaryAction)} onPress={() => go(`/${area}/${primaryAction}`)}/>
+        {secondaryActions.length ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{secondaryActions.map(a => <Button key={a} label={actionLabel(a)} variant="secondary" size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View> : null}
+        <SearchBar placeholder={t('search')} value={search} onChangeText={setSearch}/>
+        {filters.length > 2 ? <Choices value={filter} onChange={setFilter} values={filters}/> : null}
+        <Card tone="mint"><AppText variant="amountMd">{f.money(activeTotal)}</AppText><AppText color="textSecondary">{t('recordSummary', { count: visible.length })}</AppText>{area === 'expenses' ? <AppText variant="caption" color="textMuted">{t('activeExpenses')}</AppText> : null}</Card>
+        {visible.length ? <Card padding="none">{visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>)}</Card> : <EmptyState title={t(rows.length ? 'noMatches' : 'noRecords')} message={t(rows.length ? 'searchHelp' : emptyKey)} actionLabel={!rows.length ? actionLabel(primaryAction) : undefined} onAction={!rows.length ? () => go(`/${area}/${primaryAction}`) : undefined}/>}
     </Shell>;
 }
 function FinanceForm({ area, mode, id }: {
@@ -180,11 +249,10 @@ function FinanceForm({ area, mode, id }: {
     if (mode === 'edit') return <Shell heading="Correct posted expense">{existing ? <CorrectionPanel key={`${db.business.id}:${existing.id}`} originalType="expense" originalId={existing.id}/> : <AppText>Expense unavailable.</AppText>}<Button label="View expenses" onPress={() => router.replace('/expenses')}/></Shell>;
     return <Shell heading={t(mode === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : mode, { defaultValue: title(mode) })}>
         {(area === 'expenses' || (area === 'accounts' && mode === 'new')) && <AppTextInput label={t(area === 'expenses' ? 'expenseName' : 'name')} value={name} onChangeText={setName} editable={!saving}/>}
-        <AppText color="textSecondary">{t('recordDate', { date: transactionDate })}</AppText>
         <View pointerEvents={saving ? 'none' : 'auto'}>
             {area === 'returns' ? <>
                 <AppText>{t('salesReturnHelp')}</AppText>
-                <Choices value={original} onChange={value => { setOriginal(value); setReturnQuantities({}); setRestock({}); }} values={originalDocs.map(i => ({ id: i.id, name: i.number }))}/>
+                <ChoiceField label={t('originalInvoice')} value={original} onChange={value => { setOriginal(value); setReturnQuantities({}); setRestock({}); }} values={originalDocs.map(i => ({ id: i.id, name: i.number, detail: f.date(i.date), amount: f.money(select.invoiceBalance(db, i)) }))} disabled={saving}/>
                 {!returnable.length && <AppText>No returnable lines in the selected document.</AppText>}
                 {returnable.map(item => <Card key={item.id}>
                     <AppText>{item.name} · available {item.remainingMilli / 1000}</AppText>
@@ -284,7 +352,7 @@ function LocalReports({ mode }: { mode: string }) {
         {['profit-loss', 'margins', 'performance'].includes(mode) && <Card tone="warning"><AppText>{t('profitWarning')}</AppText></Card>}
         {mode === 'cash-flow' && <Card tone="info"><AppText>{t('cashHelp')}</AppText></Card>}
         {report && !closing && report.ledger.length === 0 && lines.length > 0 && empty}
-        {!current ? <AppText>{t('loading')}</AppText> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label={t('retry')} onPress={() => setAttempt(value => value + 1)}/></> : mode === 'trial-balance' ? <>
+        {!current ? <LoadingState compact label={t('loading')} /> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label={t('retry')} onPress={() => setAttempt(value => value + 1)}/></> : mode === 'trial-balance' ? <>
             <AppText>{t('trialHelp', { date: f.date(range.to) })}</AppText>
             {trial.length ? trial.map(row => <Line key={row.id} name={row.name} detail={`${t('debit')}: ${f.money(row.debitMinor / 100)} · ${t('credit')}: ${f.money(row.creditMinor / 100)}`}/>) : empty}
             <Line name={t('total')} detail={`${t('debit')}: ${f.money(trialDebit / 100)} · ${t('credit')}: ${f.money(trialCredit / 100)}`}/>

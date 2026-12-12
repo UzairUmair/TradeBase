@@ -131,11 +131,6 @@ function SettingsContent({ page }: { page: string }) {
   };
   return (
     <ScreenContainer header={<AppHeader title={page === 'index' ? t('settings.title') : page === 'appearance' ? t('settings.experience') : ['backup', 'history', 'restore'].includes(page) ? common(`recovery.${page}Title`) : titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
-      <Card tone="mint">
-        <AppText variant="caption">
-          {t('settings.storage')}
-        </AppText>
-      </Card>
       {page === "index" && <SettingsMenu />}
       {page === 'appearance' && <AppExperiencePanel />}
       {["business", "setup-business"].includes(page) && (

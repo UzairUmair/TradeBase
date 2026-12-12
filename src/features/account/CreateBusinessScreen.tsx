@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { router } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { AppButton, AppText, AppTextInput } from '@/components/ui';
+import { LoadingState, AppButton, AppText, AppTextInput } from '@/components/ui';
 import { createAccountBusiness, loadPendingBusinessCreation } from '@/services/accountCoordinator';
 import type { BusinessCreation } from '@/cloud/businessCreation';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
@@ -32,7 +32,7 @@ export function CreateBusinessScreen() {
   }, []);
   const immutable = busy || loading || !!pending || loadFailed;
   return <AccountFrame title={t('createBusinessTitle')} subtitle={t('createBusinessSubtitle')}>
-    {loading ? <AppText accessibilityLiveRegion="polite">{t('checkingPendingBusiness')}</AppText> : null}
+    {loading ? <LoadingState compact label={t('checkingPendingBusiness')} /> : null}
     {loadFailed ? <AppText color="danger" accessibilityRole="alert">{t('pendingBusinessLoadFailed')}</AppText> : null}
     {pending ? <AppText color="primary" accessibilityLiveRegion="polite">{t(pending.status === 'confirmed' ? 'resumeLocalBusiness' : 'resumeCloudBusiness')}</AppText> : null}
     <AppTextInput label={t('businessName')} value={name} onChangeText={setName} maxLength={200} autoCapitalize="words" autoComplete="organization" editable={!immutable} />
@@ -43,7 +43,7 @@ export function CreateBusinessScreen() {
     <AppText variant="caption" color="textSecondary">{t('createBusinessHint')}</AppText>
     {!online ? <AppText>{t('offlineBusinesses')}</AppText> : null}
     {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
-    <AppButton label={t(pending ? 'resumeBusinessCreation' : 'createBusiness')} loading={busy || loading} disabled={busy || loading || loadFailed || logoProcessing || !online} onPress={() => {
+    <AppButton label={t(pending ? 'resumeBusinessCreation' : 'createBusiness')} loading={busy} disabled={busy || loading || loadFailed || logoProcessing || !online} onPress={() => {
       if (name.trim().length < 2) { setError(t('invalidBusinessName')); return; }
       void run(async () => {
         try { await createAccountBusiness({ name: name.trim(), currencyCode, logoBytes: logoBytes ?? undefined }); router.replace('/(tabs)'); }

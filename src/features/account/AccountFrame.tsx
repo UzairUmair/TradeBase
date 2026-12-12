@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Logo } from '@/components/brand/Logo';
 import { AppButton, AppText } from '@/components/ui';
 import { useAppStore } from '@/stores/appStore';
-import { colors } from '@/theme';
+import { colors, radius, spacing } from '@/theme';
 
 export function AccountFrame({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   const { t } = useTranslation('account');
@@ -24,10 +24,10 @@ export function AccountFrame({ title, subtitle, children }: { title: string; sub
   </SafeAreaView>;
 }
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F5F8F7' },
+  safe: { flex: 1, backgroundColor: colors.surface },
   scroll: { flexGrow: 1, paddingHorizontal: 16, paddingVertical: 16, justifyContent: 'center' },
-  content: { width: '100%', maxWidth: 420, alignSelf: 'center', gap: 16 },
+  content: { width: '100%', maxWidth: 420, alignSelf: 'center', gap: spacing['2xl'] },
   brand: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
   hero: { gap: 6 },
-  panel: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: 20, padding: 16, gap: 10 },
+  panel: { backgroundColor: colors.surface, borderRadius: radius.lg, gap: spacing.lg },
 });

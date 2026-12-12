@@ -226,7 +226,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
               />
             )}
             <View style={{ flex: 1, minWidth: 0 }}>
-              <AppText variant="h3" numberOfLines={1} accessibilityRole="header">
+              <AppText variant="h3" numberOfLines={2} accessibilityRole="header">
                 {title}
               </AppText>
               {subtitle ? (

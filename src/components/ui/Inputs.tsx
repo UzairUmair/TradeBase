@@ -114,7 +114,7 @@ export function AppTextInput({
           selectionColor={colors.primary}
           multiline={multiline}
           editable={editable}
-          maxFontSizeMultiplier={1.3}
+          maxFontSizeMultiplier={2}
           {...rest}
           onFocus={(e) => {
             setFocused(true);

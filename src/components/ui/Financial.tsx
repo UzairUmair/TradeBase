@@ -79,7 +79,7 @@ export function FinancialAmount({
   animate = false,
   maskable = true,
   align,
-  numberOfLines = 1,
+  numberOfLines,
   style,
 }: FinancialAmountProps) {
   const { t } = useTranslation();
@@ -103,8 +103,6 @@ export function FinancialAmount({
       color={resolved}
       align={align}
       numberOfLines={numberOfLines}
-      adjustsFontSizeToFit
-      minimumFontScale={0.7}
       accessibilityLabel={hidden ? t('hidden') : `${sign}${currency} ${body}`}
       style={[{ writingDirection: 'ltr' }, style]}>
       {sign}

@@ -1,9 +1,10 @@
 import { router, type Href } from 'expo-router';
+import { useRef, useState } from 'react';
 import { Banknote, FileText, PackagePlus, ShoppingCart, Users, Wallet } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { AppButton, AppHeader, AppText, BusinessSwitcher, Card, FinancialAmount, IconTile, ListGroup, ListRow, MetricCard, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
-import { useData } from '@/hooks/useData';
+import { AppButton, AppHeader, AppText, BusinessSwitcher, Card, FinancialAmount, IconTile, InfoBanner, ListGroup, ListRow, MetricCard, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
+import { useData, useDataActions } from '@/hooks/useData';
 import { BusinessLogoPreview } from '@/components/settings/BusinessLogoField';
 import { dashboardSnapshot, recentActivity } from '@/mock';
 import { GettingStartedChecklist } from '@/components/onboarding/GettingStartedChecklist';
@@ -22,12 +23,23 @@ const actions = [
 export function SimpleDashboard() {
   const { t } = useTranslation('beginner');
   const db = useData();
+  const dataActions = useDataActions();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const refreshingRef = useRef(false);
+  const onRefresh = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true; setRefreshing(true); setRefreshFailed(false);
+    try { await dataActions.refresh(); } catch { setRefreshFailed(true); }
+    finally { refreshingRef.current = false; setRefreshing(false); }
+  };
   const day = todayLocal();
   const snapshot = dashboardSnapshot(db, 'today', { from: day, to: day });
   const metrics = snapshot.metrics.current;
   const activity = recentActivity(db, 5);
-  return <ScreenContainer inTabs width="wide" gap="xl" header={<AppHeader variant="root" />}>
+  return <ScreenContainer inTabs width="wide" gap="xl" header={<AppHeader variant="root" />} refreshing={refreshing} onRefresh={onRefresh}>
     <BusinessSwitcher variant="card" />
+    {refreshFailed ? <InfoBanner tone="warning" title={t('dashboard:refreshFailedTitle')} message={t('dashboard:refreshFailedBody')} actionLabel={t('common:actions.retry')} onAction={() => void onRefresh()} /> : null}
     <BusinessLogoPreview business={db.business} />
     <View style={{ gap: spacing.md }}>
       <SectionHeader title={t('today')} />

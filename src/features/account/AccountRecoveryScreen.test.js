@@ -36,10 +36,11 @@ jest.mock('./AccountFrame', () => ({ AccountFrame: ({ children }) => require('re
 jest.mock('@/components/ui', () => {
   const React = require('react');
   return {
+    LoadingState: ({ label }) => React.createElement('div', { role: 'progressbar' }, label),
     AppText: ({ children }) => React.createElement('p', null, children),
     Card: ({ children }) => React.createElement('section', null, children),
     BottomSheet: ({ visible, children }) => visible ? React.createElement('section', { role: 'dialog' }, children) : null,
-    AppButton: ({ label, onPress, disabled }) => React.createElement('button', { disabled, onClick: onPress }, label),
+    AppButton: ({ label, onPress, disabled, loading }) => React.createElement('button', { 'aria-busy': !!loading, disabled, onClick: onPress }, label),
     AppTextInput: ({ label, value, onChangeText, editable }) => React.createElement('input', { 'aria-label': label, value, disabled: editable === false, onChange: (event) => onChangeText(event.target.value) }),
   };
 });
@@ -178,4 +179,16 @@ test('an inactive local business can request a cloud archive after confirmation'
   expect(mockArchiveBusiness).not.toHaveBeenCalled();
   await fill('lifecycleReason', 'Closed'); await click('confirmArchive');
   expect(mockArchiveBusiness).toHaveBeenCalledWith('business-one', true, 'Closed');
+});
+
+test('business setup shows progress only while checking the saved operation', async () => {
+  let finish;
+  mockLoadPending.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => root.render(React.createElement(CreateBusinessScreen)));
+  expect(container.querySelector('[role="progressbar"]').textContent).toBe('checkingPendingBusiness');
+  expect(button('createBusiness').disabled).toBe(true);
+  expect(button('createBusiness').getAttribute('aria-busy')).toBe('false');
+  await act(async () => finish(null));
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.querySelector('input[aria-label="businessName"]').disabled).toBe(false);
 });
