@@ -13,4 +13,5 @@ Deno.serve(createFirebaseBridge({
   firebaseProject: 'tradebase-5a52c',
   firebaseApiKey: Deno.env.get('FIREBASE_WEB_API_KEY') ?? '',
   allowedOrigins: (Deno.env.get('AUTH_ALLOWED_ORIGINS') ?? '').split(',').filter(Boolean),
+  pilotAccountId: Deno.env.get('SYNC_PILOT_ACCOUNT_ID')?.trim().toLowerCase() || undefined,
 }));

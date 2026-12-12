@@ -12,6 +12,14 @@
         "simulator": false
       }
     },
+    "preview-cloud": {
+      "extends": "preview",
+      "env": {
+        "EXPO_PUBLIC_CLOUD_ENABLED": "true",
+        "EXPO_PUBLIC_CLOUD_ALLOW_HOSTED": "true",
+        "EXPO_PUBLIC_TRADEBASE_WORKER_URL": "https://tradebase-pilot.uzairumair-uz-uz.workers.dev"
+      }
+    },
     "preview-simulator": {
       "extends": "preview",
       "ios": {

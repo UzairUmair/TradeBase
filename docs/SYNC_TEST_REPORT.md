@@ -1,5 +1,10 @@
 # Sync acceptance execution report
 
+> December 8 Phase 4 addendum: local persisted outbox/worker tests now execute.
+> Their exact scope is recorded in [Phase 4 validation](PHASE4_SYNC_TEST_REPORT.md).
+> Hosted/native acceptance below remains unaccepted; historical “outbox not
+> implemented” statements are superseded only for the new local foundation.
+
 Record date: 2026-12-04, Phase 3B documentation scope. **PowerSync implementation/connection, all sync acceptance cases, native device verification, migration rehearsal and cloud/sync device recovery are UNEXECUTED / NOT ACCEPTED.** No service or device pass is claimed from research, SQL tests, configuration or local tests.
 
 ## Evidence collected in this documentation task

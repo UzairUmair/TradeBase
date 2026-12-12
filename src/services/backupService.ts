@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import { CURRENT_SCHEMA_VERSION, getAccountScope, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
+import { assertAccountScope, CURRENT_SCHEMA_VERSION, getAccountScope, initializeDatabase, inReadTransaction, inWriteTransaction, withQueuedConnection, type Database } from '@/database/client';
 import { assertBackupAccountOwner } from './backupAccountPolicy';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { checkDatabaseIntegrity } from '@/database/integrity';
@@ -8,9 +8,11 @@ import { attachmentRows, assertAttachmentEntity } from './attachmentService';
 import { readAttachmentBytes, storeAttachmentBytes } from './attachmentStorage';
 import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_TOTAL_BYTES, verifyAttachment } from './attachmentValidation';
 import { decodeWorkspaceArchive, encodeWorkspaceArchive, isWorkspaceArchive, type ArchiveFile } from './workspaceArchive';
+import { assertSyncHistoryPreserved, guardPortableRestore, portableRestoreReviewIds } from '@/sync/restorePolicy';
+import { BUSINESS_LOGO_SETTING, MAX_BUSINESS_LOGO_BYTES, validateOptimizedBusinessLogo } from './businessLogoPolicy';
 
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
-export interface BackupPreview { businesses: { id: string; name: string }[]; schemaVersion: number; bytes: number; externalAttachments: 'included' | 'excluded'; attachmentCount: number; recoveryLocation?: string }
+export interface BackupPreview { businesses: { id: string; name: string }[]; schemaVersion: number; bytes: number; externalAttachments: 'included' | 'excluded'; attachmentCount: number; recoveryLocation?: string; billingReviewIds?: string[] }
 export interface BackupEvent { at: string; action: 'export_requested' | 'restored'; name: string }
 
 export async function backupHistory(): Promise<BackupEvent[]> {
@@ -48,19 +50,40 @@ async function validateSnapshot(source: Database, current: Database, bytes: numb
     assertBackupAccountOwner(owner, { version: 1, projectNamespace: account.projectNamespace, projectUrl: account.projectUrl, userId: account.userId }, ids.map(row => row.id), useAccountSessionStore.getState().businesses.map(business => business.id));
   } else if (process.env.NODE_ENV !== 'test') throw new Error('Verify the account before inspecting a backup.');
   const version = await source.getFirstAsync<{ version: number }>('SELECT MAX(version) AS version FROM schema_migrations');
-  if (version?.version !== CURRENT_SCHEMA_VERSION) throw new Error('Backup schema version does not match this app.');
+  if (version && [11, 12].includes(version.version) && version.version < CURRENT_SCHEMA_VERSION) {
+    // Upgrade only the in-memory backup copy. The existing exact schema,
+    // migration history and integrity checks below still apply.
+    await initializeDatabase(source);
+  } else if (version?.version !== CURRENT_SCHEMA_VERSION) throw new Error('Backup schema version does not match this app.');
   const schema = (db: Database) => db.getAllAsync("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
   if (JSON.stringify(await schema(source)) !== JSON.stringify(await schema(current))) throw new Error('Backup structure does not match TradeBase.');
   const migrationRows = (db: Database) => db.getAllAsync('SELECT version,name FROM schema_migrations ORDER BY version');
   if (JSON.stringify(await migrationRows(source)) !== JSON.stringify(await migrationRows(current))) throw new Error('Backup migration history does not match this app.');
   if (!(await checkDatabaseIntegrity(source)).ok) throw new Error('Backup failed database or accounting integrity checks.');
   const businesses = await source.getAllAsync<{ id: string; name: string }>('SELECT id,name FROM businesses WHERE archived_at IS NULL ORDER BY name');
-  return { businesses, schemaVersion: version.version, bytes, externalAttachments: 'excluded', attachmentCount: 0 };
+  return { businesses, schemaVersion: CURRENT_SCHEMA_VERSION, bytes, externalAttachments: 'excluded', attachmentCount: 0 };
 }
 
 async function collectFiles(db: Database, supplied?: ArchiveFile[]): Promise<ArchiveFile[]> {
   const rows = await attachmentRows(db);
   if (rows.length > MAX_ATTACHMENT_COUNT) throw new Error('Too many attachments for a portable backup.');
+  const logos = new Set<string>();
+  const attachments = new Map(rows.map(row => [row.id, row]));
+  const settings = await db.getAllAsync<{ business_id: string; value_json: string }>(
+    'SELECT business_id,value_json FROM business_settings WHERE key=?', BUSINESS_LOGO_SETTING,
+  );
+  for (const setting of settings) {
+    let id: unknown;
+    try { id = JSON.parse(setting.value_json); } catch { /* Malformed references are rejected below. */ }
+    if (id === null) continue;
+    const row = typeof id === 'string' ? attachments.get(id) : undefined;
+    if (!row || row.business_id !== setting.business_id || row.entity_type !== 'business' ||
+        row.entity_id !== setting.business_id || row.archived_at !== null || row.size_bytes > MAX_BUSINESS_LOGO_BYTES ||
+        !['image/png', 'image/jpeg', 'image/webp'].includes(row.mime_type)) {
+      throw new Error('Backup contains an invalid business logo reference.');
+    }
+    logos.add(row.id);
+  }
   const files = new Map<string,Uint8Array>(); const provided = supplied && new Map(supplied.map(f => [f.key,f.bytes]));
   let total = 0;
   for (const row of rows) {
@@ -68,6 +91,10 @@ async function collectFiles(db: Database, supplied?: ArchiveFile[]): Promise<Arc
     const bytes = files.get(row.storage_key) ?? (provided ? provided.get(row.storage_key) : await readAttachmentBytes(row.storage_key));
     if (!bytes) throw new Error('Backup is missing a referenced attachment.');
     await verifyAttachment(row,bytes);
+    if (logos.has(row.id)) {
+      try { validateOptimizedBusinessLogo(bytes); }
+      catch { throw new Error('Backup contains invalid business logo bytes.'); }
+    }
     if (!files.has(row.storage_key)) { total += bytes.length; files.set(row.storage_key,bytes); }
     if (total > MAX_ATTACHMENT_TOTAL_BYTES) throw new Error('Attachment bytes exceed the 64 MiB backup limit.');
   }
@@ -91,22 +118,26 @@ export async function createBackup(): Promise<Uint8Array> {
     const bytes = await db.serializeAsync();
     if (bytes.length > MAX_BACKUP_BYTES) throw new Error('Workspace exceeds the 32 MiB backup limit.');
     const snapshot = await openSnapshot(bytes);
-    try { await validateSnapshot(snapshot, db, bytes.length); }
+    try { await validateSnapshot(snapshot, db, bytes.length); await collectFiles(snapshot, []); }
     finally { await snapshot.closeAsync(); }
     return bytes;
   });
 }
 
 export async function previewBackup(bytes: Uint8Array): Promise<BackupPreview> {
+  const account = getAccountScope();
   return withQueuedConnection(async current => {
     const archive = isWorkspaceArchive(bytes) ? await decodeWorkspaceArchive(bytes) : null;
     const source = await openSnapshot(archive?.database ?? bytes);
     try {
       const preview = await validateSnapshot(source, current, bytes.length);
+      await assertSyncHistoryPreserved(current, source);
       const rows = await attachmentRows(source);
-      if (archive) await collectFiles(source,archive.files);
-      else if (rows.length) throw new Error('Raw database restore cannot recover attachment bytes. Choose an inclusive workspace backup.');
-      return { ...preview, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
+      if (!archive && rows.length) throw new Error('Raw database restore cannot recover attachment bytes. Choose an inclusive workspace backup.');
+      await collectFiles(source, archive?.files ?? []);
+      const billingReviewIds = account ? await portableRestoreReviewIds(current, source) : [];
+      if (account) assertAccountScope(account);
+      return { ...preview, billingReviewIds, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
     }
     finally { await source.closeAsync(); }
   });
@@ -114,6 +145,7 @@ export async function previewBackup(bytes: Uint8Array): Promise<BackupPreview> {
 
 /** Only call after an explicit UI confirmation: this replaces the whole workspace. */
 export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw?: boolean } = {}): Promise<BackupPreview> {
+  const account = getAccountScope();
   return withQueuedConnection(async current => {
     const archive = isWorkspaceArchive(bytes) ? await decodeWorkspaceArchive(bytes) : null;
     const source = await openSnapshot(archive?.database ?? bytes);
@@ -122,7 +154,10 @@ export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw
       const rows = await attachmentRows(source);
       if (!archive && rows.length) throw new Error('Raw database restore cannot recover attachment bytes.');
       if (!archive && !options.allowLegacyRaw) throw new Error('Explicitly allow legacy raw database restore before continuing.');
-      const files = archive ? await collectFiles(source,archive.files) : [];
+      await assertSyncHistoryPreserved(current, source);
+      const billingReviewIds = account ? await portableRestoreReviewIds(current, source) : [];
+      if (account) await guardPortableRestore(current, source, account, billingReviewIds);
+      const files = await collectFiles(source, archive?.files ?? []);
       const recoveryBytes = await current.serializeAsync();
       if (recoveryBytes.length > MAX_BACKUP_BYTES) throw new Error('Current workspace exceeds the recovery snapshot limit; restore stopped.');
       const recoveryArchive = await encodeWorkspaceArchive(recoveryBytes,await collectFiles(current));
@@ -131,6 +166,7 @@ export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw
       // are never deleted, so interruption here cannot break the current workspace.
       for (const file of files) await storeAttachmentBytes(file.key,file.bytes);
       // SQLite's backup API copies in a transaction and rolls back an incomplete copy.
+      if (account) assertAccountScope(account);
       try {
         await SQLite.backupDatabaseAsync({ sourceDatabase: source, destDatabase: current });
         await current.execAsync('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
@@ -145,7 +181,7 @@ export async function restoreBackup(bytes: Uint8Array, options: { allowLegacyRaw
         finally { await recovery.closeAsync(); }
         throw new Error(`Restore failed; the original workspace was recovered. Recovery snapshot retained at ${recoveryLocation}`);
       }
-      return { ...preview, recoveryLocation, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
+      return { ...preview, billingReviewIds, recoveryLocation, attachmentCount: rows.length, externalAttachments: archive ? 'included' : 'excluded' };
     } finally { await source.closeAsync(); }
   });
 }

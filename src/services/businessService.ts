@@ -1,7 +1,10 @@
 import { newUuid } from '@/database/ids';
 import { inReadTransaction, inWriteTransaction } from '@/database/client';
 import { DomainError } from '@/domain/errors';
-import { appendAudit, completeOperation } from '@/repositories/operationRepository';
+import { appendAudit, assertBusinessWritable, beginOperation, completeOperation } from '@/repositories/operationRepository';
+import type { EvidenceRow } from '@/sync/evidence';
+import { writeBusinessLogo } from './businessLogo';
+import { BUSINESS_LOGO_SETTING } from './businessLogoPolicy';
 
 export interface CreateBusinessInput {
   /** Internal canonical initialization: use only for an explicitly created, confirmed business. */
@@ -22,6 +25,7 @@ export interface CreateBusinessInput {
   invoiceNotes?: string;
   terms?: string;
   logoUri?: string | null;
+  logoBytes?: Uint8Array;
 }
 
 export interface StoredBusiness {
@@ -41,6 +45,7 @@ export interface StoredBusiness {
   invoiceNotes: string;
   terms: string;
   logoUri: string | null;
+  logoAttachmentId?: string | null;
   createdAt: string;
 }
 
@@ -126,10 +131,7 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
       stored.currencyCode, stored.timezone, stored.invoicePrefix, stored.defaultTaxRateBps, stored.fiscalYearStart,
       stored.invoiceNotes, stored.terms, stored.logoUri, now, now,
     );
-    await tx.runAsync(
-      `INSERT INTO operations (id,business_id,operation_type,state,created_at) VALUES (?,?,?,'started',?)`,
-      operationId, id, 'business.create', now,
-    );
+    await beginOperation(tx, { businessId: id, operationId, operationType: 'business.create', now, payload });
 
     const accountIds = new Map<string, string>();
     for (const [code, accountName, type, normalSide, systemKey] of ACCOUNT_SEEDS) {
@@ -195,6 +197,7 @@ export async function createBusiness(input: CreateBusinessInput): Promise<Stored
       summary: { name: stored.name, currencyCode }, now,
     });
     await completeOperation(tx, { businessId: id, operationId, entityType: 'business', entityId: id, result: stored, now });
+    if (input.logoBytes) return { ...stored, logoAttachmentId: await writeBusinessLogo(tx, id, input.logoBytes) };
     return stored;
   });
 }
@@ -205,8 +208,11 @@ export async function listBusinesses(): Promise<StoredBusiness[]> {
     `SELECT id,name,owner_name AS ownerName,phone,email,address,city,country,
             currency_code AS currencyCode,timezone,invoice_prefix AS invoicePrefix,
             default_tax_rate_bps AS defaultTaxRateBps,fiscal_year_start AS fiscalYearStart,
-            invoice_notes AS invoiceNotes,terms,logo_uri AS logoUri,created_at AS createdAt
-       FROM businesses WHERE archived_at IS NULL ORDER BY created_at ASC`,
+            invoice_notes AS invoiceNotes,terms,
+            CASE WHEN logo.business_id IS NULL THEN b.logo_uri END AS logoUri,
+            json_extract(logo.value_json, '$') AS logoAttachmentId,created_at AS createdAt
+       FROM businesses b LEFT JOIN business_settings logo ON logo.business_id=b.id AND logo.key=?
+       WHERE b.archived_at IS NULL ORDER BY b.created_at ASC`, BUSINESS_LOGO_SETTING,
   );
   return rows;
   });
@@ -214,23 +220,27 @@ export async function listBusinesses(): Promise<StoredBusiness[]> {
 
 export type BusinessPatch = Partial<Pick<StoredBusiness, 'name' | 'ownerName' | 'phone' | 'email' | 'address' | 'city' | 'country' | 'timezone' | 'invoicePrefix' | 'defaultTaxRateBps' | 'fiscalYearStart' | 'invoiceNotes' | 'terms' | 'logoUri'>>;
 
-export async function updateBusiness(businessId: string, patch: BusinessPatch): Promise<void> {
+export async function updateBusiness(businessId: string, patch: BusinessPatch, operationId = newUuid(), logo?: Uint8Array | null): Promise<void> {
   const allowed: Record<keyof BusinessPatch, string> = {
     name: 'name', ownerName: 'owner_name', phone: 'phone', email: 'email', address: 'address', city: 'city',
     country: 'country', timezone: 'timezone', invoicePrefix: 'invoice_prefix', defaultTaxRateBps: 'default_tax_rate_bps',
     fiscalYearStart: 'fiscal_year_start', invoiceNotes: 'invoice_notes', terms: 'terms', logoUri: 'logo_uri',
   };
   const entries = (Object.keys(patch) as (keyof BusinessPatch)[]).filter((key) => patch[key] !== undefined);
-  if (!entries.length) return;
+  if (!entries.length && logo === undefined) return;
   if (patch.name !== undefined && !patch.name.trim()) throw new DomainError('INVALID_MONEY', 'Business name is required.');
   if (patch.invoicePrefix !== undefined && !/^[A-Z0-9-]{1,12}$/i.test(patch.invoicePrefix.trim())) throw new DomainError('INVALID_MONEY', 'Invoice prefix must be 1–12 letters, numbers, or hyphens.');
   if (patch.defaultTaxRateBps !== undefined && (!Number.isSafeInteger(patch.defaultTaxRateBps) || patch.defaultTaxRateBps < 0 || patch.defaultTaxRateBps > 10_000)) throw new DomainError('INVALID_PERCENTAGE', 'Tax rate must be between 0% and 100%.');
   await inWriteTransaction(async (tx) => {
-    const current = await tx.getFirstAsync<{ id: string }>('SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId);
-    if (!current) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
-    const operationId = newUuid();
     const now = new Date().toISOString();
-    await tx.runAsync('INSERT INTO operations (id,business_id,operation_type,state,created_at) VALUES (?,?,? ,\'started\',?)', operationId, businessId, 'business.update', now);
+    const current = await tx.getFirstAsync<EvidenceRow>('SELECT * FROM businesses WHERE id=? AND archived_at IS NULL', businessId);
+    if (!current) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
+    if (!entries.length) {
+      if (logo !== undefined) await writeBusinessLogo(tx, businessId, logo);
+      return;
+    }
+    const saved = await beginOperation(tx, { businessId, operationId, operationType: 'business.update', now, payload: patch });
+    if (saved?.state === 'completed') return;
     const normalized: BusinessPatch = { ...patch };
     if (normalized.name !== undefined) normalized.name = normalized.name.trim();
     if (normalized.ownerName !== undefined) normalized.ownerName = normalized.ownerName.trim();
@@ -244,18 +254,20 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch): 
     }
     if (normalized.defaultTaxRateBps !== undefined) await tx.runAsync("UPDATE business_settings SET value_json=?,updated_at=? WHERE business_id=? AND key='default_tax_rate_bps'", JSON.stringify(normalized.defaultTaxRateBps), now, businessId);
     await appendAudit(tx, { id: newUuid(), businessId, operationId, action: 'business.updated', entityType: 'business', entityId: businessId, summary: Object.fromEntries(entries.map((key) => [key, normalized[key] ?? null])), now });
-    await completeOperation(tx, { businessId, operationId, entityType: 'business', entityId: businessId, result: normalized, now });
+    await completeOperation(tx, { businessId, operationId, entityType: 'business', entityId: businessId, result: normalized, now, masterBefore: current });
+    if (logo !== undefined) await writeBusinessLogo(tx, businessId, logo);
   });
 }
 
 export async function archiveBusiness(businessId: string): Promise<void> {
   await inWriteTransaction(async (tx) => {
-    const count = await tx.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM businesses WHERE archived_at IS NULL');
+    await assertBusinessWritable(tx, businessId);
+    const count = await tx.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM businesses b WHERE archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM sync_business_state s WHERE s.business_id=b.id)');
     if ((count?.count ?? 0) <= 1) throw new DomainError('INVALID_ALLOCATION', 'The last local business cannot be archived.');
     const now = new Date().toISOString();
     const result = await tx.runAsync('UPDATE businesses SET archived_at=?,updated_at=?,version=version+1 WHERE id=? AND archived_at IS NULL', now, now, businessId);
     if (result.changes !== 1) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The business is unavailable on this device.');
-    await tx.runAsync('UPDATE local_profiles SET active_business_id=(SELECT id FROM businesses WHERE archived_at IS NULL ORDER BY created_at LIMIT 1),updated_at=?', now);
+    await tx.runAsync('UPDATE local_profiles SET active_business_id=(SELECT id FROM businesses b WHERE archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM sync_business_state s WHERE s.business_id=b.id) ORDER BY created_at LIMIT 1),updated_at=?', now);
   });
 }
 
@@ -275,6 +287,7 @@ export async function switchBusiness(businessId: string): Promise<void> {
       'SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId,
     );
     if (!business) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The selected business is not available on this device.');
+    await assertBusinessWritable(tx, businessId);
     const profile = await tx.getFirstAsync<{ id: string }>('SELECT id FROM local_profiles LIMIT 1');
     if (profile) await tx.runAsync('UPDATE local_profiles SET active_business_id=?,updated_at=? WHERE id=?', businessId, now, profile.id);
     else await tx.runAsync('INSERT INTO local_profiles (id,active_business_id,created_at,updated_at) VALUES (?,?,?,?)', newUuid(), businessId, now, now);

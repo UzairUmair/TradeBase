@@ -8,16 +8,12 @@ import {
   ChevronDown,
   ChevronsUpDown,
   CircleCheck,
-  CloudAlert,
   CloudOff,
   HardDriveDownload,
-  Menu,
-  RefreshCw,
-  Search,
-  TriangleAlert,
-  UploadCloud,
+
+
 } from 'lucide-react-native';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   KeyboardAvoidingView,
@@ -29,24 +25,15 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import Animated, {
-  FadeIn,
-  FadeOut,
-  cancelAnimation,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Logo, LogoMark } from '@/components/brand/Logo';
+import { Image } from 'react-native';
 import { useBusiness, useData } from '@/hooks/useData';
 import { useResponsive } from '@/hooks/useResponsive';
 import { periodRange } from '@/mock';
 import { useAppStore, useIsRTL } from '@/stores/appStore';
 import { useUIStore } from '@/stores/uiStore';
+import { useSyncStatus } from '@/sync/status';
 import { colors, radius, sizes, spacing, type ColorToken } from '@/theme';
 import type { DateRange, PeriodKey, SyncState } from '@/types';
 import { formatDateRange } from '@/utils/format';
@@ -64,94 +51,71 @@ const SYNC: Record<SyncState, { icon: LucideIcon; fg: ColorToken; bg: string; sh
   synced: { icon: CircleCheck, fg: 'success', bg: colors.successBg, short: 'sync.syncedShort', long: 'sync.synced' },
   saving: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.savingShort', long: 'sync.saving' },
   offline: { icon: CloudOff, fg: 'warning', bg: colors.warningBg, short: 'sync.offlineShort', long: 'sync.offline' },
-  pending: { icon: UploadCloud, fg: 'warning', bg: colors.warningBg, short: 'sync.pendingShort', long: 'sync.pending' },
-  syncing: { icon: RefreshCw, fg: 'info', bg: colors.infoBg, short: 'sync.syncingShort', long: 'sync.syncing' },
-  failed: { icon: CloudAlert, fg: 'danger', bg: colors.dangerBg, short: 'sync.failedShort', long: 'sync.failed' },
-  conflicts: { icon: TriangleAlert, fg: 'warning', bg: colors.warningBg, short: 'sync.conflictsShort', long: 'sync.conflicts' },
+  pending: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.pilotPendingShort', long: 'sync.pilotPending' },
+  syncing: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.syncingShort', long: 'sync.syncing' },
+  failed: { icon: HardDriveDownload, fg: 'textSecondary', bg: colors.surfaceAlt, short: 'sync.localShort', long: 'sync.local' },
+  conflicts: { icon: HardDriveDownload, fg: 'warning', bg: colors.warningBg, short: 'sync.pilotReviewShort', long: 'sync.pilotReview' },
 };
 
-/** Number of records waiting in the simulated sync queue for the current state. */
+/** Durable parent commands belonging to the currently displayed business. */
 export function usePendingCount(): number {
-  const state = useAppStore((s) => s.syncState);
-  const queue = useData().syncQueue.length;
-  return state === 'offline' || state === 'pending' || state === 'failed' || state === 'syncing' ? queue : 0;
+  const businessId = useAppStore(s => s.activeBusinessId);
+  return useSyncStatus(s => s.businessId === businessId ? s.summary.pending : 0);
+}
+
+function useDurableSyncState(): SyncState {
+  const businessId = useAppStore(s => s.activeBusinessId);
+  return useSyncStatus(s => {
+    if (s.businessId !== businessId) return 'local';
+    if (s.connected === false) return 'offline';
+    if (!s.accepted && s.state !== 'saving' && s.state !== 'conflicts') return 'local';
+    return s.state;
+  });
 }
 
 export function syncMeta(state: SyncState) {
   return SYNC[state];
 }
 
-/** Compact header indicator of the simulated sync state; opens Backup & sync. */
-export function SyncStatusIndicator({ showLabel = false, onPress }: { showLabel?: boolean; onPress?: () => void }) {
+/** Passive storage status; it never opens synchronization controls. */
+export function SyncStatusIndicator({ showLabel = false }: { showLabel?: boolean }) {
   const { t } = useTranslation();
-  const state = useAppStore((s) => s.syncState);
-  const pending = usePendingCount();
-  const reduced = useReducedMotion();
+  const state = useDurableSyncState();
   const meta = SYNC[state];
   const Icon = meta.icon;
-  const spin = useSharedValue(0);
-  useEffect(() => {
-    if (state === 'syncing' && !reduced) {
-      spin.value = 0;
-      spin.value = withRepeat(withTiming(1, { duration: 1100 }), -1, false);
-    } else {
-      cancelAnimation(spin);
-      spin.value = 0;
-    }
-  }, [state, reduced, spin]);
-  const rotate = useAnimatedStyle(() => ({ transform: [{ rotate: `${spin.value * 360}deg` }] }));
-  const label = t(meta.short, { count: pending });
+  const label = t(meta.short);
   return (
-    <PressableScale
-      onPress={onPress ?? (() => router.push('/backup'))}
-      hitSlop={8}
+    <View
+      accessible
       accessibilityLabel={`${t('sync.statusLabel')}: ${t(meta.long)}`}
       style={[styles.sync, { backgroundColor: meta.bg }, !showLabel && styles.syncIconOnly]}>
-      <Animated.View style={rotate}>
-        <Icon size={16} color={colors[meta.fg]} strokeWidth={2.2} />
-      </Animated.View>
+      <Icon size={16} color={colors[meta.fg]} strokeWidth={2.2} />
       {showLabel ? (
         <AppText variant="captionMedium" weight="semibold" color={meta.fg} numberOfLines={1}>
           {label}
         </AppText>
-      ) : pending > 0 ? (
-        <AppText variant="captionMedium" weight="semibold" tabular color={meta.fg}>
-          {pending}
-        </AppText>
       ) : null}
-    </PressableScale>
+    </View>
   );
 }
 
-/** Calm amber strip shown under the header while offline, pending or failed. */
+/** Passive reminder that work stays on this device while offline. */
 export function OfflineBanner() {
   const { t } = useTranslation();
-  const state = useAppStore((s) => s.syncState);
-  const pending = usePendingCount();
-  if (state !== 'offline' && state !== 'failed' && state !== 'pending') return null;
-  const failed = state === 'failed';
-  const Icon = failed ? CloudAlert : state === 'offline' ? CloudOff : UploadCloud;
-  const text =
-    state === 'offline' ? t('sync.offlineBanner') : failed ? t('sync.failedBanner') : t('sync.pendingBanner', { count: pending });
+  const state = useDurableSyncState();
+  if (state !== 'offline') return null;
+  const text = t('sync.offlineBanner');
   return (
-    <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(160)}>
-      <PressableScale
-        pressedScale={1}
-        onPress={() => router.push('/backup')}
-        accessibilityRole="alert"
-        accessibilityLabel={text}
-        style={[styles.offline, failed && { backgroundColor: colors.dangerBg, borderBottomColor: colors.dangerBorder }]}>
-        <Icon size={16} color={failed ? colors.danger : colors.warning} strokeWidth={2.2} />
-        <AppText variant="label" color="textPrimary" style={{ flex: 1 }}>
-          {text}
-        </AppText>
-        {pending > 0 && state === 'offline' ? (
-          <AppText variant="captionMedium" weight="semibold" tabular color="warning">
-            {t('sync.pendingShort', { count: pending })}
-          </AppText>
-        ) : null}
-      </PressableScale>
-    </Animated.View>
+    <View
+      accessible
+      accessibilityRole="alert"
+      accessibilityLabel={text}
+      style={styles.offline}>
+      <CloudOff size={16} color={colors.warning} strokeWidth={2.2} />
+      <AppText variant="label" color="textPrimary" style={{ flex: 1 }}>
+        {text}
+      </AppText>
+    </View>
   );
 }
 
@@ -212,7 +176,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const isRTL = useIsRTL();
-  const { gutter, isCompact } = useResponsive();
+  const { gutter } = useResponsive();
   const openDrawer = useUIStore((s) => s.openDrawer);
   const business = useBusiness();
   const unread = useData().notifications.some((n) => !n.read);
@@ -227,19 +191,14 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
       <View style={styles.headerBar}>
         {variant === 'root' ? (
           <>
-            <IconButton icon={Menu} label={t('actions.menu')} onPress={openDrawer} />
-            {title ? (
-              <AppText variant="h3" numberOfLines={1} style={{ flex: 1 }} accessibilityRole="header">
-                {title}
-              </AppText>
-            ) : (
-              <View style={{ flex: 1, minWidth: 0, alignItems: 'flex-start' }}>
-                {isCompact ? <LogoMark size={24} /> : <Logo size={24} />}
-              </View>
-            )}
+            <PressableScale accessibilityLabel={t('actions.menu')} onPress={openDrawer}>
+              <Image source={require('../../../assets/branding/icon.png')} style={{ width: 44, height: 44, borderRadius: 11 }} />
+            </PressableScale>
+            <View style={{flex:1,minWidth:0,paddingHorizontal:10}}>
+              {title ? <><AppText variant="h3">{t('appName')}</AppText><AppText color="textSecondary" numberOfLines={1}>{business.name}</AppText></> : <BusinessSwitcher />}
+            </View>
             {right}
             <SyncStatusIndicator />
-            <IconButton icon={Search} label={t('actions.openSearch')} onPress={() => router.push('/search')} />
             <IconButton icon={Bell} label={t('actions.openNotifications')} dot={unread} onPress={() => router.push('/notifications')} />
             <PressableScale
               onPress={() => router.push('/settings/profile')}
@@ -262,7 +221,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
               />
             )}
             <View style={{ flex: 1, minWidth: 0 }}>
-              <AppText variant="h3" numberOfLines={1} accessibilityRole="header">
+              <AppText variant="h3" numberOfLines={2} accessibilityRole="header">
                 {title}
               </AppText>
               {subtitle ? (
@@ -467,7 +426,7 @@ export function DateRangePicker({ showRange = true, onDark }: { showRange?: bool
 
 const styles = StyleSheet.create({
   header: { backgroundColor: colors.background, borderBottomWidth: 1, borderBottomColor: colors.divider },
-  headerBar: { height: sizes.header, flexDirection: 'row', alignItems: 'center', gap: 2 },
+  headerBar: { minHeight: sizes.header, flexDirection: 'row', alignItems: 'center', gap: 2 },
   sync: {
     flexDirection: 'row',
     alignItems: 'center',

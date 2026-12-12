@@ -1,11 +1,13 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
-import { Package, ChevronRight } from 'lucide-react-native';
+import { Plus, ChevronRight } from 'lucide-react-native';
+import { colors, spacing } from '@/theme';
 import { useTranslation } from 'react-i18next';
+import { DomainError } from '@/domain/errors';
 import {
   AppButton,
-  AppHeader,
+  SegmentedControl, AppHeader,
   AppText,
   AppTextInput,
   InfoBanner,
@@ -14,7 +16,11 @@ import {
   ScreenContainer,
   StickyFooter,
   SelectField,
-  PressableScale,
+  SearchBar,
+  SectionHeader,
+  EmptyState,
+  KeyValueRow,
+  ProductCard,
 } from '@/components/ui';
 import { ProductThumb } from '@/components/brand/ProductThumb';
 import { QuickCatalogForm } from './QuickCatalogForm';
@@ -44,6 +50,7 @@ import { createOrUpdateCatalogItem, createOrUpdateParty } from '@/services/maste
 import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { calculateInvoice, parseMinorUnits } from '@/domain/money';
+import { mergeCatalogSelection } from '@/domain/money/catalogSelection';
 import { todayLocal } from '@/utils/localDate';
 import type { Product, Dataset } from '@/types';
 
@@ -69,14 +76,7 @@ function Frame({
       header={<AppHeader title={title} variant={root ? 'root' : 'stack'} />}
       footer={footer}
     >
-      <View style={{ gap: 16 }}>
-        <InfoBanner
-          tone="info"
-          title="Local workspace"
-          message="Catalog, stock and posted purchases are saved on this device."
-        />
-        {children}
-      </View>
+      <View style={{ gap: spacing.lg }}>{root && <AppText variant="h1">{title}</AppText>}{children}</View>
     </ScreenContainer>
   );
 }
@@ -94,27 +94,21 @@ function Row({
   image?: Product['image'];
 }) {
   return (
-    <PressableScale
-      onPress={onPress}
-      disabled={!onPress}
-      accessibilityLabel={title}
-    >
-      <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          {image !== undefined && <ProductThumb image={image} />}
-          <View style={{ flex: 1, gap: 4 }}>
-            <AppText variant="label">{title}</AppText>
-            {Boolean(subtitle) && (
-              <AppText variant="caption" color="textMuted">
-                {subtitle}
-              </AppText>
-            )}
-          </View>
-          {value}
-          {onPress && <ChevronRight size={16} color="#687C74" />}
+    <Card onPress={onPress} accessibilityLabel={title}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 40 }}>
+        {image !== undefined && <ProductThumb image={image} />}
+        <View style={{ flex: 1, minWidth: 0, gap: spacing.xs }}>
+          <AppText variant="title">{title}</AppText>
+          {Boolean(subtitle) && (
+            <AppText variant="caption" color="textMuted">
+              {subtitle}
+            </AppText>
+          )}
         </View>
-      </Card>
-    </PressableScale>
+        {value ? <View style={{ alignItems: 'flex-end', maxWidth: '44%' }}>{value}</View> : null}
+        {onPress ? <ChevronRight size={18} color={colors.textDisabled} /> : null}
+      </View>
+    </Card>
   );
 }
 function Empty({
@@ -122,11 +116,7 @@ function Empty({
 }: {
   text?: string;
 }) {
-  return (
-    <Card>
-      <AppText color="textMuted">{text}</AppText>
-    </Card>
-  );
+  return <EmptyState compact illustration="inventory" title="Nothing here yet" message={text} />;
 }
 function ErrorText({ text }: { text: string }) {
   return text ? (
@@ -142,7 +132,7 @@ function Links({ links }: { links: [string, string][] }) {
         <AppButton
           key={path}
           label={label}
-          variant="secondary"
+          variant="tonal"
           size="sm"
           onPress={() => go(path)}
         />
@@ -153,6 +143,7 @@ function Links({ links }: { links: [string, string][] }) {
 
 export function ProductsScreen({ root = false }: { root?: boolean }) {
   const db = useData();
+  const { t } = useTranslation('inventory');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const rows = productViews(db).filter(
@@ -160,56 +151,43 @@ export function ProductsScreen({ root = false }: { root?: boolean }) {
       `${v.product.name} ${v.product.sku}`
         .toLowerCase()
         .includes(search.toLowerCase()) &&
-      (filter === 'all' || v.status === filter),
+      (filter === 'all' || v.status === filter || (root && filter==='low' && v.status==='out')),
   );
   const summary = inventorySummary(db);
   return (
-    <Frame title="Products" root={root}>
-      <Card>
-        <AppText color="textMuted">Stock value · at purchase cost</AppText>
-        <FinancialAmount value={summary.totalValue} variant="amountLg" />
-        <AppText>{db.products.length} products in your catalog</AppText>
-      </Card>
-      <AppButton
-        label="Add product"
-        icon={Package}
-        onPress={() => go('/products/new')}
-      />
-      <AppTextInput
-        label="Search products"
-        placeholder="Name or SKU"
-        value={search}
-        onChangeText={setSearch}
-      />
-      <SelectField
-        label="Stock status"
+    <Frame title={t(root ? 'stock' : 'products')} root={root} footer={<StickyFooter><AppButton block label={t('addProduct')} icon={Plus} onPress={() => go('/products/new')} /></StickyFooter>}>
+      <SearchBar placeholder={t('searchProducts')} value={search} onChangeText={setSearch} />
+      {root ? <SegmentedControl value={filter} onChange={setFilter} options={[{value:'all',label:t('allProducts')},{value:'low',label:t('lowStock')}]}/> :
+      <SelectField label={t('stockStatus')}
         value={filter}
         onChange={setFilter}
         options={[
-          { value: 'all', label: 'All products' },
-          { value: 'in', label: 'In stock' },
-          { value: 'low', label: 'Low stock' },
-          { value: 'out', label: 'Out of stock' },
+          { value: 'all', label: t('allProducts') },
+          { value: 'in', label: t('inStock') },
+          { value: 'low', label: t('lowStock') },
+          { value: 'out', label: t('outOfStock') },
         ]}
-      />
-      <Links
-        links={[
-          ['Stock', '/inventory/stock'],
-          ['Categories', '/products/categories'],
-          ['Units', '/products/units'],
-        ]}
-      />
-      {rows.map((v) => (
-        <Row
-          key={v.product.id}
-          title={v.product.name}
-          subtitle={`${v.product.sku} · ${v.stock} on hand · ${v.status === 'low' ? 'Low stock' : v.status === 'out' ? 'Out of stock' : 'In stock'}`}
-          image={v.product.image}
-          value={<FinancialAmount value={v.product.retailPrice} />}
-          onPress={() => go(`/products/${v.product.id}`)}
-        />
-      ))}
-      {!rows.length && <Empty text="No products match your search." />}
+      />}
+      <SectionHeader title={t('catalogCount', { count: rows.length })} />
+      <Card padding="none">
+        {rows.map((v) => (
+          <ProductCard
+            key={v.product.id}
+            name={v.product.name}
+            sku={v.product.sku}
+            price={v.product.retailPrice}
+            stock={v.stock}
+            threshold={v.product.lowStockThreshold}
+            unit={db.units.find(u => u.id === v.product.unitId)?.short}
+            image={v.product.image}
+            inactive={v.product.status === 'inactive'}
+            onPress={() => go(`/products/${v.product.id}`)}
+          />
+        ))}
+      </Card>
+      {!rows.length ? <EmptyState compact illustration="inventory" title={t(db.products.length ? 'noMatches' : 'noProducts')} message={t(db.products.length ? 'searchHelp' : 'addProductHelp')} /> : null}
+      <Card tone="alt"><KeyValueRow label={t('stockValueLabel')}><FinancialAmount value={summary.totalValue} /></KeyValueRow><AppText variant="caption" color="textSecondary">{t('stockValueHelp')}</AppText></Card>
+      <Links links={[[t('stock'), '/inventory/stock'], [t('categories'), '/products/categories'], [t('units'), '/products/units']]} />
     </Frame>
   );
 }
@@ -878,6 +856,7 @@ export function PurchasesScreen({
   );
 }
 export function PurchaseForm() {
+  const { t } = useTranslation();
   const db = useData();
   const actions = useDataActions();
   const [supplier, setSupplier] = useState(db.suppliers[0]?.id ?? '');
@@ -894,14 +873,14 @@ export function PurchaseForm() {
   const [advanced, setAdvanced] = useState(false);
   const [hasPosted, setHasPosted] = useState(false);
   const [formBusinessId] = useState(db.business.id);
-  const [lines, setLines] = useState<{ productId: string; qty: number; unitCost: number }[]>([]);
+  const [lines, setLines] = useState<{ catalogItemId: string; quantityMilli: number; unitPriceMinor: number; taxRateBps: number }[]>([]);
   const [operationId] = useState(() => newUuid());
   const busy = useRef(false);
   const posted = useRef<Awaited<ReturnType<typeof postPurchase>> | null>(null);
-  const postingItems = lines.map(line => ({ catalogItemId: line.productId, quantityMilli: parseMinorUnits(String(line.qty), 3), unitCostMinor: parseMinorUnits(String(line.unitCost)), taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === line.productId)?.taxRate ?? 0)) }));
+  const postingItems = lines.map(line => ({ catalogItemId: line.catalogItemId, quantityMilli: line.quantityMilli, unitCostMinor: line.unitPriceMinor, taxRateBps: line.taxRateBps }));
   const previewTotal = calculateInvoice({ lines: postingItems.map(item => ({ ...item, id: item.catalogItemId, unitPriceMinor: item.unitCostMinor })) }).totalMinor / 100;
   const items = lines.map((l) => {
-    const p = db.products.find((x) => x.id === l.productId)!;
+    const p = db.products.find((x) => x.id === l.catalogItemId)!;
     return {
       id: p.id,
       kind: 'product' as const,
@@ -909,8 +888,8 @@ export function PurchaseForm() {
       sku: p.sku,
       name: p.name,
       unit: db.units.find((u) => u.id === p.unitId)?.short ?? 'pcs',
-      qty: l.qty,
-      unitPrice: l.unitCost,
+      qty: l.quantityMilli / 1000,
+      unitPrice: l.unitPriceMinor / 100,
       discountPct: 0,
     };
   });
@@ -925,7 +904,11 @@ export function PurchaseForm() {
       await actions.refresh();
       toast.success(`Purchase ${purchase.number} saved on this device`);
       router.replace(`/purchases/${purchase.id}` as Href);
-    } catch (cause) { setError(`${posted.current ? 'Saved on this device. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`); }
+    } catch (cause) {
+      setError(cause instanceof DomainError && cause.code === 'DOCUMENT_NUMBER_AUTHORITY_REQUIRED'
+        ? t('common:documentNumberUnavailable')
+        : `${posted.current ? 'Saved on this device. Retry to reload. ' : ''}${cause instanceof Error ? cause.message : 'Could not post purchase.'}`);
+    }
     finally { busy.current = false; setSaving(false); }
   };
   return (
@@ -980,11 +963,9 @@ export function PurchaseForm() {
           try {
             const quantityMilli = parseMinorUnits(qty, 3); const unitCostMinor = parseMinorUnits(unitCost);
             if (!product || quantityMilli <= 0 || unitCostMinor < 0) throw new Error('Choose a product, positive quantity and non-negative unit cost.');
-            if (lines.some((line) => line.productId === product)) throw new Error('This product is already listed. Remove it before adding it again.');
-            // Validate the complete preview before adding a potentially oversized line.
-            const next = [...postingItems, { catalogItemId: product, quantityMilli, unitCostMinor, taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === product)?.taxRate ?? 0)) }];
-            calculateInvoice({ lines: next.map(item => ({ ...item, id: item.catalogItemId, unitPriceMinor: item.unitCostMinor })) });
-            setLines(old => [...old, { productId: product, qty: quantityMilli / 1000, unitCost: unitCostMinor / 100 }]);
+            const next = mergeCatalogSelection(lines, { catalogItemId: product, quantityMilli, unitPriceMinor: unitCostMinor, taxRateBps: parseMinorUnits(String(db.products.find(row => row.id === product)?.taxRate ?? 0)) });
+            calculateInvoice({ lines: next.map(item => ({ ...item, id: item.catalogItemId })) });
+            setLines(next);
             setError('');
           } catch (cause) { setError(cause instanceof Error ? cause.message : 'Enter a valid quantity and unit cost.'); }
         }}
@@ -997,7 +978,7 @@ export function PurchaseForm() {
             variant="ghost"
             size="sm"
             onPress={() =>
-              setLines((old) => old.filter((l) => l.productId !== i.id))
+              setLines((old) => old.filter((l) => l.catalogItemId !== i.id))
             }
           />
         </View>

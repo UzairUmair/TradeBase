@@ -1,0 +1,631 @@
+import { afterAll, beforeEach, expect, jest, test } from '@jest/globals';
+
+// Real file-backed SQLite, production migrations, and production transaction
+// queue. Only the native Expo boundary is adapted for this Node test host.
+jest.mock('expo-sqlite', () => {
+  const { DatabaseSync } = jest.requireActual('node:sqlite');
+  const fs = jest.requireActual('node:fs');
+  const path = jest.requireActual('node:path');
+  const directory = fs.mkdtempSync(path.join(jest.requireActual('node:os').tmpdir(), 'tradebase-download-'));
+  const handles = [];
+  let installation = 1;
+  return {
+    openDatabaseAsync: async name => {
+      const native = new DatabaseSync(path.join(directory, installation + "-" + name)); handles.push(native);
+      return {
+        execAsync: async sql => native.exec(sql),
+        runAsync: async (sql, ...params) => native.prepare(sql).run(...params),
+        getFirstAsync: async (sql, ...params) => native.prepare(sql).get(...params) ?? null,
+        getAllAsync: async (sql, ...params) => native.prepare(sql).all(...params),
+        closeAsync: async () => { if (native.isOpen) native.close(); },
+        withTransactionAsync: async work => { native.exec('BEGIN'); try { await work(); native.exec('COMMIT'); } catch (error) { native.exec('ROLLBACK'); throw error; } },
+      };
+    },
+    __useInstallation: value => { installation = value; },
+    __cleanup: () => { handles.forEach(handle => { if (handle.isOpen) handle.close(); }); fs.rmSync(directory, { recursive: true }); },
+  };
+});
+jest.mock('expo-crypto', () => ({
+  randomUUID: () => jest.requireActual('node:crypto').randomUUID(),
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (_, value) => jest.requireActual('node:crypto').createHash('sha256').update(value).digest('hex'),
+}));
+
+const mockCloudAuth = { captureAccount: jest.fn(), assertAccount: jest.fn(), requestRecoverySnapshot: jest.fn(), requestInvoiceTemplate: jest.fn() };
+const mockRecoverySession = { getState: jest.fn() };
+jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockCloudAuth }));
+jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: mockRecoverySession }));
+
+const { randomUUID: uuid } = require('node:crypto');
+const { Buffer } = require('node:buffer');
+const db = require('@/database/client');
+const { createDownloadStore, validateDownloadPage, DOWNLOAD_TABLES } = require('../download');
+const { createBusinessRecovery } = require('../recovery');
+const { createProductionDelivery } = require('../productionDelivery');
+const { readRecoveredBusiness, readRecoveredInvoice, recoverCloudBusiness } = require('../recoveredBusiness');
+const { getFinancialReport } = require('@/services/reportService');
+const now = '2026-12-08T10:00:00.000Z';
+let scope;
+const read = work => db.inReadTransaction(work);
+function page(changes, overrides = {}) {
+  return { ...scope, schemaVersion: 1, fromCursor: '0', nextCursor: String(changes.length), snapshotCursor: String(changes.length), hasMore: false,
+    changes: changes.map(([table, row], index) => ({ revision: String(index + 1), table, key: row?.id ?? `${table}:${index}`, row })), ...overrides };
+}
+function capitalSnapshot() {
+  const accountId = uuid(), operationId = uuid(), journalId = uuid();
+  const b = scope.businessId;
+  const business = { id: b, name: 'Cloud capital business', currency_code: 'PKR', owner_user_id: scope.accountId, created_at: now, updated_at: now, archived_at: null, version: 1 };
+  const changes = [
+    ['businesses', business],
+    ['ledger_accounts', { business_id: b, key: 'cash' }],
+    ['ledger_accounts', { business_id: b, key: 'owner_equity' }],
+    ['financial_accounts', { id: accountId, business_id: b, name: 'Cloud cash', account_type: 'cash', ledger_key: 'cash', created_at: now, updated_at: now, archived_at: null, version: 1 }],
+    ['journal_entries', { id: journalId, business_id: b, operation_id: operationId, transaction_date: '2026-12-08', source_type: 'owner_contribution', state: 'posted', reversal_of_id: null, entry_number: 'JE-000001', created_at: now }],
+    ['journal_lines', { id: uuid(), business_id: b, journal_entry_id: journalId, account_key: 'cash', financial_account_id: accountId, debit_minor: 12000, credit_minor: 0, party_type: null, party_id: null }],
+    ['journal_lines', { id: uuid(), business_id: b, journal_entry_id: journalId, account_key: 'owner_equity', financial_account_id: null, debit_minor: 0, credit_minor: 12000, party_type: null, party_id: null }],
+  ];
+  return { changes, business, accountId, operationId, journalId };
+}
+beforeEach(async () => {
+  await db.detachAccountDatabase();
+  scope = { accountId: uuid(), projectUrl: 'https://download-synthetic.supabase.co', businessId: uuid(), deviceId: uuid(), generation: 1 };
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+});
+afterAll(async () => { await db.detachAccountDatabase(); require('expo-sqlite').__cleanup(); });
+
+test('page rows and business cursor commit atomically; SQLite failure leaves both unchanged', async () => {
+  const store = createDownloadStore(scope), fixture = capitalSnapshot();
+  await db.inWriteTransaction(tx => tx.execAsync("CREATE TRIGGER reject_download_checkpoint BEFORE INSERT ON sync_download_checkpoints BEGIN SELECT RAISE(ABORT,'forced checkpoint failure'); END"));
+  await expect(store.applyPage(page(fixture.changes))).rejects.toThrow('forced checkpoint failure');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_recovery_state'))).toEqual([]);
+  expect(await store.checkpoint()).toBe('0');
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER reject_download_checkpoint'));
+  expect(await store.applyPage(page(fixture.changes))).toMatchObject({ staged: 7, cursor: '7', projectionRequired: true });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM businesses'))).toEqual([]);
+});
+
+test('restart resumes per-business cursor; stale pages cannot replay over newer records', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope);
+  await store.applyPage(page(fixture.changes));
+  await db.detachAccountDatabase(); await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  const resumed = createDownloadStore(scope);
+  expect(await resumed.checkpoint()).toBe('7');
+  await expect(resumed.applyPage(page(fixture.changes))).rejects.toThrow('checkpoint_cursor_mismatch');
+  const other = createDownloadStore({ ...scope, businessId: uuid() });
+  expect(await other.checkpoint()).toBe('0');
+  await expect(createDownloadStore({ ...scope, generation: 2 }).checkpoint()).rejects.toThrow('checkpoint_scope_mismatch');
+});
+
+test('malformed scope/schema/revisions/table/numbers reject before any staged write', async () => {
+  const fixture = capitalSnapshot(), valid = page(fixture.changes);
+  for (const invalid of [
+    { ...valid, accountId: uuid() }, { ...valid, businessId: uuid() }, { ...valid, deviceId: uuid() }, { ...valid, generation: 2 },
+    { ...valid, schemaVersion: 2 }, { ...valid, nextCursor: '01' },
+    { ...valid, changes: [{ ...valid.changes[0], table: 'auth.users' }] },
+    { ...valid, changes: [{ ...valid.changes[0], row: { ...fixture.business, id: uuid() } }] },
+    { ...valid, changes: [{ ...valid.changes[0], row: { ...fixture.business, version: Number.MAX_SAFE_INTEGER + 1 } }] },
+    { ...valid, changes: [{ ...valid.changes[0], revision: '0' }] },
+    { ...valid, hasMore: true, changes: [], nextCursor: '0' },
+    { ...valid, changes: valid.changes.slice(0, -1) },
+    { ...valid, hasMore: true },
+  ]) {
+    expect(() => validateDownloadPage(invalid, scope)).toThrow();
+  }
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+});
+
+test('pinned high-water mark is stable across pages and incomplete snapshots cannot project', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope);
+  const initial = page(fixture.changes);
+  await store.applyPage({ ...initial, changes: initial.changes.slice(0, 4), nextCursor: '4', hasMore: true });
+  await expect(createBusinessRecovery(scope).projectSupportedSnapshot()).rejects.toThrow('download_incomplete');
+  await expect(store.applyPage({ ...initial, changes: initial.changes.slice(4), fromCursor: '4', nextCursor: '7', snapshotCursor: '9', hasMore: true })).rejects.toThrow('snapshot_boundary_changed');
+  expect(await store.checkpoint()).toBe('4');
+  await store.applyPage({ ...initial, changes: initial.changes.slice(4), fromCursor: '4' });
+  expect((await createBusinessRecovery(scope).projectSupportedSnapshot()).projected).toBe(true);
+});
+
+test('fresh capital hydration populates REAL financial tables and reports without creating upload intent', async () => {
+  const fixture = capitalSnapshot();
+  fixture.changes.push(['business_settings', { id: uuid(), business_id: scope.businessId, key: 'purchase_prefix', value_json: 'BUY', updated_at: now }]);
+  fixture.changes.push(['business_settings', { id: uuid(), business_id: scope.businessId, key: 'default_tax_rate_bps', value_json: 125, updated_at: now }]);
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  const recovery = createBusinessRecovery(scope);
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
+  expect(await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).toMatchObject({ debitMinor: 12000, creditMinor: 12000, assetsMinor: 12000, equityMinor: 12000, closingCashMinor: 12000, profitMinor: 0 });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await read(tx => tx.getFirstAsync("SELECT value_json FROM business_settings WHERE business_id=? AND key='purchase_prefix'", scope.businessId))).toMatchObject({ value_json: '"BUY"' });
+  expect(await read(tx => tx.getFirstAsync('SELECT default_tax_rate_bps FROM businesses WHERE id=?', scope.businessId))).toMatchObject({ default_tax_rate_bps: 125 });
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_recovery_state'))).toMatchObject({ state: 'verifying' });
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
+  expect(await recovery.verifyReady()).toMatchObject({ ready: false, projected: true, blockers: expect.arrayContaining(['full_financial_document_projection_required', 'server_document_sequences_required']) });
+  await expect(db.inWriteTransaction(tx => tx.runAsync('UPDATE journal_lines SET debit_minor=1 WHERE journal_entry_id=?', fixture.journalId))).rejects.toThrow('posted journal');
+});
+
+test('recovery imports closed and reopened periods after their historical postings', async () => {
+  const fixture = capitalSnapshot();
+  const closed = { id: uuid(), business_id: scope.businessId, actor_user_id: scope.accountId,
+    start_date: '2026-12-01', end_date: '2026-12-31', status: 'closed', reason: 'December reconciled',
+    created_at: '2027-01-01T10:00:00.000Z', closed_at: '2027-01-01T10:00:00.000Z',
+    updated_at: '2027-01-01T10:00:00.000Z', reopened_at: null };
+  const reopened = { ...closed, id: uuid(), start_date: '2026-11-01', end_date: '2026-11-30',
+    status: 'reopened', reason: 'November reopened', reopened_at: '2027-01-02T10:00:00.000Z', updated_at: '2027-01-02T10:00:00.000Z' };
+  await createDownloadStore(scope).applyPage(page([...fixture.changes, ['accounting_periods', closed], ['accounting_periods', reopened]]));
+  const recovery = createBusinessRecovery(scope);
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
+  expect(await read(tx => tx.getAllAsync('SELECT status,authority_name,closed_at,reopened_at FROM accounting_periods ORDER BY start_date')))
+    .toEqual([
+      { status: 'reopened', authority_name: scope.accountId, closed_at: reopened.closed_at, reopened_at: reopened.reopened_at },
+      { status: 'closed', authority_name: scope.accountId, closed_at: closed.closed_at, reopened_at: null },
+    ]);
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM journal_entries'))).toMatchObject({ state: 'posted' });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await recovery.verifyReady()).toMatchObject({ writable: false, projected: true });
+});
+
+test('a legacy period with unknown closure history stays staged', async () => {
+  const fixture = capitalSnapshot();
+  const legacy = { id: uuid(), business_id: scope.businessId, actor_user_id: scope.accountId,
+    start_date: '2026-12-01', end_date: '2026-12-31', status: 'closed', reason: 'Legacy lock',
+    created_at: null, closed_at: null, updated_at: null, reopened_at: null };
+  await createDownloadStore(scope).applyPage(page([...fixture.changes, ['accounting_periods', legacy]]));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({
+    projected: false, writable: false, blockers: ['accounting_period_history_required'],
+  });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM businesses'))).toEqual([]);
+});
+
+test('financial document shapes and unsupported operations remain staged and cannot become writable', async () => {
+  const fixture = capitalSnapshot();
+  fixture.changes.push(['financial_documents', { id: uuid(), business_id: scope.businessId, kind: 'invoice', total_minor: 1000 }]);
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: false, ready: false, blockers: ['unsupported_projection:financial_documents'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM businesses'))).toEqual([]);
+  expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 8 });
+});
+
+test('recovery restores an invoice, receipt allocation, purchase and stock without re-uploading them', async () => {
+  const fixture = capitalSnapshot();
+  const business_id = scope.businessId;
+  const date = '2026-12-08';
+  const customer = uuid(), warehouse = uuid(), service = uuid(), unit = uuid();
+  const document = uuid(), operation = uuid(), journal = uuid();
+  const supplier = uuid(), product = uuid(), purchase = uuid(), purchaseOp = uuid(), purchaseJournal = uuid();
+  const receipt = uuid(), receiptOp = uuid(), receiptJournal = uuid();
+  const rows = [
+    ...fixture.changes,
+    ['ledger_accounts', { business_id, key: 'accounts_receivable' }],
+    ['ledger_accounts', { business_id, key: 'service_revenue' }],
+    ['ledger_accounts', { business_id, key: 'sales_tax_payable' }],
+    ['ledger_accounts', { business_id, key: 'accounts_payable' }],
+    ['ledger_accounts', { business_id, key: 'inventory' }],
+    ['customers', { id: customer, business_id, name: 'Customer', code: 'C1', contact_person: '', phone: '', email: '',
+      address: '', city: '', notes: '', category_id: null, archived_at: null, created_at: now, updated_at: now,
+      credit_limit_minor: 0, credit_days: 0, version: 1, is_walk_in: false }],
+    ['warehouses', { id: warehouse, business_id, name: 'Main', address: '', city: '', created_at: now, archived_at: null, is_default: true }],
+    ['units', { id: unit, business_id, name: 'Each', short_name: 'ea', archived_at: null }],
+    ['catalog_items', { id: service, business_id, unit_id: unit, kind: 'service', name: 'Renamed Service', sku: 'NEW', barcode: '',
+      description: '', category_id: null, image_uri: null, archived_at: null, created_at: now, updated_at: now,
+      purchase_price_minor: 0, retail_price_minor: 1200, wholesale_price_minor: 0, minimum_price_minor: 0, tax_rate_bps: 500,
+      low_stock_milli: 0, version: 1, tracks_inventory: false }],
+    ['financial_documents', { id: document, business_id, operation_id: operation, kind: 'invoice', party_type: 'customer', party_id: customer,
+      warehouse_id: warehouse, state: 'posted', original_id: null, transaction_date: date, captured_at: now, snapshot_status: 'captured',
+      document_number: 'INV-000065', gross_minor: 1200, item_discount_minor: 200, document_discount_minor: 0, subtotal_minor: 1000,
+      tax_minor: 50, shipping_minor: 0, charges_minor: 0, charge_tax_minor: 0, total_minor: 1050 }],
+    ['financial_document_items', { id: uuid(), business_id, document_id: document, catalog_item_id: service, original_item_id: null,
+      catalog_snapshot: { id: service, kind: 'service', name: 'Original Service', sku: 'OLD' }, snapshot_status: 'captured',
+      quantity_milli: 1000, unit_price_minor: 1200, gross_minor: 1200, item_discount_minor: 200, document_discount_minor: 0,
+      subtotal_minor: 1000, tax_rate_bps: 500, tax_inclusive: false, tax_minor: 50, cost_minor: 0, landed_charges_minor: 0, restock: false, total_minor: 1050 }],
+    ['journal_entries', { id: journal, business_id, operation_id: operation, transaction_date: date, source_type: 'invoice',
+      state: 'posted', reversal_of_id: null, entry_number: 'JRN-000002', created_at: now }],
+    ...[
+      ['accounts_receivable', 1050, 0, 'customer', customer], ['service_revenue', 0, 1000, null, null], ['sales_tax_payable', 0, 50, null, null],
+    ].map(([account_key, debit_minor, credit_minor, party_type, party_id]) => ['journal_lines', { id: uuid(), business_id,
+      journal_entry_id: journal, account_key, financial_account_id: null, debit_minor, credit_minor, party_type, party_id }]),
+  ];
+  const master = rows.find(([table]) => table === 'catalog_items')[1];
+  const purchaseHeader = rows.find(([table]) => table === 'financial_documents')[1];
+  const purchaseLine = rows.find(([table]) => table === 'financial_document_items')[1];
+  rows.push(
+    ['suppliers', { id: supplier, business_id, name: 'Supplier', code: 'S1', contact_person: '', phone: '', email: '', address: '',
+      city: '', notes: '', category_id: null, archived_at: null, created_at: now, updated_at: now, payment_terms_days: 0, version: 1 }],
+    ['catalog_items', { ...master, id: product, kind: 'product', name: 'Stock product', sku: 'STK', tracks_inventory: true }],
+    ['financial_documents', { ...purchaseHeader, id: purchase, operation_id: purchaseOp, kind: 'purchase', party_type: 'supplier',
+      party_id: supplier, document_number: 'PUR-000129', gross_minor: 1500, item_discount_minor: 0, subtotal_minor: 1500, tax_minor: 0, total_minor: 1500 }],
+    ['financial_document_items', { ...purchaseLine, id: uuid(), document_id: purchase, catalog_item_id: product,
+      catalog_snapshot: { id: product, kind: 'product', name: 'Stock product', sku: 'STK', tracks_inventory: true },
+      quantity_milli: 3000, unit_price_minor: 500, gross_minor: 1500, item_discount_minor: 0, subtotal_minor: 1500, tax_rate_bps: 0, tax_minor: 0, cost_minor: 1500, total_minor: 1500 }],
+    ['stock_balances', { business_id, catalog_item_id: product, warehouse_id: warehouse, quantity_milli: 3000, inventory_value_minor: 1500 }],
+    ['stock_movements', { id: uuid(), business_id, operation_id: purchaseOp, catalog_item_id: product, warehouse_id: warehouse,
+      transaction_date: date, quantity_delta_milli: 3000, value_delta_minor: 1500 }],
+    ['payments', { id: receipt, business_id, operation_id: receiptOp, kind: 'receipt', party_type: 'customer', party_id: customer,
+      financial_account_id: fixture.accountId, opening_id: null, transaction_date: date, amount_minor: 450,
+      snapshot_status: 'captured', document_number: 'REC-000001' }],
+    ['payment_allocations', { id: uuid(), business_id, payment_id: receipt, document_id: document, amount_minor: 450 }],
+  );
+  for (const [journalId, op, source_type, entry_number, entries] of [
+    [purchaseJournal, purchaseOp, 'purchase', 'JRN-000003', [['inventory', 1500, 0, null, null, null], ['accounts_payable', 0, 1500, 'supplier', supplier, null]]],
+    [receiptJournal, receiptOp, 'receipt', 'JRN-000004', [['cash', 450, 0, null, null, fixture.accountId], ['accounts_receivable', 0, 450, 'customer', customer, null]]],
+  ]) {
+    rows.push(['journal_entries', { id: journalId, business_id, operation_id: op, transaction_date: date, source_type,
+      state: 'posted', reversal_of_id: null, entry_number, created_at: now }]);
+    for (const [account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id] of entries) {
+      rows.push(['journal_lines', { id: uuid(), business_id, journal_entry_id: journalId, account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id }]);
+    }
+  }
+  const bad = structuredClone(rows);
+  bad.find(([table, row]) => table === 'journal_lines' && row.account_key === 'accounts_receivable')[1].party_id = uuid();
+  const store = createDownloadStore(scope);
+  await store.applyPage(page(bad));
+  const recovery = createBusinessRecovery(scope);
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['invoice_journal_mismatch'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM invoices'))).toEqual([]);
+  await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
+  const badStock = structuredClone(rows);
+  badStock.find(([table]) => table === 'stock_balances')[1].quantity_milli = 3001;
+  await store.applyPage(page(badStock));
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['stock_balance_projection_mismatch'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM purchases'))).toEqual([]);
+  await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
+  await store.applyPage(page(rows));
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ ready: false, writable: false, projected: true });
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  expect(await createBusinessRecovery(scope).verifyReady()).toMatchObject({ writable: false, projected: true });
+  expect(await read(tx => tx.getAllAsync('SELECT id, invoice_number, total_minor FROM invoices')))
+    .toEqual([{ id: document, invoice_number: 'INV-000065', total_minor: 1050 }]);
+  expect(await read(tx => tx.getFirstAsync('SELECT description_snapshot, sku_snapshot FROM invoice_items WHERE invoice_id=?', document)))
+    .toEqual({ description_snapshot: 'Original Service', sku_snapshot: 'OLD' });
+  expect(await read(tx => tx.getFirstAsync('SELECT SUM(debit_minor-credit_minor) AS balance FROM journal_lines WHERE party_type=? AND party_id=?', 'customer', customer)))
+    .toEqual({ balance: 600 });
+  expect(await read(tx => tx.getFirstAsync('SELECT payment_number, amount_minor FROM payments WHERE id=?', receipt)))
+    .toEqual({ payment_number: 'REC-000001', amount_minor: 450 });
+  expect(await read(tx => tx.getFirstAsync('SELECT invoice_id, amount_minor FROM payment_allocations WHERE payment_id=?', receipt)))
+    .toEqual({ invoice_id: document, amount_minor: 450 });
+  expect(await read(tx => tx.getFirstAsync('SELECT purchase_number, total_minor FROM purchases WHERE id=?', purchase)))
+    .toEqual({ purchase_number: 'PUR-000129', total_minor: 1500 });
+  expect(await read(tx => tx.getFirstAsync('SELECT quantity_milli, inventory_value_minor FROM stock_balances WHERE catalog_item_id=?', product)))
+    .toEqual({ quantity_milli: 3000, inventory_value_minor: 1500 });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+});
+
+test('partially recovered business cannot be selected or receive local postings after restart', async () => {
+  const { switchBusiness } = require('@/services/businessService');
+  const { recordOwnerContribution } = require('@/services/capitalService');
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: true, writable: false });
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  await expect(switchBusiness(scope.businessId)).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
+  const operationId = uuid();
+  await expect(recordOwnerContribution({ businessId: scope.businessId, operationId, financialAccountId: fixture.accountId,
+    amountMinor: 1000, transactionDate: '2026-12-08' })).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
+  expect(await read(tx => tx.getFirstAsync('SELECT id FROM operations WHERE id=?', operationId))).toBeNull();
+  expect(await read(tx => tx.getAllAsync('SELECT operation_id FROM sync_outbox'))).toEqual([]);
+});
+
+test('pending local work is never overwritten by a server page or hydration', async () => {
+  const { createBusiness } = require('@/services/businessService');
+  const local = await createBusiness({ name: 'Keep local edits' });
+  scope = { ...scope, businessId: local.id };
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['pending_local_operations'] });
+  expect(await read(tx => tx.getFirstAsync('SELECT name FROM businesses WHERE id=?', local.id))).toMatchObject({ name: 'Keep local edits' });
+  expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM journal_entries WHERE business_id=?', local.id))).toMatchObject({ n: 0 });
+});
+
+test('late old-account pages and recovery handles cannot touch the next account workspace', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope), recovery = createBusinessRecovery(scope);
+  await db.openAccountDatabase(scope.projectUrl, uuid());
+  await expect(store.applyPage(page(fixture.changes))).rejects.toThrow('account changed');
+  await expect(recovery.projectSupportedSnapshot()).rejects.toThrow('account changed');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+});
+
+test('failed projection rolls back every financial/master row and retains staged snapshot for retry', async () => {
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  await db.inWriteTransaction(tx => tx.execAsync("CREATE TRIGGER reject_cloud_line BEFORE INSERT ON journal_lines BEGIN SELECT RAISE(ABORT,'forced projection failure'); END"));
+  await expect(createBusinessRecovery(scope).projectSupportedSnapshot()).rejects.toThrow('forced projection failure');
+  for (const table of ['businesses', 'chart_of_accounts', 'financial_accounts', 'operations', 'journal_entries', 'journal_lines']) expect(await read(tx => tx.getAllAsync(`SELECT * FROM ${table}`))).toEqual([]);
+  expect(await createDownloadStore(scope).checkpoint()).toBe('7');
+  expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 7 });
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER reject_cloud_line'));
+  expect((await createBusinessRecovery(scope).projectSupportedSnapshot()).projected).toBe(true);
+});
+
+test('strict verifier detects a damaged production projection and cannot trust a ready marker', async () => {
+  const fixture = capitalSnapshot();
+  await createDownloadStore(scope).applyPage(page(fixture.changes));
+  const recovery = createBusinessRecovery(scope);
+  await recovery.projectSupportedSnapshot();
+  await db.inWriteTransaction(async tx => {
+    await tx.runAsync("UPDATE businesses SET name='Changed projection' WHERE id=?", scope.businessId);
+    await tx.runAsync("UPDATE sync_recovery_state SET state='ready'");
+  });
+  expect(await recovery.verifyReady()).toMatchObject({ ready: false, writable: false, projected: false, blockers: expect.arrayContaining(['projection_mismatch:businesses']) });
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_recovery_state'))).toMatchObject({ state: 'verifying' });
+});
+
+test('tombstones are retained as evidence and blocked until production deletion semantics exist', async () => {
+  const fixture = capitalSnapshot(), store = createDownloadStore(scope);
+  await store.applyPage(page(fixture.changes));
+  await store.applyPage({ ...page([]), fromCursor: '7', nextCursor: '9', snapshotCursor: '9', changes: [{ revision: '9', table: 'businesses', key: fixture.business.id, row: null }] });
+  expect(await read(tx => tx.getFirstAsync("SELECT revision,row_json FROM sync_server_records WHERE table_name='businesses'"))).toMatchObject({ revision: '9', row_json: null });
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['tombstone_projection_required'] });
+});
+
+function nativeBase() {
+  return { schemaVersion: 1, cursorVersion: 1, recordFormat: 'raw_postgres_rows', revisionEncoding: 'decimal_string', businessId: scope.businessId, deviceId: scope.deviceId, generation: String(scope.generation) };
+}
+function nativeRecords(changes) {
+  const keys = { ledger_accounts: ['business_id', 'key'], stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'] };
+  return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table,
+    key: Object.fromEntries((keys[table] ?? ['id']).map(key => [key, row[key]])), row, deleted: false }));
+}
+
+function snapshotTransport(records, pages = [3, records.length]) {
+  const snapshotId = uuid(), frontier = '9007199254740993';
+  const expiresAt = new Date(Date.now() + 60000).toISOString();
+  const { businessId, deviceId, generation: deviceGeneration } = nativeBase();
+  const sent = [];
+  const reply = args => {
+    sent.push(args);
+    const after = Number(args.p_from_cursor);
+    const next = pages.find(value => value > after) ?? after;
+    return { schemaVersion: 1, cursorVersion: 1, recordFormat: 'raw_postgres_rows',
+      businessId, deviceId, deviceGeneration, snapshotId, frontier, expiresAt, accountId: scope.accountId,
+      rowCount: String(records.length), tables: [...DOWNLOAD_TABLES], fromCursor: args.p_from_cursor,
+      nextCursor: String(next), hasMore: next < records.length,
+      changes: records.slice(after, next).map(record => ({
+        ordinal: record.ordinal, table: record.table, key: record.key, row: record.row, revision: frontier,
+      })),
+    };
+  };
+  const deliver = (handle = reply, acceptedBusinesses = [scope.businessId]) => createProductionDelivery({
+    account: { userId: scope.accountId, url: scope.projectUrl, revision: 1 },
+    auth: {
+      assertAccount() {},
+      async requestSyncRpc(_account, rpc, args) {
+        expect(rpc).toBe('sync_snapshot');
+        const body = JSON.stringify(await handle(args));
+        const Stream = require('node:stream/web').ReadableStream;
+        return { ok: true, headers: { get: name => name === 'content-type' ? 'application/json' : null },
+          body: new Stream({ start(controller) { controller.enqueue(Buffer.from(body)); controller.close(); } }) };
+      },
+    },
+    acceptedBusinesses,
+  });
+  return { snapshotId, frontier, sent, reply, deliver };
+}
+
+test('fresh account SQLite opens recovered customers, products and original invoice numbers without a writer', async () => {
+  const businessId = scope.businessId;
+  const customer = { id: uuid(), business_id: businessId, name: 'Recovered customer', phone: '', archived_at: null };
+  const product = { id: uuid(), business_id: businessId, name: 'Recovered product', sku: 'ORIGINAL', retail_price_minor: 1500, archived_at: null };
+  const invoice = { id: uuid(), business_id: businessId, kind: 'invoice', document_number: 'INV-000074', transaction_date: '2026-12-08', total_minor: 4500 };
+  Object.assign(invoice, {
+    currency_code: 'PKR', gross_minor: 4500, item_discount_minor: 0, document_discount_minor: 0,
+    tax_minor: 0, shipping_minor: 0, charges_minor: 0, state: 'posted',
+    business_snapshot: { name: 'Recovered seller' }, party_snapshot: { name: 'Captured customer' },
+  });
+  const line = {
+    id: uuid(), business_id: businessId, document_id: invoice.id,
+    catalog_snapshot: { name: 'Historical product', unit: { short_name: 'pcs' } },
+    quantity_milli: 3000, unit_price_minor: 1500, total_minor: 4500,
+  };
+  const purchase = { ...invoice, id: uuid(), kind: 'purchase', document_number: 'PUR-000031' };
+  const payment = { id: uuid(), business_id: businessId, document_number: 'REC-000004', transaction_date: '2026-12-08', amount_minor: 2500 };
+  const warehouse = { id: uuid(), business_id: businessId, name: 'Main warehouse' };
+  const stock = { business_id: businessId, catalog_item_id: product.id, warehouse_id: warehouse.id, quantity_milli: 2600, inventory_value_minor: 2000 };
+  const cancellation = { id: uuid(), business_id: businessId, original_type: 'invoice', original_id: invoice.id, correction_type: 'cancellation' };
+  const fixture = snapshotTransport(nativeRecords([
+    capitalSnapshot().changes[0], ['customers', customer], ['catalog_items', product], ['financial_documents', invoice],
+    ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock], ['financial_corrections', cancellation], ['financial_document_items', line],
+  ]), [2, 10]);
+  mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
+  mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
+  mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) => {
+    expect(input.businessId).toBe(businessId);
+    if (input.cursor === '2') expect(input.snapshotId).toBe(fixture.snapshotId);
+    return new Response(JSON.stringify(fixture.reply({ p_from_cursor: input.cursor })), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  expect(await readRecoveredBusiness(businessId, 'customers')).toBeNull();
+  await Promise.all([recoverCloudBusiness(businessId), recoverCloudBusiness(businessId)]);
+  expect(fixture.sent).toHaveLength(2);
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);
+  expect((await readRecoveredBusiness(businessId, 'catalog_items')).rows[0].label).toBe(product.name);
+  expect((await readRecoveredBusiness(businessId, 'financial_documents')).rows[0]).toMatchObject({ id: invoice.id, label: invoice.document_number, amount: invoice.total_minor, cancelled: 1 });
+  const exported = await readRecoveredInvoice(businessId, invoice.id, 'en', value => value);
+  expect(exported).toMatchObject({
+    number: invoice.document_number, business: 'Recovered seller', customer: 'Captured customer',
+    currency: 'PKR', total: 45, status: 'cancelled',
+    lines: [{ name: 'Historical product', unit: 'pcs', quantity: 3, price: 15, amount: 45 }],
+  });
+  expect(exported.balance).toBeUndefined();
+  expect((await readRecoveredBusiness(businessId, 'purchases')).rows[0]).toMatchObject({ id: purchase.id, label: purchase.document_number, amount: purchase.total_minor });
+  expect((await readRecoveredBusiness(businessId, 'payments')).rows[0]).toMatchObject({ id: payment.id, label: payment.document_number, amount: payment.amount_minor });
+  expect((await readRecoveredBusiness(businessId, 'stock_balances')).rows[0]).toMatchObject({ label: product.name, detail: warehouse.name, quantityMilli: 2600, amount: 2000 });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_device_authority'))).toEqual([]);
+  mockRecoverySession.getState.mockReturnValue({ user: { id: uuid() }, businesses: [] });
+  await expect(readRecoveredBusiness(businessId, 'customers')).rejects.toThrow('recovery_membership_unavailable');
+});
+
+test('authenticated snapshot delivery resumes the same server request after response loss and SQLite restart', async () => {
+  const fixture = snapshotTransport(nativeRecords(capitalSnapshot().changes));
+  const signal = new AbortController().signal;
+  const start = fixture.deliver(args => { fixture.reply(args); throw new Error('Response lost'); });
+  await expect(start.recoverBusinessSnapshot(scope, signal)).rejects.toMatchObject({ code: 'network' });
+  expect(await createDownloadStore(scope).checkpoint()).toBe('0');
+  const interrupted = fixture.deliver(args => {
+    const response = fixture.reply(args);
+    if (args.p_from_cursor === '3') throw new Error('Second response lost');
+    return response;
+  });
+  await expect(interrupted.recoverBusinessSnapshot(scope, signal)).rejects.toMatchObject({ code: 'network' });
+  expect((await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records')))).toHaveLength(3);
+  expect(await createDownloadStore(scope).checkpoint()).toBe('0');
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  await expect(fixture.deliver().recoverBusinessSnapshot(scope, signal)).resolves.toMatchObject({
+    state: 'projection_checked', recovery: { projected: true, ready: false, writable: false },
+  });
+  expect(new Set(fixture.sent.map(args => args.p_request_id)).size).toBe(1);
+  expect(fixture.sent.map(args => [args.p_snapshot_id, args.p_from_cursor])).toEqual([
+    [null, '0'], [null, '0'], [fixture.snapshotId, '3'], [fixture.snapshotId, '3'],
+  ]);
+  expect(await createDownloadStore(scope).checkpoint()).toBe(fixture.frontier);
+  expect((await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).closingCashMinor).toBe(12000);
+  expect(await read(tx => tx.getAllAsync('SELECT status FROM sync_outbox'))).toEqual([]);
+});
+
+test('snapshot delivery rejects a foreign account before staging and rolls back a malformed page with its manifest', async () => {
+  const fixture = snapshotTransport(nativeRecords(capitalSnapshot().changes));
+  const signal = new AbortController().signal;
+  expect(() => fixture.deliver(fixture.reply, []).recoverBusinessSnapshot(scope, signal)).toThrow('authorization');
+  expect(fixture.sent).toEqual([]);
+  const foreign = fixture.deliver(args => ({ ...fixture.reply(args), accountId: uuid() }));
+  await expect(foreign.recoverBusinessSnapshot(scope, signal)).rejects.toThrow('snapshot_scope_or_cursor_mismatch');
+  const malformed = fixture.deliver(args => ({ ...fixture.reply(args), nextCursor: '7' }));
+  await expect(malformed.recoverBusinessSnapshot(scope, signal)).rejects.toThrow('invalid_snapshot_page');
+  const wrongCount = fixture.deliver(args => ({ ...fixture.reply(args), rowCount: '1' }));
+  await expect(wrongCount.recoverBusinessSnapshot(scope, signal)).rejects.toThrow('snapshot_row_count_mismatch');
+  const row = await read(tx => tx.getFirstAsync('SELECT manifest_json FROM sync_recovery_state'));
+  expect(JSON.parse(row.manifest_json)).not.toHaveProperty('snapshot');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_server_records'))).toEqual([]);
+  expect(await createDownloadStore(scope).checkpoint()).toBe('0');
+});
+
+test('an expired partial snapshot restarts at ordinal zero with a new request and no stale rows', async () => {
+  const frozen = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(frozen);
+  try {
+    const original = snapshotTransport(nativeRecords(capitalSnapshot().changes));
+    const signal = new AbortController().signal;
+    const interrupted = original.deliver(args => {
+      if (args.p_from_cursor === '3') throw new Error('Disconnected');
+      return original.reply(args);
+    });
+    await expect(interrupted.recoverBusinessSnapshot(scope, signal)).rejects.toMatchObject({ code: 'network' });
+    const partial = await read(tx => tx.getAllAsync('SELECT record_key FROM sync_server_records'));
+    expect(partial).toHaveLength(3);
+    clock.mockReturnValue(frozen + 61000);
+    const replacementRecords = nativeRecords(capitalSnapshot().changes);
+    const replacement = snapshotTransport(replacementRecords);
+    await expect(replacement.deliver().recoverBusinessSnapshot(scope, signal)).resolves.toMatchObject({
+      recovery: { projected: true, writable: false, records: expect.any(Number) },
+    });
+    expect(replacement.sent[0].p_request_id).not.toBe(original.sent[0].p_request_id);
+    expect(replacement.sent[0]).toMatchObject({ p_from_cursor: '0', p_snapshot_id: null });
+    const finalRows = await read(tx => tx.getAllAsync('SELECT record_key FROM sync_server_records'));
+    expect(finalRows).toHaveLength(replacementRecords.length);
+    expect(finalRows.map(row => row.record_key)).toContain(JSON.stringify(replacementRecords[3].key));
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('migration016 materialized snapshot ordinals remain distinct from the revision frontier and resume after restart', async () => {
+  const fixture = capitalSnapshot();
+  const snapshotId = uuid(), frontier = '9007199254740993', expiresAt = new Date(Date.now() + 60000).toISOString();
+  let store = createDownloadStore(scope);
+  const start = { ...nativeBase(), snapshotId, frontier, rowCount: '7', tables: [...DOWNLOAD_TABLES], expiresAt };
+  expect(await store.beginSnapshot(start)).toEqual({ snapshotId, afterOrdinal: '0' });
+  const records = nativeRecords(fixture.changes);
+  await store.applySnapshotPage({ ...nativeBase(), snapshotId, frontier, afterOrdinal: '0', nextOrdinal: '3', hasMore: true, records: records.slice(0, 3) });
+  expect(await store.checkpoint()).toBe('0');
+  const feedRecord = { ...records[3], revision: frontier };
+  delete feedRecord.ordinal;
+  await expect(store.applyFeedPage({ ...nativeBase(), afterRevision: '0', nextRevision: frontier,
+    untilRevision: frontier, hasMore: false, records: [feedRecord] })).rejects.toThrow('snapshot_in_progress');
+  expect(await store.checkpoint()).toBe('0');
+  await expect(createBusinessRecovery(scope).projectSupportedSnapshot()).rejects.toThrow('download_incomplete');
+  await db.detachAccountDatabase(); await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  store = createDownloadStore(scope);
+  expect(await store.beginSnapshot(start)).toEqual({ snapshotId, afterOrdinal: '3' });
+  await store.applySnapshotPage({ ...nativeBase(), snapshotId, frontier, afterOrdinal: '3', nextOrdinal: '7', hasMore: false, records: records.slice(3) });
+  expect(await store.checkpoint()).toBe(frontier);
+  expect(await read(tx => tx.getAllAsync('SELECT DISTINCT revision FROM sync_server_records'))).toEqual([{ revision: frontier }]);
+  expect((await createBusinessRecovery(scope).projectSupportedSnapshot()).projected).toBe(true);
+  expect((await getFinancialReport(scope.businessId, '2026-12-01', '2026-12-31')).closingCashMinor).toBe(12000);
+});
+
+test('migration016 native feed validates object identity, string generation and decimal revisions', async () => {
+  const fixture = capitalSnapshot(), records = nativeRecords(fixture.changes).map(({ ordinal, ...record }) => ({ ...record, revision: ordinal }));
+  const envelope = { ...nativeBase(), afterRevision: '0', nextRevision: '7', untilRevision: '7', hasMore: false, records };
+  const store = createDownloadStore(scope);
+  expect(() => store.applyFeedPage({ ...envelope, records: [{ ...records[0], key: { id: uuid() } }] })).toThrow('record_key_mismatch');
+  expect(() => store.applyFeedPage({ ...envelope, records: [{ ...records[0], table: 'operations' }] })).toThrow('unsupported_table');
+  expect(await store.applyFeedPage(envelope)).toMatchObject({ cursor: '7', staged: 7 });
+});
+
+test('an offline business default survives reopen, replays safely and restores to a second installation', async () => {
+  const { readInvoiceTemplates, saveInvoiceTemplate } = require('@/services/invoiceExportData');
+  const { watchInvoiceDefault } = require('@/services/invoiceDefaultStore');
+  const { createInvoiceTemplateSync } = require('../invoiceTemplateSync');
+  const sqlite = require('expo-sqlite');
+  const business = { id: scope.businessId, ownerUserId: scope.accountId, role: 'owner', archivedAt: null };
+  let online = false;
+  mockRecoverySession.getState.mockImplementation(() => ({
+    user: { id: scope.accountId }, phase: 'business_selection', online, businesses: [business],
+  }));
+  mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
+  let receipt = { businessId: business.id, templateId: null, revision: 0, outcome: 'read' };
+  let lastOperation;
+  let loseResponse = true;
+  const attempts = [];
+  mockCloudAuth.requestInvoiceTemplate.mockImplementation(async (_, request) => {
+    attempts.push(request);
+    if (request.operationId && request.operationId !== lastOperation) {
+      expect(request.revision).toBe(receipt.revision);
+      receipt = { ...receipt, templateId: request.templateId, revision: receipt.revision + 1, outcome: 'saved' };
+      lastOperation = request.operationId;
+      if (loseResponse) { loseResponse = false; throw new Error('response lost'); }
+    }
+    return new Response(JSON.stringify({ ...receipt, outcome: request.operationId ? 'saved' : 'read' }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  const sync = createInvoiceTemplateSync(() => online);
+  const stopWatch = watchInvoiceDefault(business.id, () => {});
+  try {
+    await saveInvoiceTemplate(business.id, null, 'urdu_english');
+    await db.detachAccountDatabase();
+    await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'urdu_english', pending: true });
+    await sync.run();
+    expect(attempts).toHaveLength(0);
+    online = true;
+    await sync.run();
+    online = false;
+    await saveInvoiceTemplate(business.id, null, 'soft_indigo');
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: true });
+    online = true;
+    sync.refresh();
+    await sync.run();
+    await sync.run();
+    expect(attempts[0]).toEqual(attempts[1]);
+    expect(attempts[2]).toMatchObject({ revision: 1, templateId: 'soft_indigo' });
+    expect(receipt.revision).toBe(2);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: false });
+    expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+
+    await db.detachAccountDatabase();
+    sqlite.__useInstallation(2);
+    await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'modern_minimal', pending: false });
+    await createInvoiceTemplateSync(() => online).run();
+    await db.detachAccountDatabase();
+    online = false;
+    await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+    expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: false });
+  } finally { stopWatch(); await db.detachAccountDatabase(); sqlite.__useInstallation(1); }
+});

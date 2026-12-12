@@ -1,9 +1,9 @@
 export default {
-  tabs: { home: 'Home', sales: 'Bills', create: 'Create', inventory: 'Stock', more: 'More' },
+  tabs: { home: 'Home', sales: 'Sales', create: 'Create', inventory: 'Stock', more: 'More' },
   create: {
     title: 'Create',
     subtitle: 'Start a new record',
-    newInvoice: 'New bill',
+    newInvoice: 'New invoice',
     quickSale: 'Quick sale',
     newQuotation: 'New quotation',
     addProduct: 'Add product',
@@ -48,7 +48,7 @@ export default {
     reports: 'Reports',
     notifications: 'Notifications',
     importExport: 'Import & export',
-    backup: 'Backup & sync',
+    backup: 'Data Export & Recovery',
     activity: 'Activity history',
     settings: 'Settings',
     help: 'Help',

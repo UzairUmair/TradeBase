@@ -1,9 +1,11 @@
 import { router, type Href } from 'expo-router';
-import { Banknote, FileText, PackagePlus, ShoppingCart, Users, Wallet } from 'lucide-react-native';
+import { useRef, useState } from 'react';
+import { Store, Plus, Banknote, FileText, PackagePlus, ShoppingCart, Users, Wallet } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { AppButton, AppHeader, AppText, BusinessSwitcher, Card, FinancialAmount, IconTile, ListGroup, ListRow, MetricCard, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
-import { useData } from '@/hooks/useData';
+import { AppButton, AppHeader, AppText, Card, FinancialAmount, IconTile, InfoBanner, ListGroup, ListRow, MetricCard, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
+import { useData, useDataActions } from '@/hooks/useData';
+
 import { dashboardSnapshot, recentActivity } from '@/mock';
 import { GettingStartedChecklist } from '@/components/onboarding/GettingStartedChecklist';
 import { colors, radius, spacing } from '@/theme';
@@ -21,27 +23,40 @@ const actions = [
 export function SimpleDashboard() {
   const { t } = useTranslation('beginner');
   const db = useData();
+  const dataActions = useDataActions();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const refreshingRef = useRef(false);
+  const onRefresh = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true; setRefreshing(true); setRefreshFailed(false);
+    try { await dataActions.refresh(); } catch { setRefreshFailed(true); }
+    finally { refreshingRef.current = false; setRefreshing(false); }
+  };
   const day = todayLocal();
   const snapshot = dashboardSnapshot(db, 'today', { from: day, to: day });
   const metrics = snapshot.metrics.current;
   const activity = recentActivity(db, 5);
-  return <ScreenContainer inTabs width="wide" gap="xl" header={<AppHeader variant="root" />}>
-    <BusinessSwitcher variant="card" />
+  return <ScreenContainer inTabs width="wide" gap="lg" header={<AppHeader variant="root" />} refreshing={refreshing} onRefresh={onRefresh}>
+
+    {refreshFailed ? <InfoBanner tone="warning" title={t('dashboard:refreshFailedTitle')} message={t('dashboard:refreshFailedBody')} actionLabel={t('common:actions.retry')} onAction={() => void onRefresh()} /> : null}
+
     <View style={{ gap: spacing.md }}>
       <SectionHeader title={t('today')} />
-      <Card tone="mint"><AppText color="textSecondary">{t('sales')}</AppText><FinancialAmount value={metrics.sales} variant="amountLg" /></Card>
+      <Card style={{flexDirection:"row",alignItems:"center"}}><View style={{flex:1}}><AppText color="textSecondary">{t('sales')}</AppText><FinancialAmount value={metrics.sales} variant="amountLg" /></View><IconTile icon={Store} size={48} tone="brand" /></Card>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md }}>
-        <MetricCard label={t('profit')} labelLines={2} style={{ minWidth: Math.abs(metrics.netProfit) >= 100_000 ? 240 : 0, flexBasis: '40%' }} value={metrics.netProfit} onPress={() => router.push({ pathname: '/reports/profit-loss', params: { period: 'today' } })} />
-        <MetricCard label={t('expenses')} labelLines={2} style={{ minWidth: Math.abs(metrics.expenses) >= 100_000 ? 240 : 0, flexBasis: '40%' }} value={metrics.expenses} onPress={() => router.push('/expenses')} />
+        <MetricCard label={t('financeV2:received')} style={{flexGrow:1,flexBasis:'42%',minWidth:132}} value={metrics.cashReceived} onPress={() => router.push('/payments')} />
+        <MetricCard label={t('common:daily.collect')} style={{flexGrow:1,flexBasis:'42%',minWidth:132}} value={snapshot.receivables} onPress={() => router.push('/reports/receivables')} />
       </View>
-      <AppText variant="caption" color="textSecondary">{t('profitHelp')}</AppText>
     </View>
-    <AppButton label={t('createBill')} icon={FileText} onPress={() => router.push('/invoices/new')} />
+    <AppButton label={t('nav:create.newInvoice')} icon={Plus} onPress={() => router.push('/invoices/new')} />
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
-      {actions.map(action => <PressableScale key={action.key} accessibilityLabel={t(action.key)} onPress={() => router.push(action.href)} style={{ flexGrow: 1, flexBasis: '30%', minWidth: 84, minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, padding: spacing.sm, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg }}>
-        <IconTile icon={action.icon} size={36} tone="brand" /><AppText variant="label" align="center">{t(action.key)}</AppText>
+      {actions.slice(1,3).map(action => <PressableScale key={action.key} accessibilityLabel={t(action.key)} onPress={() => router.push(action.href)} style={{ flexGrow: 1, flexBasis: '42%', flexDirection:'row', minWidth: 132, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, padding: spacing.sm, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg }}>
+        <IconTile icon={action.icon} size={30} tone="brand" /><AppText style={{flexShrink:1}} variant="label" align="center">{t(action.key)}</AppText>
       </PressableScale>)}
     </View>
+    <SectionHeader title={t('activity')} />
+    {activity.length ? <ListGroup>{activity.map(item => <TransactionRow key={item.id} title={item.title} subtitle={item.subtitle} amount={item.amount} direction={item.direction} onPress={() => router.push(item.route as Href)} />)}</ListGroup> : <Card><AppText variant="h2">{t('noActivity')}</AppText><AppText color="textSecondary">{t('noActivityBody')}</AppText></Card>}
     <GettingStartedChecklist />
     <SectionHeader title={t('money')} />
     <ListGroup>
@@ -50,8 +65,8 @@ export function SimpleDashboard() {
     </ListGroup>
     {snapshot.lowStockCount + snapshot.outOfStockCount > 0 ? <AppButton label={t('dashboard:stockAlerts')} variant="secondary" onPress={() => router.push({ pathname: '/inventory/stock', params: { filter: 'low' } })} /> : null}
     {snapshot.overdueInvoiceCount > 0 ? <AppButton label={t('dashboard:overdueNote', { count: snapshot.overdueInvoiceCount, amount: '' })} variant="secondary" onPress={() => router.push('/payments/outstanding')} /> : null}
-    <SectionHeader title={t('activity')} />
-    {activity.length ? <ListGroup>{activity.map(item => <TransactionRow key={item.id} title={item.title} subtitle={item.subtitle} amount={item.amount} direction={item.direction} onPress={() => router.push(item.route as Href)} />)}</ListGroup> : <Card><AppText variant="h2">{t('noActivity')}</AppText><AppText color="textSecondary">{t('noActivityBody')}</AppText></Card>}
-    <AppText variant="caption" color="textSecondary">{t('device')}</AppText>
+
+    {actions.filter((_,i)=>i !== 1 && i !== 2).map(a=><ListRow key={a.key} title={t(a.key)} icon={a.icon} chevron onPress={()=>router.push(a.href)} />)}
+    <ListRow title={t('profit')} trailing={<FinancialAmount value={metrics.netProfit} />} onPress={()=>router.push('/reports/profit-loss')} />
   </ScreenContainer>;
 }

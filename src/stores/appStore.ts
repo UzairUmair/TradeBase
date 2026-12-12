@@ -12,7 +12,7 @@ interface AppState {
   period: PeriodKey;
   /** Used when `period` is `custom`. */
   customRange: DateRange;
-  /** Simulated connectivity. Nothing is actually synchronised in this phase. */
+  /** Legacy showcase state. Production sync indicators use the durable sync store. */
   syncState: SyncState;
   pinEnabled: boolean;
   biometricEnabled: boolean;

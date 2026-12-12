@@ -17,6 +17,8 @@ export type CurrencyCode = 'PKR' | 'USD' | 'AED' | 'SAR' | 'GBP';
 export type BusinessType = 'retail' | 'wholesale' | 'electronics' | 'general_store' | 'services' | 'distribution';
 
 export interface Business {
+  logoUri?: string | null;
+  logoAttachmentId?: string | null;
   id: ID;
   name: string;
   tagline: string;

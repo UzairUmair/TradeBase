@@ -17,7 +17,7 @@ export async function reverseJournal(input: {
   if (!input.reason.trim()) throw new Error('A reversal reason is required.');
   return inWriteTransaction(async (tx) => {
     const now = new Date().toISOString();
-    const completed = await beginOperation(tx, { ...input, operationType: `journal.reverse:${input.journalId}`, now });
+    const completed = await beginOperation(tx, { ...input, operationType: `journal.reverse:${input.journalId}`, now, payload: input });
     if (completed) return JSON.parse(completed.resultJson!) as { id: string; entryNumber: string };
     await assertPostingDateOpen(tx, input);
     const source = await tx.getFirstAsync<{ id: string }>(

@@ -34,8 +34,16 @@ jest.mock('expo-sqlite', () => {
     adapters.push(db); return db;
   }
   const current = adapter(path.join(directory, 'workspace.db'));
+  const accounts = new Map();
   return {
-    openDatabaseAsync: async () => current,
+    openDatabaseAsync: async name => {
+      if (name === 'tradebase.db') return current;
+      if (!accounts.has(name)) accounts.set(name, adapter(path.join(directory, `account-${++sequence}.db`)));
+      const selected = accounts.get(name);
+      if (!selected.native.isOpen) selected.reopen();
+      return selected;
+    },
+    __moveToFreshInstallationForTest: (name) => { accounts.delete(name); },
     deserializeDatabaseAsync: async bytes => {
       const file = path.join(directory, `candidate-${++sequence}.db`);
       fs.writeFileSync(file, bytes); return adapter(file);
@@ -54,6 +62,7 @@ jest.mock('expo-crypto', () => ({
   ...jest.requireActual('../../../node_modules/expo-crypto/src/aes'),
   randomUUID: () => jest.requireActual('node:crypto').randomUUID(),
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  digestStringAsync: async (_, text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex'),
   digest: async (_algorithm, bytes) => { const hash = jest.requireActual('node:crypto').createHash('sha256').update(new Uint8Array(bytes)).digest(); return hash.buffer.slice(hash.byteOffset,hash.byteOffset+hash.byteLength); },
 }));
 jest.mock('@/services/attachmentStorage', () => {
@@ -80,7 +89,7 @@ const { getFinancialReport } = require('@/services/reportService');
 const { inReadTransaction, CURRENT_SCHEMA_VERSION } = require('@/database/client');
 afterAll(() => { require('expo-sqlite').__cleanupForTest(); require('@/services/attachmentStorage').__cleanup(); });
 
-test('workspace snapshot restores committed accounting and removes only changes after the snapshot', async () => {
+test('workspace snapshot restores accounting and preferences but refuses to discard newly saved intent', async () => {
   const business = await createBusiness({ name: 'Backup accounting' });
   const account = await inReadTransaction(db => db.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=?', business.id));
   const input = { businessId: business.id, financialAccountId: account.id, operationId: 'backup-capital', amountMinor: 12345, transactionDate: '2026-12-04' };
@@ -92,18 +101,22 @@ test('workspace snapshot restores committed accounting and removes only changes 
   expect((await previewBackup(bytes)).businesses).toEqual([{ id: business.id, name: business.name }]);
   expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
   expect((await previewBackup(bytes)).externalAttachments).toBe('excluded');
-  await createBusiness({ name: 'After snapshot' });
-  expect(await listBusinesses()).toHaveLength(2);
+  await recordBackupEvent('export_requested', 'after.db');
   await restoreBackup(bytes);
   expect(await listBusinesses()).toHaveLength(1);
   expect(await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).toEqual(before);
   expect(await recordOwnerContribution(input)).toEqual(capital);
   expect((await backupHistory())[0].name).toBe('earlier.db');
+  await createBusiness({ name: 'After snapshot' });
+  await expect(previewBackup(bytes)).rejects.toThrow('discard synchronization history');
+  await expect(restoreBackup(bytes)).rejects.toThrow('discard synchronization history');
+  expect(await listBusinesses()).toHaveLength(2);
 });
 
 test('recovery persistence failure prevents replacement and keeps the workspace', async () => {
-  const bytes = await createBackup();
   await createBusiness({ name: 'Preserve on persistence failure' });
+  const bytes = await createBackup();
+  await recordBackupEvent('export_requested', 'preserve-event');
   const before = await listBusinesses();
   require('@/services/fileTransport').retainRecoverySnapshot.mockRejectedValueOnce(new Error('Storage full'));
   await expect(restoreBackup(bytes)).rejects.toThrow('Storage full');
@@ -111,8 +124,9 @@ test('recovery persistence failure prevents replacement and keeps the workspace'
 });
 
 test('replacement failure recovers original state and retains recovery bytes', async () => {
-  const bytes = await createBackup();
   await createBusiness({ name: 'Preserve on replacement failure' });
+  const bytes = await createBackup();
+  await recordBackupEvent('export_requested', 'preserve-event');
   const before = await listBusinesses();
   const sqlite = require('expo-sqlite');
   const actual = sqlite.backupDatabaseAsync.getMockImplementation();
@@ -135,6 +149,75 @@ test('migration row tampering is rejected even when the maximum version matches'
   const bytes = await source.serializeAsync(); await source.closeAsync();
   await expect(restoreBackup(bytes)).rejects.toThrow('migration history');
   expect(await listBusinesses()).toEqual(before);
+});
+
+test('schema 11 backup opens through the additive numbering upgrade', async () => {
+  const sqlite = require('expo-sqlite');
+  const source = await sqlite.deserializeDatabaseAsync(await createBackup());
+  await source.execAsync(`
+    DROP TABLE sync_document_number_claims;
+    DROP TABLE sync_document_number_reservations;
+    DROP TABLE sync_document_number_authority;
+    DROP TABLE invoice_template_defaults;
+    DELETE FROM schema_migrations WHERE version>=12;
+  `);
+  const bytes = await source.serializeAsync();
+  await source.closeAsync();
+  expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+  expect((await restoreBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+});
+
+test('schema 12 backup is upgraded with the cloud invoice template cache', async () => {
+  const source = await require('expo-sqlite').deserializeDatabaseAsync(await createBackup());
+  await source.execAsync('DROP TABLE invoice_template_defaults; DELETE FROM schema_migrations WHERE version=13;');
+  const bytes = await source.serializeAsync();
+  await source.closeAsync();
+  expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+});
+
+test('portable backup cannot introduce or rewind document-number authority', async () => {
+  const business = await createBusiness({ name: 'Numbering rollback fixture' });
+  const bytes = await createBackup();
+  const sqlite = require('expo-sqlite');
+  const source = await sqlite.deserializeDatabaseAsync(bytes);
+  await source.runAsync('INSERT INTO sync_document_number_authority(business_id,account_id,project_url) VALUES(?,?,?)',
+    business.id, 'fixture-account', 'https://fixture.invalid');
+  const full = await source.serializeAsync();
+  await source.closeAsync();
+  await expect(previewBackup(full)).rejects.toThrow('would change document numbering authority');
+  const { assertSyncHistoryPreserved } = require('@/sync/restorePolicy');
+  const archived = await sqlite.deserializeDatabaseAsync(bytes);
+  const current = await sqlite.deserializeDatabaseAsync(full);
+  try {
+    await expect(assertSyncHistoryPreserved(current, archived)).rejects.toThrow('would change document numbering authority');
+  } finally {
+    await archived.closeAsync();
+    await current.closeAsync();
+  }
+});
+
+test('portable backup must retain the write restriction for a partially recovered business', async () => {
+  const business = await createBusiness({ name: 'Partial cloud recovery fixture' });
+  const bytes = await createBackup();
+  const sqlite = require('expo-sqlite');
+  const source = await sqlite.deserializeDatabaseAsync(bytes);
+  const scope = ['https://fixture.invalid', 'fixture-account', business.id];
+  try {
+    await source.runAsync(`INSERT INTO sync_recovery_state
+      (project_url,account_id,business_id,state,snapshot_id,snapshot_cursor,schema_version,manifest_json,updated_at)
+      VALUES(?,?,?,'verifying','fixture','1',1,'{"projection":{"status":"projected"}}','2026-12-09')`, ...scope);
+    await expect(previewBackup(await source.serializeAsync())).rejects.toThrow('missing the write restriction');
+    await source.runAsync(`INSERT INTO sync_business_state(business_id,account_id,project_url,state,reason,download_cursor,updated_at)
+      VALUES(?,?,?,'gated','Recovery not complete','1','2026-12-09')`, business.id, scope[1], scope[0]);
+    const gated = await source.serializeAsync();
+    await expect(previewBackup(gated)).resolves.toMatchObject({ schemaVersion: CURRENT_SCHEMA_VERSION });
+    const current = await sqlite.deserializeDatabaseAsync(gated);
+    try {
+      await source.runAsync('DELETE FROM sync_business_state WHERE business_id=?', business.id);
+      const { assertSyncHistoryPreserved } = require('@/sync/restorePolicy');
+      await expect(assertSyncHistoryPreserved(current, source)).rejects.toThrow('discard synchronization history');
+    } finally { await current.closeAsync(); }
+  } finally { await source.closeAsync(); }
 });
 
 test('future schema versions and failed accounting integrity checks never replace live data', async () => {
@@ -208,12 +291,13 @@ test('Phase 2C exact accounting snapshot survives replacement and database close
   };
   const expected = await verify();
   const snapshot = await createBackup();
-  await postExpense({ ...base, operationId: 'backup-2c-after-snapshot', title: 'Must disappear', expenseAccountKey: 'rent', financialAccountId: refs.cashId, amountMinor: 100 });
-  expect((await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).profitMinor).toBe(169_900);
   await restoreBackup(snapshot);
   expect(await verify()).toEqual(expected);
   await require('expo-sqlite').__reopenForTest();
   expect(await verify()).toEqual(expected);
+  await postExpense({ ...base, operationId: 'backup-2c-after-snapshot', title: 'Must be retained', expenseAccountKey: 'rent', financialAccountId: refs.cashId, amountMinor: 100 });
+  await expect(restoreBackup(snapshot)).rejects.toThrow('discard synchronization history');
+  expect((await getFinancialReport(business.id, '2026-12-01', '2026-12-31')).profitMinor).toBe(169_900);
 });
 
 test('attachment-inclusive archive restores stable references and actual bytes across close/reopen; invalid inputs preserve live data', async () => {
@@ -232,6 +316,7 @@ test('attachment-inclusive archive restores stable references and actual bytes a
   await expect(archiveAttachment(other.id,id)).rejects.toThrow('belong');
   await expect(openAttachment(other.id,id)).rejects.toThrow('unavailable');
   await expect(createBackup()).rejects.toThrow('attachment-inclusive');
+  await createBusiness({ name: 'Live state must survive failures' });
   const { encryptBackup,decryptBackup,generateRecoveryKey } = require('@/services/encryptedBackupService');
   const key = await generateRecoveryKey();
   const encrypted = await encryptBackup(await createWorkspaceBackup(),key);
@@ -240,7 +325,6 @@ test('attachment-inclusive archive restores stable references and actual bytes a
   expect(await previewBackup(archive)).toMatchObject({ externalAttachments: 'included',attachmentCount: 1 });
   await archiveAttachment(business.id,id);
   expect(await listAttachments(business.id,'business',business.id)).toHaveLength(0);
-  await createBusiness({ name: 'Live state must survive failures' });
   const live = await listBusinesses();
   const decoded = await decodeWorkspaceArchive(archive);
   const missing = await encodeWorkspaceArchive(decoded.database,[]);
@@ -284,4 +368,176 @@ test('legacy raw restore requires explicit permission and rejects databases with
   const { inReadTransaction } = require('@/database/client');
   const bytes = await inReadTransaction(db => db.serializeAsync());
   await expect(restoreBackupImpl(bytes,{ allowLegacyRaw: true })).rejects.toThrow('attachment bytes');
+});
+
+test('stale archives cannot erase retry/rejection evidence or regress durable confirmation', async () => {
+  const { inWriteTransaction } = require('@/database/client');
+  const pending = await createWorkspaceBackup();
+  const row = await inReadTransaction(db => db.getFirstAsync("SELECT operation_id FROM sync_outbox WHERE status='pending' LIMIT 1"));
+  // Synthetic delivery outcomes isolate the restore policy from hosted delivery.
+  await inWriteTransaction(db => db.runAsync("UPDATE sync_outbox SET status='retry_scheduled',attempt_count=1,next_retry_at=1234,last_error_code='network' WHERE operation_id=?", row.operation_id));
+  await expect(previewBackup(pending)).rejects.toThrow('discard synchronization history');
+  await expect(restoreBackup(pending)).rejects.toThrow('discard synchronization history');
+  const retried = await createWorkspaceBackup();
+  await inWriteTransaction(db => db.runAsync("UPDATE sync_outbox SET status='requires_review',attempt_count=2,last_error_code='validation' WHERE operation_id=?", row.operation_id));
+  await expect(restoreBackup(retried)).rejects.toThrow('discard synchronization history');
+  const rejected = await createWorkspaceBackup();
+  await inWriteTransaction(db => db.runAsync("UPDATE sync_outbox SET status='confirmed',server_acknowledged_at='2026-12-08T00:00:00.000Z',server_commit_reference='synthetic-reconciled',server_receipt_json='{}' WHERE operation_id=?", row.operation_id));
+  await expect(previewBackup(rejected)).rejects.toThrow('discard synchronization history');
+  await expect(restoreBackup(rejected)).rejects.toThrow('discard synchronization history');
+  await restoreBackup(await createWorkspaceBackup());
+  expect(await inReadTransaction(db => db.getFirstAsync('SELECT status,server_commit_reference FROM sync_outbox WHERE operation_id=?', row.operation_id)))
+    .toEqual({ status: 'confirmed', server_commit_reference: 'synthetic-reconciled' });
+});
+
+test('legacy local-only billing resumes on its original installation and stays gated on a fresh one', async () => {
+  const db = require('@/database/client');
+  const sqlite = require('expo-sqlite');
+  const { useAccountSessionStore } = require('@/stores/accountSessionStore');
+  const { createOrUpdateParty, createOrUpdateCatalogItem } = require('@/services/masterDataService');
+  const { postInvoice } = require('@/services/invoiceService');
+  const { postPurchase } = require('@/services/purchaseService');
+  const { randomUUID: uuid } = require('node:crypto');
+  const project = 'https://backup-synthetic.supabase.co';
+  const userId = uuid();
+  try {
+    const scope = await db.openAccountDatabase(project, userId);
+    const { id: businessId } = await createBusiness({ name: 'Local legacy billing' });
+    useAccountSessionStore.setState({ businesses: [{ id: businessId }] });
+    db.setAuthorizedBusinesses([businessId]);
+    const originalInstallation = await inReadTransaction(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation'));
+    const [customerId, supplierId] = await Promise.all([
+      createOrUpdateParty(businessId, 'customer', { name: 'Customer' }),
+      createOrUpdateParty(businessId, 'supplier', { name: 'Supplier' }),
+    ]);
+    const unit = await inReadTransaction(tx => tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1', businessId));
+    const product = await createOrUpdateCatalogItem(businessId, { name: 'Stock', itemType: 'product', unitId: unit.id, tracksInventory: true });
+    const invoiceInput = { businessId, transactionDate: '2026-12-08', customerId,
+      items: [{ catalogItemId: product, quantityMilli: 1000, unitPriceMinor: 30000 }] };
+    const purchaseInput = { businessId, transactionDate: '2026-12-08', supplierId,
+      items: [{ catalogItemId: product, quantityMilli: 3000, unitCostMinor: 10000 }] };
+    const invoiceOperation = uuid();
+    const purchase = await postPurchase({ ...purchaseInput, operationId: uuid() });
+    const invoice = await postInvoice({ ...invoiceInput, operationId: invoiceOperation });
+    const invoiceIntent = await inReadTransaction(tx => tx.getFirstAsync('SELECT * FROM sync_outbox WHERE operation_id=?', invoiceOperation));
+    expect(invoiceIntent.status).toBe('pending');
+    const currentArchive = await createBackup();
+    const source = await sqlite.deserializeDatabaseAsync(currentArchive);
+    let legacy;
+    try {
+      await source.execAsync(`
+        DROP TABLE sync_document_number_claims;
+        DROP TABLE sync_document_number_reservations;
+        DROP TABLE sync_document_number_authority;
+        DROP TABLE invoice_template_defaults;
+        DELETE FROM schema_migrations WHERE version>=12;
+      `);
+      legacy = await source.serializeAsync();
+    } finally { await source.closeAsync(); }
+    expect(await previewBackup(legacy)).toMatchObject({ billingReviewIds: [] });
+    const renumbered = await sqlite.deserializeDatabaseAsync(currentArchive);
+    try {
+      await renumbered.runAsync("UPDATE invoices SET invoice_number='INV-000099' WHERE id=?", invoice.id);
+      await expect(previewBackup(await renumbered.serializeAsync())).rejects.toThrow('does not preserve the number issued');
+      await renumbered.runAsync('UPDATE invoices SET invoice_number=? WHERE id=?', invoice.number, invoice.id);
+      await renumbered.runAsync("UPDATE document_sequences SET next_number=1 WHERE business_id=? AND document_type='invoice'", businessId);
+      await expect(previewBackup(await renumbered.serializeAsync())).rejects.toThrow('would rewind a document number sequence');
+    } finally { await renumbered.closeAsync(); }
+    await restoreBackup(legacy);
+    expect(await postInvoice({ ...invoiceInput, operationId: invoiceOperation })).toEqual(invoice);
+    expect((await postInvoice({ ...invoiceInput, operationId: uuid() })).number).toBe('INV-000002');
+
+    await db.detachAccountDatabase();
+    sqlite.__moveToFreshInstallationForTest(scope.databaseName);
+    await db.openAccountDatabase(project, userId);
+    db.setAuthorizedBusinesses([businessId]);
+    const freshInstallation = await inReadTransaction(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation'));
+    expect(freshInstallation).not.toEqual(originalInstallation);
+    expect(await listBusinesses()).toEqual([]);
+    expect(await previewBackup(legacy)).toMatchObject({ billingReviewIds: [businessId] });
+    const foreign = await sqlite.deserializeDatabaseAsync(currentArchive);
+    try {
+      await foreign.runAsync(`INSERT INTO sync_device_authority
+        (business_id,account_id,project_url,device_id,generation,state,verified_at) VALUES(?,?,?,?,1,'active','2026-12-08')`, businessId, userId, project, uuid());
+      await expect(previewBackup(await foreign.serializeAsync())).rejects.toThrow('would change document numbering authority');
+    } finally { await foreign.closeAsync(); }
+    expect(await restoreBackup(legacy)).toMatchObject({ billingReviewIds: [businessId] });
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT installation_id FROM sync_installation'))).toEqual(freshInstallation);
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT * FROM sync_outbox WHERE operation_id=?', invoiceOperation))).toEqual(invoiceIntent);
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT invoice_number FROM invoices WHERE id=?', invoice.id))).toEqual({ invoice_number: invoice.number });
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT purchase_number FROM purchases WHERE id=?', purchase.id))).toEqual({ purchase_number: purchase.number });
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT state FROM sync_business_state WHERE business_id=?', businessId))).toEqual({ state: 'review_required' });
+    const { createOutboxStore } = require('@/sync/store');
+    await expect(createOutboxStore({ accountId: userId, projectUrl: project }).claim(Date.now(), uuid(), [businessId])).resolves.toBeNull();
+    await expect(postInvoice({ ...invoiceInput, operationId: uuid() })).rejects.toThrow('restoring and verifying');
+    await expect(postPurchase({ ...purchaseInput, operationId: uuid() })).rejects.toThrow('restoring and verifying');
+  } finally {
+    await db.detachAccountDatabase();
+    useAccountSessionStore.setState({ businesses: [] });
+  }
+});
+
+test('managed business logos replace atomically and survive the attachment-inclusive backup', async () => {
+  const { Buffer } = require('node:buffer');
+  const db = require('@/database/client');
+  const storage = require('@/services/attachmentStorage');
+  const { updateBusiness } = require('@/services/businessService');
+  const { readBusinessLogoDataUri } = require('@/services/businessLogo');
+  const { archiveAttachment } = require('@/services/attachmentService');
+  const { randomUUID } = require('node:crypto');
+  const original = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwkHnOAAAC5wE0sbO7hgAAAABJRU5ErkJggg==', 'base64'));
+  const replacement = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQqxD9DwADDgGrbclbTQAAAABJRU5ErkJggg==', 'base64'));
+  try {
+    await db.openAccountDatabase('https://logo-fixture.supabase.co', randomUUID());
+    const business = await createBusiness({ name: 'Logo business', logoBytes: original });
+    const other = await createBusiness({ name: 'Another business' });
+    const { useAccountSessionStore } = require('@/stores/accountSessionStore');
+    useAccountSessionStore.setState({ businesses: [{ id: business.id }, { id: other.id }] });
+    db.setAuthorizedBusinesses([business.id, other.id]);
+    const expected = `data:image/png;base64,${Buffer.from(original).toString('base64')}`;
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    expect(await readBusinessLogoDataUri(other.id, business.logoAttachmentId)).toBeNull();
+    await expect(archiveAttachment(business.id, business.logoAttachmentId)).rejects.toThrow('Business settings');
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT count(*) AS total FROM attachment_sync_intents'))).toEqual({ total: 0 });
+    const snapshot = await createWorkspaceBackup();
+    const { decodeWorkspaceArchive, encodeWorkspaceArchive } = require('@/services/workspaceArchive');
+    const { attachmentHash } = require('@/services/attachmentValidation');
+    const { BUSINESS_LOGO_SETTING } = require('@/services/businessLogoPolicy');
+    const archive = await decodeWorkspaceArchive(snapshot);
+    const invalid = await require('expo-sqlite').deserializeDatabaseAsync(archive.database);
+    try {
+      await invalid.runAsync('INSERT INTO business_settings(business_id,key,value_json,updated_at) VALUES(?,?,?,?)',
+        other.id, BUSINESS_LOGO_SETTING, JSON.stringify(business.logoAttachmentId), '2026-12-10');
+      const crossBusiness = await encodeWorkspaceArchive(await invalid.serializeAsync(), archive.files);
+      await expect(previewBackup(crossBusiness)).rejects.toThrow('invalid business logo reference');
+      await expect(restoreBackup(crossBusiness)).rejects.toThrow('invalid business logo reference');
+      await invalid.runAsync('DELETE FROM business_settings WHERE business_id=? AND key=?', other.id, BUSINESS_LOGO_SETTING);
+      const oversizedImage = original.slice();
+      new DataView(oversizedImage.buffer).setUint32(16, 513);
+      const hash = await attachmentHash(oversizedImage);
+      await invalid.runAsync('UPDATE attachments SET sha256=?,storage_key=? WHERE id=?', hash, hash, business.logoAttachmentId);
+      const invalidLogo = await encodeWorkspaceArchive(await invalid.serializeAsync(), [{ key: hash, bytes: oversizedImage }]);
+      await expect(previewBackup(invalidLogo)).rejects.toThrow('invalid business logo bytes');
+      await expect(restoreBackup(invalidLogo)).rejects.toThrow('invalid business logo bytes');
+      expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    } finally { await invalid.closeAsync(); }
+    storage.storeAttachmentBytes.mockRejectedValueOnce(new Error('Disk is full'));
+    await expect(updateBusiness(business.id, { name: 'Should roll back' }, undefined, replacement)).rejects.toThrow('Disk is full');
+    expect((await listBusinesses()).find(row => row.id === business.id)).toMatchObject({
+      name: 'Logo business', logoAttachmentId: business.logoAttachmentId,
+    });
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    await restoreBackup(snapshot);
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBe(expected);
+    await updateBusiness(business.id, {}, undefined, replacement);
+    const next = (await listBusinesses()).find(row => row.id === business.id);
+    expect(next.logoAttachmentId).not.toBe(business.logoAttachmentId);
+    expect(await readBusinessLogoDataUri(business.id, business.logoAttachmentId)).toBeNull();
+    await updateBusiness(business.id, {}, undefined, null);
+    expect((await listBusinesses()).find(row => row.id === business.id).logoAttachmentId).toBeNull();
+    expect(await inReadTransaction(tx => tx.getFirstAsync('SELECT count(*) AS total FROM attachments WHERE archived_at IS NOT NULL'))).toEqual({ total: 2 });
+  } finally {
+    await db.detachAccountDatabase();
+    require('@/stores/accountSessionStore').useAccountSessionStore.setState({ businesses: [] });
+  }
 });

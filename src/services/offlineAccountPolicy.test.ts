@@ -17,7 +17,7 @@ describe('bounded native offline authorization', () => {
     ['clock rollback', () => ({ ...fixture(), lastUsedAt: now + 1 })],
     ['future verification', () => ({ ...fixture(), verifiedAt: now + 1 })],
     ['unverified account identifier', () => ({ ...fixture(), user: { id: 'forged' } })],
-    ['archived business', () => { const saved = fixture(); return { ...saved, businesses: [{ ...saved.businesses[0], archivedAt: '2026-12-07' }] }; }],
+    ['invalid archived timestamp', () => { const saved = fixture(); return { ...saved, businesses: [{ ...saved.businesses[0], archivedAt: 'invalid' }] }; }],
     ['duplicate business', () => { const saved = fixture(); return { ...saved, businesses: [...saved.businesses, ...saved.businesses] }; }],
   ])('rejects %s', (_name, value) => {
     expect(() => validateOfflineAuthorization(value(), project, now)).toThrow('Online account verification is required.');

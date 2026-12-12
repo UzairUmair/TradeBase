@@ -17,8 +17,9 @@ const mockAuth = {
 const mockCompleteGoogleBrowserSession = jest.fn();
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockAuth, cloudEmailCodesEnabled: false, cloudRecoveryCallback: 'http://localhost:8081/cloud/recovery', completeGoogleBrowserSession: mockCompleteGoogleBrowserSession }));
 jest.mock('@/cloud/config', () => ({ cloudConfig: { enabled: true } }));
+jest.mock('@/sync/recoveredBusiness', () => ({ recoverCloudBusiness: jest.fn() }));
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key) => key }) }));
-jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useFocusEffect: (effect) => require('react').useEffect(effect, [effect]), router: { replace: jest.fn() } }));
+jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useFocusEffect: (effect) => require('react').useEffect(effect, [effect]), router: { replace: jest.fn(), push: jest.fn() } }));
 jest.mock('react-native', () => ({ View: ({ children }) => require('react').createElement('div', null, children), Platform: { OS: 'web' }, AppState: { addEventListener: () => ({ remove() {} }) } }));
 const mockLoadPending = jest.fn();
 const mockCreateBusiness = jest.fn();
@@ -28,16 +29,18 @@ let mockActiveBusinessId = '';
 jest.mock('@/services/accountCoordinator', () => ({ loadPendingBusinessCreation: (...args) => mockLoadPending(...args), createAccountBusiness: (...args) => mockCreateBusiness(...args), setAccountBusinessArchived: (...args) => mockArchiveBusiness(...args) }));
 jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: (selector) => selector(mockSession) }));
 jest.mock('@/stores/appStore', () => ({ useAppStore: (selector) => selector({ activeBusinessId: mockActiveBusinessId }) }));
+jest.mock('@/components/settings/BusinessLogoField', () => ({ BusinessLogoField: () => null }));
 jest.mock('lucide-react-native', () => ({ Building2: () => null, Plus: () => null }));
 jest.mock('@/theme', () => ({ colors: { primary: '#087A5C' } }));
 jest.mock('./AccountFrame', () => ({ AccountFrame: ({ children }) => require('react').createElement('main', null, children) }));
 jest.mock('@/components/ui', () => {
   const React = require('react');
   return {
+    LoadingState: ({ label }) => React.createElement('div', { role: 'progressbar' }, label),
     AppText: ({ children }) => React.createElement('p', null, children),
     Card: ({ children }) => React.createElement('section', null, children),
     BottomSheet: ({ visible, children }) => visible ? React.createElement('section', { role: 'dialog' }, children) : null,
-    AppButton: ({ label, onPress, disabled }) => React.createElement('button', { disabled, onClick: onPress }, label),
+    AppButton: ({ label, onPress, disabled, loading }) => React.createElement('button', { 'aria-busy': !!loading, disabled, onClick: onPress }, label),
     AppTextInput: ({ label, value, onChangeText, editable }) => React.createElement('input', { 'aria-label': label, value, disabled: editable === false, onChange: (event) => onChangeText(event.target.value) }),
   };
 });
@@ -121,6 +124,14 @@ test('uncertain first business create reloads its saved operation and locks furt
   expect(container.textContent).not.toContain('private-provider-body');
 });
 const lifecycleBusiness = (extra = {}) => ({ id: 'business-one', name: 'Business one', currencyCode: 'PKR', role: 'owner', localAvailable: false, archivedAt: null, ...extra });
+test('a cloud-only listing offers backup recovery instead of an unavailable open action', async () => {
+  mockSession.businesses = [lifecycleBusiness()];
+  await act(async () => root.render(React.createElement(MyBusinessesScreen)));
+  expect(button('openBusiness')).toBeUndefined();
+  await click('restoreWorkspace');
+  expect(require('expo-router').router.push).toHaveBeenCalledWith('/account/workspace-restore');
+  expect(mockCreateBusiness).not.toHaveBeenCalled();
+});
 test('archive requires a separate confirmation and a reason; cancel does not mutate', async () => {
   mockSession.businesses = [lifecycleBusiness()];
   mockArchiveBusiness.mockResolvedValue(undefined);
@@ -160,10 +171,24 @@ test('archived business cannot open; restore requires confirmation and preserves
   expect(container.textContent).toContain('operationFailed');
   expect(container.textContent).not.toContain('private-provider-body');
 });
-test('local business archive remains blocked pending a reviewed retention workflow', async () => {
+test('an inactive local business can request a cloud archive after confirmation', async () => {
   mockSession.businesses = [lifecycleBusiness({ localAvailable: true })];
   await act(async () => root.render(React.createElement(MyBusinessesScreen)));
-  expect(button('archiveBusiness').disabled).toBe(true);
-  expect(container.textContent).toContain('archiveLocalBlocked');
+  expect(button('archiveBusiness').disabled).toBe(false);
+  await click('archiveBusiness');
   expect(mockArchiveBusiness).not.toHaveBeenCalled();
+  await fill('lifecycleReason', 'Closed'); await click('confirmArchive');
+  expect(mockArchiveBusiness).toHaveBeenCalledWith('business-one', true, 'Closed');
+});
+
+test('business setup shows progress only while checking the saved operation', async () => {
+  let finish;
+  mockLoadPending.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => root.render(React.createElement(CreateBusinessScreen)));
+  expect(container.querySelector('[role="progressbar"]').textContent).toBe('checkingPendingBusiness');
+  expect(button('createBusiness').disabled).toBe(true);
+  expect(button('createBusiness').getAttribute('aria-busy')).toBe('false');
+  await act(async () => finish(null));
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.querySelector('input[aria-label="businessName"]').disabled).toBe(false);
 });

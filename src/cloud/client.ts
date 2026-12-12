@@ -1,8 +1,9 @@
-import type { CloudConfig } from './config';
+import { cloudApiOrigin, type CloudConfig } from './config';
 import type { CredentialStorage } from './storage';
 import { oauthCode, type OAuthPKCE } from './oauth';
 import type { ExternalAuthProvider } from './externalAuth';
 import { AuthFlowError, authDiagnostic } from './authDiagnostics';
+import { canonicalJson, utf8Bytes } from '@/sync/canonical';
 
 export type CloudUser = { id: string; email?: string; fullName?: string; providers?: string[]; emailConfirmedAt?: string };
 export type CloudBusiness = { id: string; name: string; currencyCode: string; ownerUserId: string; role: 'owner' | 'admin' | 'member'; archivedAt: string | null; version: number };
@@ -51,9 +52,14 @@ function verifiedUser(user: Json): CloudUser {
 const attachmentUuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const attachmentUpload = new RegExp(`^/storage/v1/object/tradebase-attachments-gateway/v1/${attachmentUuid}/${attachmentUuid}$`);
 const attachmentMetadata = new RegExp(`^/rest/v1/attachment_metadata\\?business_id=eq\\.${attachmentUuid}&id=eq\\.${attachmentUuid}&select=\\*$`);
+const syncRpcs = ['sync_post_command', 'sync_post_reserved_document_v1', 'sync_command_receipt',
+  'reserve_sync_document_numbers_v1', 'sync_document_numbering_status_v1', 'sync_pilot_eligibility_v1',
+  'sync_pilot_enroll_device_proof_v1', 'sync_pilot_begin_rebind_v1', 'sync_pilot_finish_rebind_v1',
+  'sync_pilot_enrollment_status_v1', 'register_sync_device', 'transfer_sync_device', 'sync_changes', 'sync_snapshot'] as const;
 
 export class CloudAuthClient {
   private session: Session | null = null;
+  private sessionRevision = 0;
   private state: CloudStatus = { optedIn: false, user: null };
   private generation = 0;
   private recoveryGeneration = 0;
@@ -71,7 +77,15 @@ export class CloudAuthClient {
   // Keep the browser implementation unbound. Passing `fetch` directly as a
   // callback makes some browser implementations reject the call because the
   // function receives the wrong receiver when invoked as `this.transport(...)`.
-  constructor(private config: CloudConfig, private storage: CredentialStorage, private transport: CloudTransport = (input, init) => fetch(input, init), private pkce?: RecoveryPKCE, private oauth?: OAuthPKCE, private external?: ExternalAuthProvider) {
+  constructor(
+    private config: CloudConfig,
+    private storage: CredentialStorage,
+    private transport: CloudTransport = (input, init) => fetch(input, init),
+    private pkce?: RecoveryPKCE,
+    private oauth?: OAuthPKCE,
+    private external?: ExternalAuthProvider,
+    private syncTransport: CloudTransport = transport,
+  ) {
     external?.subscribeSignedOut?.(() => { if (!this.session && !this.state.user) return; ++this.generation; this.abortRequests(); this.session = null; this.refreshFlight = null; this.publish(null); });
   }
   getStatus = (): CloudStatus => this.state;
@@ -79,6 +93,7 @@ export class CloudAuthClient {
   private publish(user: CloudUser | null) { this.state = { ...this.state, user }; this.listeners.forEach((listener) => listener()); }
   private requireConfig() {
     if (!this.config.enabled || !this.state.optedIn) throw new Error('Cloud is off. Continue using your local workspace.');
+    if (this.config.workerUrl && !this.external) throw new Error('Firebase authentication is required for the TradeBase Worker.');
     return this.config;
   }
   private check(generation: number) { if (generation !== this.generation) throw new Error('Cloud operation cancelled.'); }
@@ -93,7 +108,7 @@ export class CloudAuthClient {
     this.activeRequests.add(controller);
     try {
       let response: Response;
-      try { response = await this.transport(`${config.url}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
+      try { response = await this.transport(`${cloudApiOrigin(config)}${rest ? '/rest/v1' : '/auth/v1'}${path}`, {
         method, headers: { apikey: config.key, 'Content-Type': 'application/json', ...(access ? { Authorization: `Bearer ${access}` } : {}) },
         signal: controller.signal,
         credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
@@ -133,6 +148,7 @@ export class CloudAuthClient {
     });
     check();
     this.session = session;
+    this.sessionRevision++;
     this.publish(this.external ? this.external.profile(verifiedUser(user)) : verifiedUser(user));
   }
   async optIn() {
@@ -168,8 +184,9 @@ export class CloudAuthClient {
     catch (error) { if (generation === this.generation) { this.session = null; this.publish(null); if (!(error instanceof AuthError && (error.status === 0 || error.status >= 500 || error.status === 429))) await this.persist(() => this.storage.clear()); } throw error; }
   }
   async authenticate(email: string, password: string, signup = false, fullName?: string, legacy?: { email: string; password: string }): Promise<'signed-in' | 'confirmation-required'> {
-    this.requireConfig();
+    const config = this.requireConfig();
     if (!email.trim() || !password) throw new Error('Enter an email and password.');
+    if (legacy && (!this.external || config.workerUrl)) throw new Error('Legacy password linking is unavailable.');
     this.discardGoogleSignIn();
     this.discardPasswordRecovery();
     const generation = ++this.generation;
@@ -177,7 +194,6 @@ export class CloudAuthClient {
     this.publish(null);
     await this.persist(() => this.storage.clear());
     this.check(generation);
-    if (legacy && !this.external) throw new Error('Firebase linking is not enabled.');
     const result = this.external ? await this.external.authenticate(email.trim(), password, signup, fullName, legacy)
       : await this.request(signup ? '/signup' : '/token?grant_type=password', 'POST', { email: email.trim(), password, ...(signup && fullName?.trim() ? { data: { full_name: fullName.trim().slice(0, 200) } } : {}) });
     this.check(generation);
@@ -231,7 +247,7 @@ export class CloudAuthClient {
     if (revision !== this.oauthRevision) throw new Error('Google sign-in cancelled.');
     if (!/^[A-Za-z0-9._~-]{43,128}$/.test(proof.verifier) || !/^[A-Za-z0-9_-]{43}$/.test(proof.challenge)) throw new Error('Secure Google sign-in proof is invalid.');
     this.oauthProof = { verifier: proof.verifier, generation, expires: Date.now() + 5 * 60 * 1000 };
-    return `${config.url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this.oauth.callback)}&code_challenge=${proof.challenge}&code_challenge_method=s256`;
+    return `${cloudApiOrigin(config)}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this.oauth.callback)}&code_challenge=${proof.challenge}&code_challenge_method=s256`;
   }
   async resumeGoogleSignIn(): Promise<boolean> {
     this.requireConfig();
@@ -502,14 +518,14 @@ export class CloudAuthClient {
       }
     }
   }
-  private async revokeRecoverySession(config: { url: string; key: string }, access: string): Promise<'revoked' | 'unconfirmed'> {
+  private async revokeRecoverySession(config: Pick<Extract<CloudConfig, { enabled: true }>, 'url' | 'key' | 'workerUrl'>, access: string): Promise<'revoked' | 'unconfirmed'> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         (async (): Promise<'revoked' | 'unconfirmed'> => {
           try {
-            const response = await this.transport(`${config.url}/auth/v1/logout?scope=local`, {
+            const response = await this.transport(`${cloudApiOrigin(config)}/auth/v1/logout?scope=local`, {
               method: 'POST', headers: { apikey: config.key, Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
               signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
             });
@@ -541,6 +557,89 @@ export class CloudAuthClient {
     const current = this.captureAccount();
     if (current.url !== scope.url || current.userId !== scope.userId || current.revision !== scope.revision) throw new Error('Cloud account changed. Return to the original account to resolve this operation.');
   }
+  /** Narrow financial transport. Auth refresh never changes the captured account.
+    * Caller must supply an accepted command adapter and server device boundary.
+    * This method itself does not authorize enabling synchronization.
+    * Caller aborts the attempt signal in finally, including after consuming bodies.
+   */
+  async requestSyncCommand(scope: CloudAccountScope, input: { businessId: string; operationId: string; command?: string; payload?: Record<string, unknown> }, signal: AbortSignal): Promise<Response> {
+    const account = { ...scope };
+    this.assertAccount(account);
+    if (!new RegExp(`^${attachmentUuid}$`).test(input.businessId) || !new RegExp(`^${attachmentUuid}$`).test(input.operationId) || signal.aborted) throw new Error('Invalid synchronization request.');
+    const allowed = ['setup','owner_contribution','owner_withdrawal','account_create','account_transfer','account_transfer_reverse','purchase','invoice','cash_sale','receipt','supplier_payment','advance_application','refund','expense','sales_return','purchase_return','opening','opening_stock','opening_settlement','stock_adjust','stock_reconcile','stock_transfer','period_close','period_reopen','correct'];
+    const write = input.command !== undefined;
+    if (write && (!allowed.includes(input.command!) || !input.payload)) throw new Error('Unsupported synchronization command.');
+    if (!write && input.payload !== undefined) throw new Error('Receipt reads cannot contain a payload.');
+    const body = write ? canonicalJson({ business_id: input.businessId, operation_id: input.operationId, command: input.command, payload: input.payload }) : undefined;
+    if (body && utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
+    const path = write ? '/rest/v1/rpc/post_command' : `/rest/v1/operations?business_id=eq.${input.businessId}&id=eq.${input.operationId}&select=id,command,payload,result,actor_user_id`;
+    if (this.session!.expires <= Date.now() + 30000) await this.refresh();
+    this.assertAccount(account);
+    if (signal.aborted) throw new Error('Synchronization cancelled.');
+    const config = this.requireConfig();
+    const controller = new AbortController();
+    const release = () => { this.activeRequests.delete(controller); signal.removeEventListener('abort', abort); };
+    const abort = () => { controller.abort(); release(); };
+    signal.addEventListener('abort', abort, { once: true });
+    this.activeRequests.add(controller);
+    try {
+      const response = await this.transport(`${cloudApiOrigin(config)}${path}`, { method: write ? 'POST' : 'GET',
+        headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
+        body, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' });
+      this.assertAccount(account);
+      if (signal.aborted) throw new Error('Synchronization cancelled.');
+      return response;
+    } catch { release(); this.assertAccount(account); throw new AuthError(0); }
+    // Fetch resolves at headers. Keep abort linked while the bounded worker reads
+    // the body; its attempt signal is always aborted when the attempt settles.
+  }
+  /** Renew before checking a pilot grant, keeping the cached decision scoped to the exchanged session. */
+  async preparePilotSession(scope: CloudAccountScope): Promise<number> {
+    this.assertAccount(scope);
+    if (this.session!.expires <= Date.now() + 60_000) await this.refresh();
+    this.assertAccount(scope);
+    return this.sessionRevision;
+  }
+  /** Fixed versioned RPC boundary; never accepts a caller-controlled REST path. */
+  async requestSyncRpc(scope: CloudAccountScope, rpc: typeof syncRpcs[number], input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (!syncRpcs.includes(rpc)) throw new Error('Invalid synchronization RPC.');
+    return this.requestSyncPost(scope, `/rest/v1/rpc/${rpc}`, input, signal);
+  }
+  requestInvoiceTemplate(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (!this.requireConfig().workerUrl) throw new Error('Invoice template sync requires the TradeBase Worker.');
+    return this.requestSyncPost(scope, '/settings/v1/invoice-template', input, signal);
+  }
+  requestRecoverySnapshot(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (!this.requireConfig().workerUrl) throw new Error('Cloud recovery requires the TradeBase Worker.');
+    return this.requestSyncPost(scope, '/recovery/v1/snapshot', input, signal);
+  }
+  private async requestSyncPost(scope: CloudAccountScope, path: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    const account = { ...scope };
+    this.assertAccount(account);
+    if (signal.aborted) throw new Error('Synchronization cancelled.');
+    const body = canonicalJson(input);
+    if (utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
+    if (this.session!.expires <= Date.now() + 30000) await this.refresh();
+    this.assertAccount(account);
+    if (signal.aborted) throw new Error('Synchronization cancelled.');
+    const config = this.requireConfig();
+    const controller = new AbortController();
+    const release = () => { this.activeRequests.delete(controller); signal.removeEventListener('abort', abort); };
+    const abort = () => { controller.abort(); release(); };
+    signal.addEventListener('abort', abort, { once: true });
+    this.activeRequests.add(controller);
+    try {
+      const response = await this.syncTransport(`${cloudApiOrigin(config)}${path}`, {
+        method: 'POST', body, signal: controller.signal,
+        headers: { apikey: config.key, Authorization: `Bearer ${this.session!.access}`, 'Content-Type': 'application/json' },
+        credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      });
+      this.assertAccount(account);
+      if (signal.aborted) throw new Error('Synchronization cancelled.');
+      return response;
+    } catch { release(); this.assertAccount(account); throw new AuthError(0); }
+    // The bounded caller aborts in finally after consuming response bytes.
+  }
   async requestAuthorized(scope: CloudAccountScope, path: string, init: RequestInit): Promise<Response> {
     const account = { ...scope };
     this.assertAccount(account);
@@ -554,9 +653,17 @@ export class CloudAuthClient {
     if (typeof path !== 'string' || !/^[\x21-\x7e]+$/.test(path) || !allowed || (init.credentials !== undefined && init.credentials !== 'omit') || init.signal?.aborted) throw denied();
     let headers: Headers;
     try { headers = new Headers(init.headers); } catch { throw denied(); }
+    const config = this.requireConfig();
+    const permittedHeaders = ['accept', 'content-type', 'prefer', 'x-upsert'];
+    if (config.workerUrl && method === 'POST') permittedHeaders.push('x-tradebase-device-id', 'x-tradebase-device-generation');
     let forbidden = false;
-    headers.forEach((_value, name) => { if (!['accept', 'content-type', 'prefer', 'x-upsert'].includes(name.toLowerCase())) forbidden = true; });
+    headers.forEach((_value, name) => { if (!permittedHeaders.includes(name.toLowerCase())) forbidden = true; });
+    const deviceId = headers.get('x-tradebase-device-id');
+    const deviceGeneration = headers.get('x-tradebase-device-generation');
     if (forbidden || (upload && headers.get('x-upsert') !== 'false') || (!upload && headers.has('x-upsert')) ||
+      ((deviceId !== null || deviceGeneration !== null) &&
+        (!deviceId || !new RegExp(`^${attachmentUuid}$`).test(deviceId) ||
+          !deviceGeneration || !/^[1-9][0-9]*$/.test(deviceGeneration) || !Number.isSafeInteger(Number(deviceGeneration)))) ||
       (headers.has('prefer') && (path !== '/rest/v1/attachment_metadata?on_conflict=business_id,id' || headers.get('prefer') !== 'resolution=ignore-duplicates,return=minimal'))) throw denied();
     // Copy mutable bytes before any await (including refresh); never replay writes.
     let body: BodyInit | null | undefined = init.body;
@@ -568,7 +675,6 @@ export class CloudAuthClient {
     if (this.session!.expires <= Date.now() + 30000) await this.refresh();
     this.assertAccount(account);
     if (signal?.aborted) throw new Error('Cloud attachment request cancelled.');
-    const config = this.requireConfig();
     headers.set('apikey', config.key);
     headers.set('Authorization', `Bearer ${this.session!.access}`);
     const controller = new AbortController();
@@ -577,7 +683,7 @@ export class CloudAuthClient {
     this.activeRequests.add(controller);
     let response: Response;
     try {
-      response = await this.transport(`${config.url}${path}`, {
+      response = await this.transport(`${cloudApiOrigin(config)}${path}`, {
         method, headers, body, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
       });
     } catch {
@@ -639,7 +745,7 @@ export class CloudAuthClient {
     this.discardPasswordRecovery();
     const access = this.session?.access;
     const canRequest = this.config.enabled && this.state.optedIn;
-    const config = this.config.enabled ? { url: this.config.url, key: this.config.key } : null;
+    const config = this.config.enabled ? this.config : null;
     ++this.generation;
     this.abortRequests();
     this.refreshFlight = null;

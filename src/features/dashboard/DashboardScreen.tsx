@@ -14,6 +14,7 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react-native';
+import { useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { StyleSheet, View } from 'react-native';
 
@@ -28,14 +29,13 @@ import {
   DateRangePicker,
   Divider,
   EmptyState,
-  ErrorState,
+  InfoBanner,
   FinancialAmount,
   HeroStat,
   IconButton,
   IconTile,
   ListGroup,
   ListRow,
-  LoadingSkeleton,
   MetricCard,
   PressableScale,
   ScreenContainer,
@@ -45,7 +45,8 @@ import {
   TransactionRow,
   usePeriod,
 } from '@/components/ui';
-import { useData, useFormatters, useSimulatedLoad, useSimulatedRefresh } from '@/hooks/useData';
+import { useData, useDataActions, useFormatters } from '@/hooks/useData';
+import { BusinessLogoPreview } from '@/components/settings/BusinessLogoField';
 import { useResponsive } from '@/hooks/useResponsive';
 import { autoBucket, dashboardSnapshot, lowStockProducts, outOfStockProducts, recentActivity, timeSeries } from '@/mock';
 import { useAppStore } from '@/stores/appStore';
@@ -79,8 +80,19 @@ function AdvancedDashboard() {
   const { period, range } = usePeriod();
   const hideAmounts = useAppStore((s) => s.hideAmounts);
   const toggleHide = useAppStore((s) => s.toggleHideAmounts);
-  const { loading, error, retry } = useSimulatedLoad();
-  const { refreshing, onRefresh } = useSimulatedRefresh();
+  const actions = useDataActions();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const refreshingRef = useRef(false);
+  const onRefresh = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    setRefreshFailed(false);
+    try { await actions.refresh(); }
+    catch { setRefreshFailed(true); }
+    finally { refreshingRef.current = false; setRefreshing(false); }
+  };
 
   const isNew = db.invoices.length === 0 && db.products.length === 0;
   const header = <AppHeader variant="root" />;
@@ -97,19 +109,11 @@ function AdvancedDashboard() {
       </View>
       <View style={styles.controls}>
         <BusinessSwitcher />
+        <BusinessLogoPreview business={db.business} />
         {isNew ? null : <DateRangePicker showRange={!isCompact} />}
       </View>
     </View>
   );
-
-  if (loading || error) {
-    return (
-      <ScreenContainer inTabs width="wide" header={header}>
-        {intro}
-        {loading ? <LoadingSkeleton layout="dashboard" /> : <ErrorState onRetry={retry} />}
-      </ScreenContainer>
-    );
-  }
 
   if (isNew) {
     return (
@@ -359,6 +363,7 @@ function AdvancedDashboard() {
   return (
     <ScreenContainer inTabs width="wide" gap="xl" header={header} refreshing={refreshing} onRefresh={onRefresh}>
       {intro}
+      {refreshFailed ? <InfoBanner tone="warning" title={t('refreshFailedTitle')} message={t('refreshFailedBody')} actionLabel={t('common:actions.retry')} onAction={() => void onRefresh()} /> : null}
       {isTablet ? (
         <View style={styles.columns}>
           <View style={styles.colMain}>

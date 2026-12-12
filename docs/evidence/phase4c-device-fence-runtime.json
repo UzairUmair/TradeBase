@@ -1,0 +1,178 @@
+﻿{
+    "port":  55434,
+    "host":  "127.0.0.1",
+    "hosted":  false,
+    "suites":  [
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "ownership.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "financial.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "storage.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "security-catalog.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "lifecycle.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "financial-expansion.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "master-parity.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "attachment-transfer.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "reporting.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "private-attachment-gateway.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "restricted-roles.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "financial-lifecycle.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "master-parity-completion.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "historical-001-014",
+                       "suite":  "firebase-identity-bridge.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "production-sync",
+                       "suite":  "sync-command-receipts.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "production-sync",
+                       "suite":  "device-feed.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "production-sync",
+                       "suite":  "supported-session-revocation.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "ownership.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "financial.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "storage.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "security-catalog.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "lifecycle.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "financial-expansion.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "master-parity.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "attachment-transfer.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "reporting.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "private-attachment-gateway.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "restricted-roles.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "financial-lifecycle.sql",
+                       "result":  "passed"
+                   },
+                   {
+                       "phase":  "post-upgrade",
+                       "suite":  "master-parity-completion.sql",
+                       "result":  "passed"
+                   }
+               ],
+    "database":  "tradebase_test_sync_29512150569f",
+    "migrations":  [
+                       "202612040001_ownership.sql",
+                       "202612040002_financial.sql",
+                       "202612040003_storage.sql",
+                       "202612040004_lifecycle.sql",
+                       "202612040005_financial_expansion.sql",
+                       "202612040006_master_parity.sql",
+                       "202612040007_attachments.sql",
+                       "202612040008_reporting.sql",
+                       "202612050009_private_attachment_gateway.sql",
+                       "202612050010_restricted_roles.sql",
+                       "202612050011_financial_lifecycle.sql",
+                       "202612050012_master_parity_completion.sql",
+                       "202612070013_firebase_identity_bridge.sql",
+                       "202612070014_firebase_session_revocation.sql",
+                       "202612080015_sync_command_receipts.sql",
+                       "202612080016_sync_device_feed.sql",
+                       "202612080017_supported_session_revocation.sql",
+                       "202612080018_sync_legacy_write_fence.sql"
+                   ]
+}

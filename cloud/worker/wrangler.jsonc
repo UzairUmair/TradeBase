@@ -1,0 +1,17 @@
+{
+  "name": "tradebase-pilot",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": ["fetch_redirect_error"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "AUTOMATIC_DEVICE_ENROLLMENT": "true",
+    // This Worker serves the fresh tradebase_live database. Verified Firebase
+    // accounts may provision there regardless of when they were created.
+    "NEW_ACCOUNT_PROVISIONING_FROM": "1970-01-01T00:00:00Z"
+  },
+  "r2_buckets": [
+    { "binding": "TRADEBASE_FILES", "bucket_name": "tradebase-pilot-files" }
+  ]
+}

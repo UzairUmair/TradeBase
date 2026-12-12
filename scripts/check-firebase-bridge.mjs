@@ -4,6 +4,7 @@ import { createFirebaseBridge } from '../supabase/functions/firebase-session/bri
 
 const id = 'a1000000-0000-4000-8000-000000000001';
 const other = 'a1000000-0000-4000-8000-000000000002';
+const issuedSessionId = 'a2000000-0000-4000-8000-000000000001';
 const now = Math.floor(Date.now() / 1000);
 const jwt = value => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify(value)).toString('base64url')}.signature`;
 const firebase = { sub: 'synthetic-firebase-user', aud: 'tradebase-5a52c', iss: 'https://securetoken.google.com/tradebase-5a52c', exp: now + 3600, auth_time: now, email_verified: true, firebase: { sign_in_provider: 'password' } };
@@ -20,13 +21,14 @@ function harness(overrides = {}) {
       : path.endsWith('/register_firebase_identity') ? id
       : path.endsWith('/reserve_firebase_identity') ? id
       : path.endsWith('/generate_link') ? { hashed_token: 'synthetic-hash', id: overrides.linkId ?? id }
-      : path.endsWith('/verify') ? { access_token: jwt({ sub: id }), refresh_token: 'synthetic-refresh', expires_in: 3600, user: { id: overrides.sessionId ?? id } }
+      : path.endsWith('/verify') ? { access_token: jwt({ sub: id, session_id: issuedSessionId, role: 'authenticated', exp: now + 3600, ...overrides.issuedClaims }), refresh_token: 'synthetic-refresh', expires_in: 3600, user: { id: overrides.sessionId ?? id } }
+      : path.endsWith('/record_sync_pilot_firebase_session_v1') ? (overrides.recorded ?? true)
       : path.endsWith('/user') ? { id, email_confirmed_at: overrides.existingUnverified ? null : new Date().toISOString() }
       : { id, email: overrides.mapping === null ? `${id}@firebase.tradebase.invalid` : 'synthetic@example.invalid',
         app_metadata: { tradebase_firebase_project: config.firebaseProject, tradebase_firebase_subject: overrides.provisionedSubject ?? firebase.sub } };
     return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
   };
-  const handler = createFirebaseBridge(config, transport);
+  const handler = createFirebaseBridge({ ...config, pilotAccountId: overrides.pilotAccountId }, transport);
   const request = (body = { action: 'exchange' }, token = jwt(firebase), origin = config.allowedOrigins[0]) => handler(new Request('https://edge.example.invalid/firebase-session', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body),
   }));
@@ -42,6 +44,27 @@ test('verified Firebase identity exchanges only its mapped canonical UUID', asyn
   assert.equal(JSON.stringify(session).includes('synthetic-refresh'), false);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(h.calls.filter(c => c.path.endsWith('/generate_link')).length, 1);
+});
+test('pilot attestation binds the freshly issued session to exactly the verified Firebase identity', async () => {
+  const pilot = harness({ pilotAccountId: id });
+  assert.equal((await pilot.request()).status, 200);
+  assert.deepEqual(pilot.calls.at(-1), {
+    path: '/rest/v1/rpc/record_sync_pilot_firebase_session_v1',
+    body: { p_project_id: config.firebaseProject, p_subject: firebase.sub, p_account_id: id,
+      p_session_id: issuedSessionId, p_access_expires_at: new Date((now + 3600) * 1000).toISOString() },
+  });
+  const unrelated = harness({ pilotAccountId: other });
+  assert.equal((await unrelated.request()).status, 200);
+  assert.equal(unrelated.calls.some(c => c.path.endsWith('/record_sync_pilot_firebase_session_v1')), false);
+});
+test('invalid or unrecorded pilot session is never returned to the client', async () => {
+  for (const overrides of [{ issuedClaims: { session_id: null } }, { issuedClaims: { sub: other } }, { recorded: false }]) {
+    const pilot = harness({ pilotAccountId: id, ...overrides });
+    const response = await pilot.request();
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'pilot_session_unavailable' });
+    assert.equal(pilot.calls.at(-1).path, '/auth/v1/logout');
+  }
 });
 for (const [name, account, token] of [
   ['disabled account', { disabled: true }, firebase],

@@ -1,0 +1,26 @@
+{
+  "recordDate": "2026-12-08",
+  "branch": "feature/sync-foundation",
+  "baseCheckpoint": "6dbf4ad",
+  "scope": "Local foundation only; hosted financial delivery disabled",
+  "applicationTests": { "passed": 499, "suitesPassed": 41, "skipped": 0 },
+  "checks": {
+    "typescript": "passed",
+    "expoLint": "passed",
+    "productionWebExport": "passed",
+    "pythonSqliteSchemaChecks": { "passed": 6 },
+    "gitDiffCheck": "passed"
+  },
+  "browser": {
+    "environment": "Exported build served on loopback",
+    "observed": "Signed-out /settings/synchronization redirects to /sign-in",
+    "capturedConsoleErrors": 0,
+    "authenticatedPanelExercised": false
+  },
+  "hostedSyncAcceptance": "unexecuted / not accepted",
+  "androidSyncAcceptance": "unexecuted / not accepted",
+  "iosSyncAcceptance": "unexecuted / not accepted",
+  "realLedgerUploads": 0,
+  "hostedFinancialCommands": 0,
+  "paidInfrastructureChanges": 0
+}

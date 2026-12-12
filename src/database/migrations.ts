@@ -5,6 +5,12 @@
  */
 import { attachmentMigration } from './attachmentMigration';
 import { catalogVariantsMigration } from './catalogVariantsSchema';
+import { syncMigration } from './syncMigration';
+import { syncIdentityMigration } from './syncIdentityMigration';
+import { attachmentSyncMigration } from './attachmentSyncMigration';
+import { stockMovementIdentityMigration } from './stockMovementIdentityMigration';
+import { purchaseReturnLineCostMigration } from './purchaseReturnLineCostMigration';
+import { documentNumberAuthorityMigration } from './documentNumberAuthorityMigration';
 
 export interface Migration {
   version: number;
@@ -915,4 +921,29 @@ export const migrations: readonly Migration[] = [
   },
   attachmentMigration,
   catalogVariantsMigration,
+  syncMigration,
+  syncIdentityMigration,
+  attachmentSyncMigration,
+  stockMovementIdentityMigration,
+  purchaseReturnLineCostMigration,
+  documentNumberAuthorityMigration,
+  {
+    version: 13,
+    name: 'invoice_template_defaults',
+    sql: `
+      CREATE TABLE invoice_template_defaults (
+        business_id TEXT PRIMARY KEY NOT NULL,
+        template_id TEXT,
+        revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+        pending_template_id TEXT,
+        operation_id TEXT,
+        queued_template_id TEXT,
+        queued_operation_id TEXT,
+        conflict INTEGER NOT NULL DEFAULT 0 CHECK(conflict IN (0,1)),
+        CHECK((pending_template_id IS NULL)=(operation_id IS NULL)),
+        CHECK((queued_template_id IS NULL)=(queued_operation_id IS NULL)),
+        CHECK(queued_operation_id IS NULL OR operation_id IS NOT NULL)
+      );
+    `,
+  },
 ];

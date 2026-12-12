@@ -41,8 +41,8 @@ export async function deliverFile(name: string, content: string | Uint8Array, mi
   } finally { if (file.exists) file.delete(); }
 }
 
-export async function pickLocalFile(maxBytes: number): Promise<{ name: string; bytes: Uint8Array } | null> {
-  const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: false });
+export async function pickLocalFile(maxBytes: number, mimeTypes?: string[]): Promise<{ name: string; bytes: Uint8Array } | null> {
+  const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: false, ...(mimeTypes ? { type: mimeTypes } : {}) });
   if (result.canceled) return null;
   const asset = result.assets[0];
   const file = new File(asset.uri);

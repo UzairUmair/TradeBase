@@ -1,8 +1,8 @@
 export default {
   loadingWorkspace: 'Preparing your local workspace…', workspaceFailed: 'Local data could not be opened.',
   workspaceBusy: 'Your business is already open', workspaceBusyHelp: 'Close other TradeBase tabs or windows for this address, then try again. Your saved records stay on this device.', tryAgain: 'Try again',
-  today: 'Today', sales: "Today's sales", profit: "Today's net profit", expenses: "Today's expenses",
-  createBill: 'Create New Bill', addProduct: 'Add Product', receive: 'Receive Money', expense: 'Add Expense', buy: 'Buy Stock', customers: 'Customers', bills: 'All Bills',
+  today: 'Your business today', sales: "Today's sales", profit: "Today's net profit", expenses: "Today's expenses",
+  createBill: 'Create New Bill', addProduct: 'Add Product', receive: 'Receive payment', expense: 'Add expense', buy: 'Buy Stock', customers: 'Customers', bills: 'All Bills',
   owed: 'Customers owe you', owe: 'You owe suppliers', money: 'Money to collect and pay',
   activity: 'Recent activity', noActivity: 'Your business is ready', noActivityBody: 'Add a product or create your first bill. Your real activity will appear here.',
   setup: 'A good place to start', setupBody: 'Add your products, then create a bill. Add a customer when you need to track what they owe.', dismiss: 'Hide this help',

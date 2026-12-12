@@ -4,7 +4,7 @@ export default {
   catalogProduct: 'Product', catalogService: 'Service',
   stockStatus: 'Stock status', stockAlerts: 'Low or out of stock', allProducts: 'All products', noStockAlerts: 'No low or out-of-stock products match your search.', noStockResults: 'No products match your search.',
   hideDetails: 'Hide more details', moreDetails: 'More details', retrySetup: 'Retry saved item setup', saveItem: 'Save item on this device',
-  backToBill: 'Back to bill', total: 'Total', retrySave: 'Finish saved bill', saveBill: 'Save bill', customer: 'Customer', items: 'Items',
+  backToBill: 'Back to bill', total: 'Total', retrySave: 'Finish saved bill', saveBill: 'Create invoice', customer: 'Customer', items: 'Items',
   payment: 'Payment', paid: 'Paid in full · cash', partial: 'Part paid · cash', later: 'Pay later', received: 'Cash received',
   namedBalance: 'Choose a customer to keep track of the unpaid balance.',
   saveQuotation: 'Save quotation', validUntil: 'Valid until (YYYY-MM-DD)',

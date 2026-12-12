@@ -1,1 +1,21 @@
-export default {};
+export default {
+  products: 'مصنوعات', addProduct: 'مصنوعات شامل کریں', searchProducts: 'نام یا کوڈ سے تلاش کریں',
+  stockStatus: 'اسٹاک کی حالت', allProducts: 'تمام مصنوعات', inStock: 'دستیاب', lowStock: 'کم اسٹاک', outOfStock: 'ختم',
+  catalogCount: '{{count}} مصنوعات', noMatches: 'کوئی پروڈکٹ نہیں ملی', noProducts: 'پہلی پروڈکٹ شامل کریں',
+  searchHelp: 'نام یا اسٹاک کا فلٹر بدلیں۔', addProductHelp: 'انوائس اور اسٹاک کے لیے پروڈکٹ محفوظ کریں۔',
+  stockValueLabel: 'اسٹاک کی مالیت', stockValueHelp: 'موجودہ خریداری کی لاگت پر مبنی ہے، فروخت کی قیمت پر نہیں۔',
+  stock: 'اسٹاک', categories: 'اقسام', units: 'اکائیاں', unit: 'اکائی', skuOptional: 'پروڈکٹ کوڈ (اختیاری)',
+  saveProduct: 'پروڈکٹ محفوظ کریں', saveService: 'سروس محفوظ کریں', saveNeedsAttention: 'محفوظ نہیں ہو سکا',
+  editProduct: 'پروڈکٹ میں تبدیلی', sellingPrice: 'فروخت کی قیمت', purchaseCost: 'خریداری کی لاگت', productName: 'پروڈکٹ کا نام',
+  category: 'قسم', moreDetails: 'مزید تفصیل', hideDetails: 'تفصیل چھپائیں', lowStockThreshold: 'کم اسٹاک کی حد',
+  inventoryHistoryHint: 'اسٹاک بدلنے کے لیے خریداری یا اسٹاک کی درستگی استعمال کریں۔ ریکارڈ بننے کے بعد اکائی نہیں بدل سکتی۔',
+  optionalDetails: 'اضافی تفصیل', quantity: 'مقدار', unitCost: 'فی اکائی لاگت', purchaseTotal: 'کل خریداری',
+  supplier: 'سپلائر', receivingWarehouse: 'وصول کرنے والا گودام', product: 'پروڈکٹ', newPurchase: 'نئی خریداری',
+  savePurchase: 'خریداری محفوظ کریں', reloadPurchase: 'محفوظ خریداری کھولیں', addItem: 'آئٹم شامل کریں', items: 'اشیا',
+  purchaseEffect: 'محفوظ کرنے پر اسٹاک اور سپلائر کی واجب الادا رقم بڑھیں گے۔ ادائیگی الگ درج کریں۔',
+  noPurchaseItems: 'کوئی آئٹم شامل نہیں', noPurchaseItemsHelp: 'پروڈکٹ، مقدار اور لاگت منتخب کرکے آئٹم شامل کریں۔',
+  purchaseDate: 'خریداری کی تاریخ', dueDate: 'آخری تاریخ', supplierBillNumber: 'سپلائر کا بل نمبر (اختیاری)', notes: 'نوٹ (اختیاری)',
+  newSupplier: 'سپلائر شامل کریں', editSupplier: 'سپلائر میں تبدیلی', supplierName: 'سپلائر کا نام', saveSupplier: 'سپلائر محفوظ کریں',
+  phone: 'فون', contactPerson: 'رابطہ شخص (اختیاری)', email: 'ای میل (اختیاری)', city: 'شہر (اختیاری)', address: 'پتہ (اختیاری)',
+  contactDetails: 'رابطے کی مزید تفصیل', hideContactDetails: 'رابطے کی تفصیل چھپائیں',
+};

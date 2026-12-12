@@ -65,3 +65,5 @@ example
 # Windows-encrypted private audit captures and Python runtime cache
 *.dpapi
 __pycache__/
+.neon
+/cloud/worker/.wrangler/

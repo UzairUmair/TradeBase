@@ -172,7 +172,7 @@ do $$ declare b uuid:='f2000000-0000-0000-0000-000000000001'; j uuid; o uuid:=ge
  perform pg_temp.assert_true(failed,'Independent deferred guard rejects dangling draft');
  failed:=false;
  begin
-  select id into j from public.journal_entries where business_id=b limit 1;
+  select id into strict j from public.journal_entries where business_id=b and state='posted' limit 1;
   insert into public.journal_lines(business_id,journal_entry_id,account_key,debit_minor) values(b,j,'cash',1);
  exception when raise_exception then failed:=(sqlerrm='Cannot append to posted journal'); end;
  perform pg_temp.assert_true(failed,'Cannot append unbalancing lines to posted journal');

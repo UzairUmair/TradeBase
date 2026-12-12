@@ -52,3 +52,50 @@ The client exposes fixed localized issues and sanitized diagnostic codes, never
 provider bodies, raw callback URLs, credentials or tokens. Historical Supabase
 profile/password/recovery compatibility helpers retain their temporary-session and
 cleanup checks, but the active runtime delegates identity operations to Firebase.
+
+## Pilot billing-device possession
+
+Migration 044 adds a candidate rebinding protocol for the approved
+synthetic financial pilot. A trusted operator activates one initial device and
+the client enrolls a 32-byte random proof key during that device's original
+authenticated session. Enrollment is immutable and retries accept only the
+original key. The runtime keeps the key in device-only secure storage. It
+must never be stored in a workspace, outbox, portable backup or log. The key
+is shared with PostgreSQL at enrollment over the authenticated TLS connection
+and remains in a private RLS table with client and service-role grants revoked.
+It is an application-held device credential protected by platform storage.
+Hardware-backed non-exportable key attestation remains outside this pilot.
+
+The bridge attests new data sessions only when the optional, deployment-owned
+`SYNC_PILOT_ACCOUNT_ID` matches the verified canonical account UUID. The
+attestation writer is service-only and validates the live Auth session,
+Firebase identity mapping and access-token lifetime. Unattested data sessions
+cannot enter the rebinding path. The financial routes retain their existing
+exact-session checks for receipt retrieval, posting and number reservation.
+
+One challenge is valid per new session for up to 90 seconds. The challenge
+message is colon-delimited ASCII in this field order.
+
+```text
+tradebase-pilot-device-rebind-v1:<account UUID>:<Firebase identity hash>:<business UUID>:<device UUID>:<generation>:<previous session UUID>:<new session UUID>:<challenge UUID>:<nonce hex>:<expiry Unix milliseconds>
+```
+
+UUIDs are lowercase canonical strings. The identity hash is lowercase hex
+SHA-256 of the UTF-8 Firebase project, a colon and the Firebase subject.
+The nonce is 32 random bytes encoded as 64 lowercase hexadecimal characters.
+Generation and expiry use unsigned decimal without padding. The client
+submits the lowercase hexadecimal HMAC-SHA256 of the ASCII message using
+the decoded 32-byte proof key. The server authenticates both Firebase and
+business scope, authorizes the active generation and validates the signature
+under the business lock. Each accepted challenge is consumed in the same
+transaction as the session change. The preceding issuing timestamp prevents
+a superseded Auth session from regaining authority.
+
+The originating Auth session must still exist and remain eligible. A
+normal Firebase refresh can replace an expired access token. Explicit logout,
+identity or business access revocation, a released billing device, or a
+missing secure key cannot be treated as a routine renewal. Requests from the
+previous session lose access after the new binding commits. The replay
+boundary leaves the device generation, receipts and number ranges intact.
+The deployed Auth project settings and the attestation feature must pass
+real-device verification before the pilot is activated. [Supabase Auth session behavior](https://supabase.com/docs/guides/auth/sessions)

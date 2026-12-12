@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { AppButton, AppText, AppTextInput, Card, SelectField } from '@/components/ui';
+import { AppButton, AppText, AppTextInput, Card, SelectField, InfoBanner } from '@/components/ui';
+import { spacing } from '@/theme';
 import { useData, useDataActions } from '@/hooks/useData';
 import { newUuid } from '@/database/ids';
 import { parseMinorUnits } from '@/domain/money';
@@ -45,18 +46,19 @@ export function QuickCatalogForm({ onSaved, onCancel }: { onSaved: (id: string, 
     } catch (cause) { setError(`${progress.current.id ? 'Catalog item saved on this device. Retry to finish setup. ' : ''}${cause instanceof Error ? cause.message : 'Could not save item.'}`); }
     finally { busy.current = false; setSaving(false); }
   };
-  return <Card><View style={{ gap: 12 }}>
-    <View pointerEvents={saving || saved ? 'none' : 'auto'} style={{ gap: 12 }}>
+  return <Card><View style={{ gap: spacing.lg }}>
+    <View pointerEvents={saving || saved ? 'none' : 'auto'} style={{ gap: spacing.lg }}>
       <AppText variant="h3">{t('commerceV2:newItem')}</AppText>
       <SelectField disabled={saving || saved} label={t('commerceV2:itemType')} value={kind} onChange={setKind} options={[{ value: 'product', label: t('commerceV2:product') }, { value: 'service', label: t('commerceV2:service') }]} />
-      <AppTextInput editable={!saving && !saved} label={t('commerceV2:name')} value={name} onChangeText={setName} />
-      <AppTextInput editable={!saving && !saved} label={t('commerceV2:sellingPrice')} value={price} onChangeText={setPrice} keyboardType="decimal-pad" />
-      {kind === 'product' && <><AppTextInput editable={!saving && !saved} label={t('commerceV2:cost')} value={cost} onChangeText={setCost} keyboardType="decimal-pad" /><AppTextInput editable={!saving && !saved} label={t('commerceV2:opening')} value={opening} onChangeText={setOpening} keyboardType="decimal-pad" />{opening !== '0' && <SelectField disabled={saving || saved} label={t('commerceV2:warehouse')} value={warehouse} onChange={setWarehouse} options={db.warehouses.map(w => ({ value: w.id, label: w.name }))} />}</>}
+      <AppTextInput required editable={!saving && !saved} label={t('commerceV2:name')} value={name} onChangeText={setName} autoCapitalize="words" returnKeyType="next" />
+      <AppTextInput required editable={!saving && !saved} label={t('commerceV2:sellingPrice')} prefix={db.business.currency} value={price} onChangeText={setPrice} keyboardType="decimal-pad" />
+      <SelectField disabled={saving || saved} label={t('inventory:unit')} value={unit} onChange={setUnit} options={db.units.map(u => ({ value: u.id, label: `${u.name} (${u.short})` }))} />
+      {kind === 'product' && <><AppTextInput editable={!saving && !saved} label={t('commerceV2:cost')} prefix={db.business.currency} value={cost} onChangeText={setCost} keyboardType="decimal-pad" /><AppTextInput editable={!saving && !saved} label={t('commerceV2:opening')} value={opening} onChangeText={setOpening} keyboardType="decimal-pad" />{opening !== '0' && <SelectField disabled={saving || saved} label={t('commerceV2:warehouse')} value={warehouse} onChange={setWarehouse} options={db.warehouses.map(w => ({ value: w.id, label: w.name }))} />}</>}
       <AppButton variant="ghost" label={t(advanced ? 'commerceV2:hideDetails' : 'commerceV2:moreDetails')} onPress={() => setAdvanced(!advanced)} />
-      {advanced && <><AppTextInput editable={!saving && !saved} label="SKU (optional)" value={sku} onChangeText={setSku} /><SelectField disabled={saving || saved} label="Unit" value={unit} onChange={setUnit} options={db.units.map(u => ({ value: u.id, label: u.name }))} /></>}
+      {advanced && <AppTextInput editable={!saving && !saved} label={t('inventory:skuOptional')} value={sku} onChangeText={setSku} autoCapitalize="characters" autoCorrect={false} />}
     </View>
-    {error ? <AppText color="danger" accessibilityLiveRegion="polite">{error}</AppText> : null}
-    <AppButton label={t(saved ? 'commerceV2:retrySetup' : 'commerceV2:saveItem')} loading={saving} onPress={save} />
+    {error ? <InfoBanner tone="danger" title={t('inventory:saveNeedsAttention')} message={error} /> : null}
+    <AppButton label={t(saved ? 'commerceV2:retrySetup' : kind === 'product' ? 'inventory:saveProduct' : 'inventory:saveService')} loading={saving} onPress={save} />
     {onCancel && !saved && <AppButton variant="ghost" label={t('commerceV2:backToBill')} disabled={saving} onPress={onCancel} />}
   </View></Card>;
 }

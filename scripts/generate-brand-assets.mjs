@@ -57,7 +57,10 @@ for (const filename of new Set(targets.map((target) => target.svg))) {
       )
       .join("") +
     `<rect x="${base.x}" y="${base.y}" width="${base.width}" height="${base.height}" rx="${base.rx}" fill="${mono ? "#000000" : "#6EE7B7"}"/>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">${opaque ? `<rect width="1024" height="1024" fill="${escape(brand.assets.iconBackground)}"/>` : ""}<g transform="translate(225.28 225.28) scale(${573.44 / viewBox})">${symbol}</g></svg>`;
+  // A 40.5% square has a 61.9 dp diagonal on Android’s 108 dp layer.
+  const side = 1024 * (opaque ? 0.82 : filename.includes("adaptive") ? 0.54 : 0.56);
+  const inset = (1024 - side) / 2;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">${opaque ? `<rect width="1024" height="1024" fill="${escape(brand.assets.iconBackground)}"/>` : ""}<g transform="translate(${inset} ${inset}) scale(${side / viewBox})">${symbol}</g></svg>`;
   await writeFile(path.join(dir, filename), svg + "\n");
 }
 
