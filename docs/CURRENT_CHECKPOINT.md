@@ -28,6 +28,21 @@ Expo lint, TypeScript, the web export, Worker tests, and the local SQLite
 schema checks passed. The staged code and release exports passed their
 credential scans.
 
+### Build 10 two-installation acceptance
+
+Two separate Android API 36 emulators ran the signed Build 10 APK. On the
+first emulator, the owner created a synthetic business, saved Corporate
+Blue in Invoice Templates, and posted invoice INV-000001 for PKR 1,250.00.
+The first app showed the confirmed setting and the live snapshot contained
+the original invoice. After clearing only the TradeBase package data on the
+second emulator, the same Firebase login recovered Corporate Blue and the
+original invoice through Cloud History. With airplane mode on and Wi-Fi
+disabled, the second app reopened the invoice and saved its PNG to Gallery.
+The PDF share action opened Android's chooser, and the Print target saved
+a single-page PDF locally. The PDF and PNG both showed Corporate Blue, the
+original invoice number and the same amount. The receiver's network
+setting was restored. Physical phones were unavailable for this run.
+
 ## Invoice presentation and export
 
 Version code 9 adds ten invoice templates, invoice preview, per-business
