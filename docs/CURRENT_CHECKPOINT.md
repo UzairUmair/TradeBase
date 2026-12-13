@@ -1,5 +1,14 @@
 # Current development checkpoint
 
+## Build 13 · 13 December 2026
+
+Internal only, release blocked. Source 4ff81ef on feature/sync-foundation.
+[Defect register, evidence and acceptance checklist](evidence/build13/README.md).
+APK upgraded 12 → 13, launched to sign-in, emulator System UI blocked account verification.
+Next, obtain the original phone's first pending category and support code,
+then trace opening stock and invoice delivery through authoritative receipts.
+Do not reset local storage. Verify fresh recovery separately from billing handover.
+
 ## Build 12 · 12 December 2026
 
 Source e7c913c on feature/sync-foundation. [Checks and screenshots](evidence/build12/README.md).
