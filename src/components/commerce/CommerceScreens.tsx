@@ -7,7 +7,7 @@ import {
   Avatar, SegmentedControl, AppButton, AppHeader, AppText, AppTextInput, Card, ChipRow, CustomerCard,
   EmptyState, FilterChip, FinancialAmount, InvoiceCard, KeyValueRow,
   ListGroup, ListRow, NoResults, ScreenContainer, SearchBar, SectionHeader,
-  SelectField, StickyFooter, } from '@/components/ui';
+  SelectField, StatusBadge, StickyFooter, } from '@/components/ui';
 import { QuickCatalogForm } from '@/components/inventory/QuickCatalogForm';
 import { invoicePaymentPlan, PaymentPlanError, saveDocumentStages, type PaymentChoice, type SaveProgress } from './paymentPlan';
 import { postPayment, type PaymentInput } from '@/services/paymentService';
@@ -108,7 +108,14 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
   if (mode === 'preview' && 'state' in d) return <Page title={d.number}><LocalInvoiceExport key={db.business.id + d.id} dataset={db} invoice={d} /></Page>;
   return <Page title={mode === 'receipt' ? 'Sale receipt' : d.number}>
     {quotation && <ExportDocumentButton kind='quotation' id={d.id}/>}
-    <Card tone="mint"><AppText variant="h3">{money(totals.total)}</AppText><AppText>{v?.customerName ?? db.customers.find(c => c.id === d.customerId)?.name}</AppText><AppText>{date(d.date)} · {v?.status ?? ('status' in d ? d.status : '')}</AppText></Card>
+    <Card tone="mint">
+      <AppText variant="h3">{money(totals.total)}</AppText>
+      <AppText>{d.customerId ? (db.customers.find(c => c.id === d.customerId)?.name ?? t('customer')) : t('walkIn')}</AppText>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm }}>
+        <AppText>{date(d.date)}</AppText>
+        <StatusBadge status={'status' in d ? d.status : v?.status} />
+      </View>
+    </Card>
     {mode === 'preview' && <DocumentPreview>{'validUntil' in d ? <QuotationDocument {...documentProps} validUntil={d.validUntil} statusLabel={d.status} /> : null}</DocumentPreview>}
     {mode === 'receipt' && v && <DocumentPreview size="thermal80"><ThermalReceipt {...documentProps} width={80} received={v.paid} change={0} method="Cash" customerName={v.customerName} footerNote="Recorded locally · no electronic payment initiated" /></DocumentPreview>}
     {mode === 'activity' ? <><Row title="Document created" detail={`${date(d.date)} · ${d.number}`} />{db.payments.filter(p => p.allocations.some(a => a.docId === d.id)).map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.status}`} />)}</> : <>

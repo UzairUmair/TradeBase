@@ -55,7 +55,7 @@ const { postPurchaseReturn } = require('@/services/purchaseReturnService');
 const { purchaseReturnLineCostMigration } = require('@/database/purchaseReturnLineCostMigration');
 const { postRefund } = require('@/services/refundService');
 const { getFinancialReport } = require('@/services/reportService');
-const { stockOf, purchaseTotals, customerSummary, accountBalance, invoiceTotals } = require('@/mock/selectors');
+const { stockOf, purchaseTotals, customerSummary, customerLedger, supplierLedger, accountBalance, invoiceTotals } = require('@/mock/selectors');
 const { saveQuotation, convertQuotation } = require('@/services/quotationService');
 const { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } = require('@/services/accountService');
 const { priceDocumentEntry } = require('@/domain/money/documentEntry');
@@ -141,6 +141,23 @@ describe('persistent accounting service integration', () => {
     for (const [index, amountMinor] of [500_000, 700_000].entries()) await postPayment({ ...base, operationId: `2c-receipt-${index}`, direction: 'in', partyId: s.customerId, financialAccountId: s.cashId, amountMinor, allocations: [{ documentId: invoice.id, amountMinor }] });
     await postPayment({ ...base, operationId: '2c-supplier-payment', direction: 'out', partyId: s.supplierId, financialAccountId: s.cashId, amountMinor: 2_000_000, allocations: [{ documentId: purchase.id, amountMinor: 2_000_000 }] });
     await postExpense({ ...base, operationId: '2c-expense', title: 'Operating rent', expenseAccountKey: 'rent', financialAccountId: s.cashId, amountMinor: 150_000 });
+    const firstReport = await getFinancialReport(s.businessId, '2026-12-01', '2026-12-31');
+    expect(firstReport).toMatchObject({
+      revenueMinor: 1_200_000, expenseMinor: 950_000, profitMinor: 250_000,
+      closingCashMinor: 9_050_000, inventoryValueMinor: 7_200_000,
+      assetsMinor: 16_250_000, liabilitiesMinor: 6_000_000, equityMinor: 10_250_000,
+    });
+    expect(firstReport.debitMinor).toBe(firstReport.creditMinor);
+    const beforeReturn = await loadDataset(s.business);
+    const period = { from: '2026-12-01', to: '2026-12-31' };
+    const dashboard = dashboardSnapshot(beforeReturn, 'custom', period);
+    expect(dashboard.metrics.current).toMatchObject({
+      sales: 12_000, cogs: 8_000, grossProfit: 4_000, expenses: 1_500, netProfit: 2_500, cashReceived: 12_000,
+    });
+    expect(dashboard).toMatchObject({ receivables: 0, payables: 60_000 });
+    expect(stockOf(beforeReturn, s.productId)).toBe(90);
+    expect(customerLedger(beforeReturn, s.customerId).at(-1)?.balance).toBe(0);
+    expect(supplierLedger(beforeReturn, s.supplierId).at(-1)?.balance).toBe(60_000);
     const line = await inReadTransaction(db => db.getFirstAsync('SELECT id FROM invoice_items WHERE business_id=? AND invoice_id=?', s.businessId, invoice.id));
     await postSalesReturn({ ...base, operationId: '2c-return', invoiceId: invoice.id, items: [{ invoiceItemId: line.id, quantityMilli: 2_000, restock: true }] });
     await postRefund({ ...base, operationId: '2c-refund', partyType: 'customer', partyId: s.customerId, financialAccountId: s.cashId, amountMinor: 240_000 });
