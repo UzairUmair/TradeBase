@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Build 15 · 13 December 2026
+
+App source 6cf240e, deployed Neon recovery migration ae56e8d. [QA evidence and APK identity](evidence/build15/README.md).
+Verified Android upgrade 14 → 15. The stale reader quota caused the synthetic refresh failure. After migration, the real Worker returned a new snapshot and the same installation displayed both original invoice numbers with cancellation preserved.
+Next verify a clean installation with valid sign-in and trace the original phone's pending upload. Public release remains gated on writable handover, all-user acceptance and private files.
+
 ## Build 14 · 13 December 2026
 
 Source 2346016 on feature/sync-foundation. Internal QA only. [QA evidence and APK identity](evidence/deep-qa/README.md).
