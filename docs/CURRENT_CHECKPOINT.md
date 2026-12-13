@@ -1,5 +1,13 @@
 # Current development checkpoint
 
+## Writable cloud recovery development · 13 December 2026
+
+Source 13f23dd on feature/sync-foundation. Recovery tests now preserve fully settled walk-in invoices and untracked goods without projecting the synthetic cloud customer, recording duplicate stock movements or creating an outbox command. The original number, receipt allocation and balanced ledger survive SQLite reopen. Missing walk-in settlement blocks the entire projection.
+
+646 Jest tests and 24 focused recovery tests passed. TypeScript, Expo lint, web export, six SQLite schema checks and isolated PostgreSQL session and enrollment tests also passed. Build 15 remains the latest APK. The production app continues to expose read-only history.
+
+Before offering writable recovery, preserve the remaining financial and file records and the original transaction fields. The current adapter rejects nonmatching invoice due dates and noncash receipts on supported delivery paths, and partial projection uses fallback values. Establish cloud identity provenance without inventing outbox receipts, validate initial number ranges, and connect the verified snapshot and explicit owner handoff to a retryable activation transaction. Then verify the next offline invoice and one authoritative confirmation from a fresh installed device. Billing recovery remains gated.
+
 ## Build 15 · 13 December 2026
 
 App source 6cf240e, deployed Neon recovery migration ae56e8d. [QA evidence and APK identity](evidence/build15/README.md).
