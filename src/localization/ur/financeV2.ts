@@ -1,4 +1,5 @@
 export default {
+  received:'وصولی',
   areas: { payments: 'ادائیگیاں', expenses: 'اخراجات', accounts: 'مالی کھاتے', returns: 'واپسی' },
   recordCount: '{{count}} ریکارڈ · {{amount}}', activeExpenses: 'واپس کیے گئے اخراجات اس مجموعے میں شامل نہیں ہیں۔',
   customer: 'گاہک', supplier: 'سپلائر', uncategorized: 'دیگر / بغیر زمرے کے',

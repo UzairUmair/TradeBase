@@ -1,4 +1,6 @@
 export default {
+  stockStart:'Opening balance',stockItem:'Product',billUpload:'Bill',recordUpload:'Business record',waitingCloud:'Waiting for cloud · {{amount}} · {{record}}',keepPhone:'Keep this app and its data until upload is confirmed.',uploadIssue:'Support code · {{code}}',checkUpload:'Check upload',
+  refreshHistory:'Refresh cloud records', refreshFailedHistory:'Could not refresh. Showing the last downloaded records.',
   cloudHistory: 'Open cloud history',
   previewInvoice: 'Preview and export invoice', cloudHistoryReadOnly: 'View only. Use an approved phone for billing.',
   cloudHistoryUnavailable: 'Cloud history could not be opened. Reconnect and try again.',

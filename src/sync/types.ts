@@ -34,7 +34,7 @@ export interface EntityMapping {
   operationId: string;
   role: string;
 }
-export interface OutboxSummary { pending: number; review: number; confirmed: number; active: number; unbound: number; nextRetryAt: number | null }
+export interface OutboxSummary { firstKind?: string | null; firstError?: string | null; pending: number; review: number; confirmed: number; active: number; unbound: number; nextRetryAt: number | null }
 export class SyncFailure extends Error {
   constructor(public code: 'network' | 'rate_limited' | 'server' | 'authorization' | 'validation' | 'integrity' | 'unsupported', public retryAfterMs = 0, public discrepancy?: unknown) { super(code); }
 }

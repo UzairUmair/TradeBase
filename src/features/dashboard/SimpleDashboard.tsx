@@ -1,3 +1,6 @@
+import { useSyncStatus } from '@/sync/status';
+import { requestAutomaticSyncCheck } from '@/sync/runtime';
+import { SyncStatusIndicator } from '@/components/ui/Layout';
 import { router, type Href } from 'expo-router';
 import { useRef, useState } from 'react';
 import { Store, Plus, Banknote, FileText, PackagePlus, ShoppingCart, Users, Wallet } from 'lucide-react-native';
@@ -23,6 +26,9 @@ const actions = [
 export function SimpleDashboard() {
   const { t } = useTranslation('beginner');
   const db = useData();
+  const pending = useSyncStatus(state=>state.businessId===db.business.id && state.summary.pending ? state.summary : null);
+  const first = pending?.firstKind?.split('.')[0];
+  const waiting = first === 'opening' ? 'stockStart' : first === 'catalog' ? 'stockItem' : first === 'invoice' ? 'billUpload' : 'recordUpload';
   const dataActions = useDataActions();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -30,7 +36,7 @@ export function SimpleDashboard() {
   const onRefresh = async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true; setRefreshing(true); setRefreshFailed(false);
-    try { await dataActions.refresh(); } catch { setRefreshFailed(true); }
+    try { requestAutomaticSyncCheck(); await dataActions.refresh(); } catch { setRefreshFailed(true); }
     finally { refreshingRef.current = false; setRefreshing(false); }
   };
   const day = todayLocal();
@@ -57,6 +63,13 @@ export function SimpleDashboard() {
     </View>
     <SectionHeader title={t('activity')} />
     {activity.length ? <ListGroup>{activity.map(item => <TransactionRow key={item.id} title={item.title} subtitle={item.subtitle} amount={item.amount} direction={item.direction} onPress={() => router.push(item.route as Href)} />)}</ListGroup> : <Card><AppText variant="h2">{t('noActivity')}</AppText><AppText color="textSecondary">{t('noActivityBody')}</AppText></Card>}
+    <SyncStatusIndicator showLabel />
+    {pending && <Card>
+      <AppText variant="bodyMedium">{t('account:waitingCloud',{amount:pending.pending,record:t('account:'+waiting)})}</AppText>
+      <AppText color="warning">{t('account:keepPhone')}</AppText>
+      {pending.firstError && <AppText variant="caption">{t('account:uploadIssue',{code:['network','server','integrity','authorization','unsupported','validation','rate_limited'].includes(pending.firstError) ? pending.firstError : 'review'})}</AppText>}
+      <AppButton variant="secondary" label={t('account:checkUpload')} loading={refreshing} onPress={()=>void onRefresh()} />
+    </Card>}
     <GettingStartedChecklist />
     <SectionHeader title={t('money')} />
     <ListGroup>

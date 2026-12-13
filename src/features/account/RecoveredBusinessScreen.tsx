@@ -25,7 +25,8 @@ export function RecoveredBusinessScreen() {
   const dateFormat = useAppStore(state => state.dateFormat);
   const [invoiceId, setInvoiceId] = useState<string>();
   const [invoice, setInvoice] = useState<{ key: string; model?: InvoicePrintModel }>();
-  const invoiceKey = JSON.stringify([userId, business?.id, invoiceId, language, dateFormat]);
+  const [attempt, setAttempt] = useState(0);
+  const invoiceKey = JSON.stringify([userId, business?.id, invoiceId, language, dateFormat, attempt]);
   useEffect(() => {
     if (!business?.id || !invoiceId || !userId) return;
     let current = true;
@@ -36,7 +37,9 @@ export function RecoveredBusinessScreen() {
   }, [business?.id, invoiceId, userId, language, dateFormat, invoiceKey]);
   const [section, setSection] = useState<RecoveredSection>('customers');
   const [after, setAfter] = useState('');
-  const [attempt, setAttempt] = useState(0);
+  const [refreshing,setRefreshing] = useState(false);
+  const [refreshFailed,setRefreshFailed] = useState(false);
+
   const [content, setContent] = useState<{ key: string; page?: Page; failed?: boolean }>();
   const key = JSON.stringify([userId, business?.id, section, after, attempt, online]);
   const page = content?.key === key ? content.page : undefined;
@@ -69,6 +72,16 @@ export function RecoveredBusinessScreen() {
     {business && userId && !failed && !page ? <LoadingState compact label={t('restoringCloudHistory')} /> : null}
     {failed && online ? <AppButton label={t('retry')} onPress={() => setAttempt(attempt + 1)} /> : null}
     {page ? <>
+      {online && <AppButton variant="secondary" label={t('refreshHistory')} loading={refreshing} onPress={async () => {
+        if (refreshing || !business) return;
+        setRefreshing(true); setRefreshFailed(false);
+        try {
+          await recoverCloudBusiness(business.id,true);
+          setAfter(''); setAttempt(n=>n+1);
+        } catch { setRefreshFailed(true); }
+        finally { setRefreshing(false); }
+      }} />}
+      {refreshFailed && <AppText accessibilityRole="alert" color="warning">{t('refreshFailedHistory')}</AppText>}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {recoveredSections.map(tab => <AppButton key={tab} label={t(`cloudHistorySections.${tab}`)}
           variant={section === tab ? 'primary' : 'secondary'} onPress={() => { setSection(tab); setAfter(''); }} />)}
@@ -76,7 +89,7 @@ export function RecoveredBusinessScreen() {
       {!page.rows.length ? <AppText>{t('cloudHistoryEmpty')}</AppText> : null}
       {page.rows.map(row => <Card key={row.id}>
         <AppText variant="bodyMedium">{row.label}</AppText>
-        {section === 'financial_documents' && <AppButton variant="secondary" label={t('previewInvoice')} onPress={() => setInvoiceId(row.id)} />}
+        {section === 'financial_documents' && <AppButton variant="secondary" disabled={refreshing} label={t('previewInvoice')} onPress={() => setInvoiceId(row.id)} />}
         {row.cancelled === 1 ? <AppText color="warning">{t('cloudHistoryInvoiceCancelled')}</AppText> : null}
         {row.detail ? <AppText>{row.detail}</AppText> : null}
         {typeof row.quantityMilli === 'number' ? <AppText>{t('cloudHistoryStockQuantity', { quantity: row.quantityMilli / 1000 })}</AppText> : null}

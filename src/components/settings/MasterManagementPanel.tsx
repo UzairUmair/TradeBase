@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { router } from 'expo-router';
 import { AppButton, AppText, AppTextInput, Card, SelectField } from '@/components/ui';
 import { useDataActions } from '@/hooks/useData';
@@ -13,6 +14,7 @@ type Editor = { id?: string; name: string; kind: CategoryKind; shortName: string
 const emptyEditor = (): Editor => ({ name: '', kind: 'product', shortName: '' });
 
 export function MasterManagementPanel({ businessId }: { businessId: string }) {
+  const { t } = useTranslation('commerceV2');
   const actions = useDataActions();
   const [data, setData] = useState<Awaited<ReturnType<typeof listCatalogMasters>> | null>(null);
   const [section, setSection] = useState<Section>('product');
@@ -43,16 +45,16 @@ export function MasterManagementPanel({ businessId }: { businessId: string }) {
   };
   const disabled = busy || needsReload || !data;
   return <>
-    <AppText>Archive products and services to remove them from new document selections. Stock and inventory value must be zero in every warehouse. Resolve draft documents and active quotations first. Existing references and history are retained.</AppText>
-    <SelectField label="Manage" value={section} options={[
-      { value: 'product', label: 'Products' }, { value: 'service', label: 'Services' },
-      { value: 'category', label: 'Categories' }, { value: 'unit', label: 'Units' },
+
+    <SelectField label={t('manageLabel')} value={section} options={[
+      { value: 'product', label: t('productsLabel') }, { value: 'service', label: t('servicesLabel') },
+      { value: 'category', label: t('categoriesLabel') }, { value: 'unit', label: t('unitsLabel') },
     ]} onChange={value => { if (!lock.current) { setSection(value as Section); setEditor(emptyEditor()); setConfirmId(null); } }} />
     {!!error && <AppText color="danger">{error}</AppText>}
-    <AppButton label="Reload records" variant="secondary" disabled={busy} onPress={() => run()} />
+    {(error || needsReload) && <AppButton label={t('retryLabel')} variant="secondary" loading={busy} onPress={() => run()} />}
     {!data && !error && <AppText>Loading records…</AppText>}
     {(section === 'product' || section === 'service') && <>
-      <AppText>Existing image references are retained.</AppText>
+
       {data?.items.filter(row => row.itemType === section).map(row => <Card key={row.id}>
         <AppText variant="h3">{row.name}</AppText>
         <AppText>{row.sku || 'No SKU'} · {row.archivedAt ? 'Archived' : 'Active'}</AppText>

@@ -1,4 +1,5 @@
 export default {
+  received:'Received',
   workspace: 'Your daily business records',
   areas: { payments: 'Payments', expenses: 'Expenses', accounts: 'Money accounts', returns: 'Returns' },
   recordCount: '{{count}} records · {{amount}}', activeExpenses: 'Reversed expenses are excluded from this total.',

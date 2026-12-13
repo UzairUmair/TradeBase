@@ -1,4 +1,5 @@
 export default {
+  all:'All', drafts:'Drafts', documentSearch:'Search by number or customer', noInvoices:'No bills yet', noInvoicesHelp:'Create a bill to record a sale.', noQuotations:'No quotes yet', noQuotationsHelp:'Create a quote to share a price.', viewBill:'View and share bill', activity:'Activity', corrections:'Correct this bill', fullyPaidHelp:'This bill is paid. Check its payment history before making a correction.', sumLabel:'Subtotal', lessLabel:'Discount', taxLabel:'Tax', extrasLabel:'Shipping and charges', collectedLabel:'Paid', dueLabel:'Balance due', manageLabel:'Manage', productsLabel:'Products', servicesLabel:'Services', categoriesLabel:'Categories', unitsLabel:'Units', retryLabel:'Try again',
   newItem: 'New product or service', itemType: 'Item type', product: 'Product · track stock', service: 'Service · no stock',
   name: 'Name', sellingPrice: 'Selling price', cost: 'Purchase cost per unit', opening: 'Opening quantity', warehouse: 'Warehouse',
   catalogProduct: 'Product', catalogService: 'Service',

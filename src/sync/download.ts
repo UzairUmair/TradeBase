@@ -140,11 +140,13 @@ export async function assertDownloadDevice(tx: DatabaseTransaction, scope: Downl
   if (authority && (authority.account_id !== scope.accountId || authority.project_url !== scope.projectUrl || authority.device_id !== scope.deviceId || authority.generation !== scope.generation || !['registered', 'active'].includes(authority.state))) fail('device_authority_changed');
 }
 
+export const recoveryStageSuffix = "#recovery-staging";
+
 /** One page, one existing SQLite write transaction. This is not another worker. */
-export function createDownloadStore(requestedScope: DownloadScope, assertCurrent?: () => void) {
+export function createDownloadStore(requestedScope: DownloadScope, assertCurrent?: () => void, staging = false) {
   const scope = { ...requestedScope };
   const write = scopedDownloadWrite(scope, assertCurrent);
-  const params = [scope.projectUrl, scope.accountId, scope.businessId] as const;
+  const params = [staging ? scope.projectUrl + recoveryStageSuffix : scope.projectUrl, scope.accountId, scope.businessId] as const;
   const store = {
     checkpoint: () => write(async tx => {
       await assertDownloadDevice(tx, scope);

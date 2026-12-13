@@ -150,8 +150,10 @@ export function startAutomaticSync(): () => void {
       COUNT(*) FILTER(WHERE status IN ('requires_review','authorization_required','dependency_blocked')) AS review,
       COUNT(*) FILTER(WHERE status='confirmed' AND parent_operation_id IS NULL) AS confirmed,
       COUNT(*) FILTER(WHERE status IN ('uploading','awaiting_confirmation')) AS active,
-      COUNT(*) FILTER(WHERE account_id IS NULL OR project_url IS NULL) AS unbound,NULL AS nextRetryAt
-      FROM sync_outbox WHERE business_id=?`, businessId));
+      COUNT(*) FILTER(WHERE account_id IS NULL OR project_url IS NULL) AS unbound,NULL AS nextRetryAt,
+      (SELECT command_type FROM sync_outbox WHERE business_id=? AND parent_operation_id IS NULL AND status<>'confirmed' ORDER BY local_sequence LIMIT 1) AS firstKind,
+      (SELECT last_error_code FROM sync_outbox WHERE business_id=? AND parent_operation_id IS NULL AND status<>'confirmed' ORDER BY local_sequence LIMIT 1) AS firstError
+      FROM sync_outbox WHERE business_id=?`, businessId,businessId,businessId));
     if (!isCurrent() || useAppStore.getState().activeBusinessId !== businessId) return null;
     const accepted = pilot?.acceptedBusinesses().includes(businessId) ?? false;
     useSyncStatus.setState({ businessId, summary: summary ?? EMPTY_SUMMARY,

@@ -438,6 +438,12 @@ test('fresh account SQLite opens recovered customers, products and original invo
   expect(await readRecoveredBusiness(businessId, 'customers')).toBeNull();
   await Promise.all([recoverCloudBusiness(businessId), recoverCloudBusiness(businessId)]);
   expect(fixture.sent).toHaveLength(2);
+  mockCloudAuth.requestRecoverySnapshot.mockImplementationOnce(async () =>
+    new Response(JSON.stringify(fixture.reply({p_from_cursor:'0'})),{headers:{'Content-Type':'application/json'}}))
+    .mockRejectedValueOnce(new Error('Disconnected'));
+  await expect(recoverCloudBusiness(businessId,true)).rejects.toThrow();
+  expect((await readRecoveredBusiness(businessId,'customers')).rows[0].label).toBe(customer.name);
+  await recoverCloudBusiness(businessId,true);
   await db.detachAccountDatabase();
   await db.openAccountDatabase(scope.projectUrl, scope.accountId);
   expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);

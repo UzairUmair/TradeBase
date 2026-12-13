@@ -87,6 +87,8 @@ export function DocumentList({ quotation = false, root = false }: { quotation?: 
 }
 export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotation?: boolean; mode?: 'detail' | 'preview' | 'activity' | 'receipt' }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const actions = useDataActions(); const { money, date } = useFormatters();
+  const { t } = useTranslation('commerceV2');
+  const [correcting,setCorrecting] = useState(false);
   const [conversionId] = useState(newUuid); const converting = useRef(false);
   const [conversionBusy, setConversionBusy] = useState(false); const [conversionError, setConversionError] = useState('');
   const d = quotation ? db.quotations.find(q => q.id === id) : db.invoices.find(i => i.id === id);
@@ -111,12 +113,19 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
     {mode === 'receipt' && v && <DocumentPreview size="thermal80"><ThermalReceipt {...documentProps} width={80} received={v.paid} change={0} method="Cash" customerName={v.customerName} footerNote="Recorded locally · no electronic payment initiated" /></DocumentPreview>}
     {mode === 'activity' ? <><Row title="Document created" detail={`${date(d.date)} · ${d.number}`} />{db.payments.filter(p => p.allocations.some(a => a.docId === d.id)).map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.status}`} />)}</> : <>
       {d.items.map(i => <Row key={i.id} title={i.name} detail={`${i.qty} × ${money(i.unitPrice)}${i.discountPct ? ` · ${i.discountPct}% discount` : ''} = ${money(lineTotal(i))}`} />)}
-      <Card><AppText>Subtotal: {money(totals.subtotal)}</AppText><AppText>Discount: {money(totals.discount)}</AppText><AppText>Tax ({d.taxRate}%): {money(totals.tax)}</AppText><AppText>Shipping and charges: {money(totals.shipping + totals.otherCharges)}</AppText><AppText variant="h3">Total: {money(totals.total)}</AppText>{v && <><AppText>Paid: {money(v.paid)}</AppText><AppText>Balance due: {money(v.balance)}</AppText></>}</Card>
+      <Card>
+        <Row title={t('sumLabel')} detail={money(totals.subtotal)} />
+        {!!totals.discount && <Row title={t('lessLabel')} detail={money(totals.discount)} />}
+        {!!totals.tax && <Row title={t('taxLabel')} detail={money(totals.tax)} />}
+        {!!(totals.shipping + totals.otherCharges) && <Row title={t('extrasLabel')} detail={money(totals.shipping + totals.otherCharges)} />}
+        <AppText variant="h3">{t('total')} {money(totals.total)}</AppText>
+        {v && <><Row title={t('collectedLabel')} detail={money(v.paid)} /><AppText variant="h3">{t('dueLabel')} {money(v.balance)}</AppText></>}
+      </Card>
       {d.notes ? <Row title="Notes" detail={d.notes} /> : null}{d.terms ? <Row title="Terms" detail={d.terms} /> : null}
     </>}
-    {mode === 'detail' && <><AppButton variant="secondary" label="Document preview" onPress={() => go(`/${quotation ? 'quotations' : 'invoices'}/${d.id}/preview`)} />{!quotation && <AppButton variant="secondary" label="Activity" onPress={() => go(`/invoices/${d.id}/activity`)} />}</>}
+    {mode === 'detail' && <><AppButton label={quotation ? 'Document preview' : t('viewBill')} onPress={() => go(`/${quotation ? 'quotations' : 'invoices'}/${d.id}/preview`)} />{!quotation && <AppButton variant="secondary" label={t('activity')} onPress={() => go(`/invoices/${d.id}/activity`)} />}</>}
     {conversionError ? <AppText color="danger">{conversionError}</AppText> : null}
-    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id}/>}
+    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && (v?.status === 'paid' ? <AppText color="textSecondary">{t('fullyPaidHelp')}</AppText> : <><AppButton variant="ghost" label={t('corrections')} onPress={()=>setCorrecting(!correcting)} />{correcting && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id}/>}</>)}
     {'status' in d && !['converted', 'rejected', 'expired'].includes(d.status) && <AppButton label="Convert to invoice" loading={conversionBusy} disabled={!db.warehouses.length} onPress={convert} />}
     {'status' in d && d.convertedInvoiceId && <AppButton label="View converted invoice" onPress={() => go(`/invoices/${d.convertedInvoiceId}`)} />}
   </Page>;

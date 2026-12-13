@@ -1,4 +1,6 @@
 export default {
+  stockStart:'ابتدائی بیلنس',stockItem:'پروڈکٹ',billUpload:'بل',recordUpload:'کاروباری ریکارڈ',waitingCloud:'اپ لوڈ باقی ہے · {{amount}} · {{record}}',keepPhone:'اپ لوڈ مکمل ہونے تک ایپ یا اس کا ڈیٹا حذف نہ کریں۔',uploadIssue:'مدد کا کوڈ · {{code}}',checkUpload:'اپ لوڈ چیک کریں',
+  refreshHistory:'تازہ ریکارڈ حاصل کریں', refreshFailedHistory:'تازہ ریکارڈ نہیں مل سکا۔ پچھلا ریکارڈ دکھایا جا رہا ہے۔',
   cloudHistory: 'کلاؤڈ ریکارڈ کھولیں',
   previewInvoice: 'انوائس دیکھیں اور ایکسپورٹ کریں', cloudHistoryReadOnly: 'صرف ریکارڈ دیکھ سکتے ہیں۔ بلنگ کے لیے منظور شدہ فون استعمال کریں۔',
   cloudHistoryUnavailable: 'کلاؤڈ ریکارڈ نہیں کھل سکے۔ انٹرنیٹ سے جڑ کر دوبارہ کوشش کریں۔',

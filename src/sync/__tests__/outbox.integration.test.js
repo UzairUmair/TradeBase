@@ -420,3 +420,32 @@ test('historical duplicate purchase lines retain the posted catalog price when e
   const local = await read(tx => tx.getFirstAsync('SELECT purchase_price_minor FROM catalog_items WHERE id=?', catalogItemId));
   expect(prepared.expectedEffects).toContainEqual({ role: `purchase_price:${catalogItemId}`, values: local });
 });
+
+test('PKR 16,000 walk-in sale retries once without doubling revenue, payment or stock', async () => {
+  const s = await scenario();
+  const catalogItemId = await createOrUpdateCatalogItem(s.businessId, { name:'Synthetic shirt', itemType:'product', tracksInventory:true, unitId:s.unitId });
+  await require('@/services/openingBalanceService').postOpeningBalance({
+    ...s, operationId:uuid(), entityType:'inventory', entityId:catalogItemId,
+    reason:'Opening stock entered when creating product', quantityMilli:20000, unitCostMinor:60000, amountMinor:1200000,
+  });
+  const input = { ...s, operationId:uuid(), cashAccountId:s.cashId, customerId:null,
+    items:[{catalogItemId, quantityMilli:16000, unitPriceMinor:100000}] };
+  const posted = await postInvoice(input);
+  expect(await postInvoice(input)).toEqual(posted);
+  const report = await getFinancialReport(s.businessId,'2026-12-01','2026-12-31');
+  expect(report).toMatchObject({revenueMinor:1600000, expenseMinor:960000, profitMinor:640000, closingCashMinor:1600000});
+  expect(await read(tx=>tx.getFirstAsync('SELECT quantity_milli,inventory_value_minor FROM stock_balances WHERE business_id=?',s.businessId))).toEqual({quantity_milli:4000, inventory_value_minor:240000});
+  expect(await read(tx=>tx.getFirstAsync('SELECT count(*) AS n,sum(amount_minor) AS amount FROM payments WHERE business_id=?',s.businessId))).toEqual({n:1,amount:1600000});
+  expect(await read(tx=>tx.getFirstAsync('SELECT sum(debit_minor-credit_minor) AS imbalance FROM journal_lines WHERE business_id=?',s.businessId))).toEqual({imbalance:0});
+  expect((await rowFor(input.operationId)).status).toBe('pending');
+  await confirmOne(); await confirmOne();
+  const device = {deviceId:uuid(),deviceGeneration:1};
+  const adapter = createProductionAdapter({ ...require('../productionPersistence').createProductionPersistence(), scope, assertCurrent() {},
+    device:async()=>device, resolve:async(_row,_type,id)=>id, savePrepared:async(_row,p)=>p });
+  const opening = await store.claim(Date.now(),uuid(),[s.businessId]);
+  expect((await adapter.prepare(opening)).command).toBe('opening_stock');
+  await store.awaiting(opening);
+  await store.confirm(opening,receipt(opening),Date.now());
+  const cash = await store.claim(Date.now(),uuid(),[s.businessId]);
+  expect((await adapter.prepare(cash)).command).toBe('cash_sale');
+});

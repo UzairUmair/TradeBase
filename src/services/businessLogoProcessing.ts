@@ -8,9 +8,7 @@ export async function chooseBusinessLogo() {
   const selected = await pickLocalFile(MAX_LOGO_SOURCE_BYTES, ['image/jpeg', 'image/png', 'image/webp']);
   if (!selected) return null;
   const { format } = inspectBusinessLogo(selected.bytes);
-  if (!new RegExp(format === 'jpg' ? '\\.(jpe?g)$' : `\\.${format}$`, 'i').test(selected.name)) {
-    throw new BusinessLogoError('invalid');
-  }
+  // Android content providers may return opaque display names. Trust validated bytes.
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const input = await logoSource(selected.bytes, format);
   try {
@@ -27,8 +25,8 @@ export async function chooseBusinessLogo() {
           if (bytes.length > MAX_BUSINESS_LOGO_BYTES) continue;
           validateOptimizedBusinessLogo(bytes);
           return { bytes, optimized: selected.bytes.length > bytes.length };
-        } finally { image.release(); }
-      } finally { context.release(); }
+        } finally { image.release?.(); }
+      } finally { context.release?.(); }
     }
     throw new BusinessLogoError('tooLarge');
   } finally { input.release(); }

@@ -1,4 +1,5 @@
 export default {
+  all:'سب', drafts:'مسودے', documentSearch:'نمبر یا گاہک تلاش کریں', noInvoices:'ابھی کوئی بل نہیں', noInvoicesHelp:'فروخت درج کرنے کے لیے بل بنائیں۔', noQuotations:'ابھی کوئی کوٹیشن نہیں', noQuotationsHelp:'قیمت بتانے کے لیے کوٹیشن بنائیں۔', viewBill:'بل دیکھیں اور بھیجیں', activity:'تفصیل', corrections:'بل کی درستگی', fullyPaidHelp:'اس بل کی رقم وصول ہو چکی ہے۔ درستگی سے پہلے ادائیگی کی تفصیل دیکھیں۔', sumLabel:'ابتدائی رقم', lessLabel:'رعایت', taxLabel:'ٹیکس', extrasLabel:'ترسیل اور دیگر اخراجات', collectedLabel:'وصول شدہ', dueLabel:'باقی رقم', manageLabel:'انتظام', productsLabel:'مصنوعات', servicesLabel:'خدمات', categoriesLabel:'اقسام', unitsLabel:'اکائیاں', retryLabel:'دوبارہ کوشش کریں',
   newItem: 'نئی پروڈکٹ یا سروس', itemType: 'آئٹم کی قسم', product: 'پروڈکٹ · اسٹاک رکھیں', service: 'سروس · اسٹاک نہیں',
   name: 'نام', sellingPrice: 'فروخت کی قیمت', cost: 'فی یونٹ خریداری لاگت', opening: 'ابتدائی مقدار', warehouse: 'گودام',
   catalogProduct: 'سامان', catalogService: 'سروس',
