@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Build 14 · 13 December 2026
+
+Source 2346016 on feature/sync-foundation. Internal QA only. [QA evidence and APK identity](evidence/deep-qa/README.md).
+Verified same-signer Android upgrade 13 → 14, existing business opening, read-only snapshot records, offline Corporate Blue PDF and image chooser, exact local golden ledger values and 644 tests.
+Live manual refresh failed with the stored snapshot retained. Public release remains blocked on original-device upload diagnosis, fresh hosted recovery, writable handover and signed-in file and isolation checks.
+
 ## Build 13 · 13 December 2026
 
 Internal only, release blocked. Source 4ff81ef on feature/sync-foundation.
