@@ -4,7 +4,7 @@
 
 App source 6cf240e, deployed Neon recovery migration ae56e8d. [QA evidence and APK identity](evidence/build15/README.md).
 Verified Android upgrade 14 → 15. The stale reader quota caused the synthetic refresh failure. After migration, the real Worker returned a new snapshot and the same installation displayed both original invoice numbers with cancellation preserved.
-Next verify a clean installation with valid sign-in and trace the original phone's pending upload. Public release remains gated on writable handover, all-user acceptance and private files.
+On a second QA emulator, clearing the app data and signing in again recovered both business listings and the confirmed customer, catalog, invoices, cancellation, purchase, payment and stock in read-only history. Next trace the original phone's pending upload and verify writable handover, all-user acceptance and private files.
 
 ## Build 14 · 13 December 2026
 

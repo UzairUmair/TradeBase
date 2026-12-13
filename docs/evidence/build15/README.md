@@ -31,4 +31,17 @@ Build 15 binds the cached reader to the exchanged Worker session revision. Inter
 
 ## Release decision
 
-Internal QA only. Fresh-install recovery on a second authenticated device, original-device upload diagnosis, writable billing transfer and live private file acceptance remain open. No evidence was obtained that the owner's original PKR 16,000 invoice reached Neon.
+Internal QA only. Original-device upload diagnosis, writable billing transfer and live private file acceptance remain open. No evidence was obtained that the owner's original PKR 16,000 invoice reached Neon.
+
+## Fresh-device recovery after clearing QA app data
+
+Passed on the second Android 16 QA emulator, TradeBaseTemplateReceiverQA, running signed Build 15. First verified the synthetic account on this receiver, then cleared only its app data with pm clear and signed in again. Both businesses appeared in My businesses without a backup import, a billing transfer or the original device running. Open cloud history displayed the rows from Neon on the newly cleared installation. [Business picker](fresh-install/picker.png).
+
+| Checked against Neon | Matching Android result |
+| --- | --- |
+| Customer and products | Recovery Customer and two catalog items. [Customer](fresh-install/customer.png) · [Products](fresh-install/products.png) |
+| Invoices | INV-000001 for PKR 19.00 and INV-000002 for PKR 9.00 with the cancellation marker. [Invoices](fresh-install/invoices.png) |
+| Purchases and payments | PUR-000009 for PKR 15.00 and REC-000001 for PKR 4.50. [Purchases](fresh-install/purchases.png) · [Payments](fresh-install/payments.png) |
+| Stock | Three units of Recovery Stock Item at PKR 15.00 total value. The downloaded rows remained visible in airplane mode. [Stock](fresh-install/stock.png) · [Offline](fresh-install/offline.png) |
+
+This pass used an existing Firebase QA account and confirmed historical records. It verified read-only recovery on a clean app installation. Creating a writable workspace on the receiver, transferring offline billing authority and verifying the owner's pending invoice were outside this test. No original phone or real business data was reset.
