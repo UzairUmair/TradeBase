@@ -62,7 +62,7 @@ const MASTER_COLUMNS: Record<string, { texts: string[]; numbers?: string[]; null
 const EVIDENCE_TABLES = new Set(['business_members']);
 type StockEffect = { quantity: bigint; value: bigint };
 type ProjectedDocument = { id: string; party: string; kind: 'invoice' | 'purchase'; warehouse: string; transactionDate: string;
-  capturedAt: string; total: number; serviceNet: bigint; productNet: bigint; tax: number; stockCost: bigint; stock: Map<string, StockEffect> };
+  capturedAt: string; total: number; serviceNet: bigint; productNet: bigint; tax: number; stockCost: bigint; stock: Map<string, StockEffect>; walkIn: boolean };
 type ProjectedPayment = { id: string; party: string; partyType: 'customer' | 'supplier'; account: string; date: string; amount: number; allocated: bigint; command: string };
 
 function planTradeDocuments(
@@ -77,7 +77,7 @@ function planTradeDocuments(
     lines.push(item);
     items.set(document, lines);
   }
-  const customers = new Set(rows('customers').map(row => row.id));
+  const customers = new Map(rows('customers').map(row => [row.id, row]));
   const suppliers = new Set(rows('suppliers').map(row => row.id));
   const warehouses = new Set(rows('warehouses').map(row => row.id));
   const catalog = new Map(rows('catalog_items').map(row => [row.id, row]));
@@ -88,6 +88,7 @@ function planTradeDocuments(
     const purchase = kind === 'purchase';
     const document = id(row), operation = id(row, 'operation_id');
     const party = id(row, 'party_id'), warehouse = id(row, 'warehouse_id');
+    const walkIn = !purchase && customers.get(party)?.is_walk_in === true;
     const lines = items.get(document) ?? unsupported('missing_invoice_lines');
     if (!(purchase ? suppliers : customers).has(party) || !warehouses.has(warehouse) || documents.has(operation)) {
       unsupported('invalid_invoice_projection_references');
@@ -105,7 +106,7 @@ function planTradeDocuments(
       transaction_date: transactionDate, due_date: transactionDate, state: 'finalized', subtotal_minor: gross, tax_minor: tax, shipping_minor: 0,
       charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: capturedAt };
     if (purchase) add('purchases', { ...header, purchase_number: number, supplier_id: party, discount_minor: discount });
-    else add('invoices', { ...header, invoice_number: number, customer_id: party, item_discount_minor: discount, document_discount_minor: 0, archived_at: null });
+    else add('invoices', { ...header, invoice_number: number, customer_id: walkIn ? null : party, item_discount_minor: discount, document_discount_minor: 0, archived_at: null });
     const sums = { gross: 0n, discount: 0n, net: 0n, tax: 0n, total: 0n };
     const stock = new Map<string, StockEffect>();
     let productNet = 0n, serviceNet = 0n, stockCost = 0n;
@@ -115,24 +116,27 @@ function planTradeDocuments(
       const taxable = integer(line, 'subtotal_minor'), taxMinor = integer(line, 'tax_minor'), lineTotal = integer(line, 'total_minor');
       const taxInclusive = flag(line, 'tax_inclusive'), taxRate = integer(line, 'tax_rate_bps');
       const product = snapshot.kind === 'product', catalogItem = catalog.get(item);
+      const tracked = product && snapshot.tracks_inventory === true;
       const cost = integer(line, 'cost_minor'), quantity = integer(line, 'quantity_milli', 1), price = integer(line, 'unit_price_minor');
       if (snapshot.id !== item || (snapshot.kind !== 'service' && !product) || catalogItem?.kind !== snapshot.kind || line.snapshot_status !== 'captured' ||
-        (product && (snapshot.tracks_inventory !== true || catalogItem?.tracks_inventory !== true)) || (!product && (purchase || cost !== 0)) ||
+        (product && (typeof snapshot.tracks_inventory !== 'boolean' || catalogItem?.tracks_inventory !== snapshot.tracks_inventory)) ||
+        (!tracked && (purchase || cost !== 0)) ||
         (purchase && (taxInclusive || cost !== lineTotal)) ||
         line.original_item_id !== null || line.restock !== false || line.document_discount_minor !== 0 || line.landed_charges_minor !== 0 ||
         taxRate > 10000 || discountMinor > grossMinor || grossMinor - discountMinor !== taxable + (taxInclusive ? taxMinor : 0) || taxable + taxMinor !== lineTotal) {
         unsupported('unsupported_trade_document_line');
       }
       sums.gross += BigInt(grossMinor); sums.discount += BigInt(discountMinor); sums.net += BigInt(taxable); sums.tax += BigInt(taxMinor); sums.total += BigInt(lineTotal);
-      if (product) {
-        productNet += BigInt(taxable);
+      if (product) productNet += BigInt(taxable);
+      else serviceNet += BigInt(taxable);
+      if (tracked) {
         stockCost += BigInt(cost);
         const effect = stock.get(item) ?? { quantity: 0n, value: 0n };
         const direction = purchase ? 1n : -1n;
         effect.quantity += BigInt(quantity) * direction;
         effect.value += BigInt(cost) * direction;
         stock.set(item, effect);
-      } else serviceNet += BigInt(taxable);
+      }
       const common = { id: id(line), business_id: scope.businessId, catalog_item_id: item, description_snapshot: text(snapshot, 'name', false),
         quantity_milli: quantity, gross_minor: grossMinor, discount_minor: discountMinor, tax_rate_bps: taxRate, tax_minor: taxMinor, total_minor: lineTotal };
       if (purchase) add('purchase_items', { ...common, purchase_id: document, unit_cost_minor: price });
@@ -142,7 +146,7 @@ function planTradeDocuments(
     if (sums.gross !== BigInt(gross) || sums.discount !== BigInt(discount) || sums.net !== BigInt(net) || sums.tax !== BigInt(tax) || sums.total !== BigInt(total)) {
       unsupported('invoice_projection_total_mismatch');
     }
-    documents.set(operation, { id: document, party, kind, warehouse, transactionDate, capturedAt, total, serviceNet, productNet, tax, stockCost, stock });
+    documents.set(operation, { id: document, party, kind, warehouse, transactionDate, capturedAt, total, serviceNet, productNet, tax, stockCost, stock, walkIn });
     items.delete(document);
   }
   if (items.size) unsupported('orphan_invoice_line');
@@ -213,6 +217,7 @@ function projectPayments(
     supplier: new Set(rows('suppliers').map(row => row.id)),
   };
   const byId = new Map([...documents.values()].map(document => [document.id, document]));
+  const walkInCustomers = new Set(rows('customers').filter(row => row.is_walk_in === true).map(row => row.id));
   const allocatedByDocument = new Map<string, bigint>();
   const journalDates = new Map(rows('journal_entries').map(row => [row.operation_id, row]));
   for (const row of rows('payments')) {
@@ -222,6 +227,7 @@ function projectPayments(
       return unsupported('unsupported_projection:payments');
     }
     const operation = id(row, 'operation_id'), payment = id(row), party = id(row, 'party_id'), account = id(row, 'financial_account_id');
+    const walkIn = partyType === 'customer' && walkInCustomers.has(party);
     if (payments.has(operation) || documents.has(operation) || !accounts.has(account) || !parties[partyType].has(party)) unsupported('payment_projection_references');
     const transactionDate = date(row, 'transaction_date'), amount = integer(row, 'amount_minor', 1);
     const journal = journalDates.get(operation) ?? unsupported('missing_payment_journal');
@@ -229,7 +235,7 @@ function projectPayments(
     add('operations', { id: operation, business_id: business, operation_type: 'server.payment_import', entity_type: 'payment', entity_id: payment, state: 'completed', result_json: null, created_at: created, completed_at: null });
     // PostgreSQL does not retain the tender method for these commands.
     add('payments', { id: payment, business_id: business, payment_number: text(row, 'document_number', false), operation_id: operation,
-      direction: partyType === 'customer' ? 'in' : 'out', party_type: partyType, party_id: party, financial_account_id: account,
+      direction: partyType === 'customer' ? 'in' : 'out', party_type: walkIn ? 'other' : partyType, party_id: walkIn ? null : party, financial_account_id: account,
       currency_code: currency, payment_method: 'other', transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
     let allocated = 0n;
     const linkedDocuments = new Set<string>();
@@ -247,10 +253,21 @@ function projectPayments(
         purchase_id: document.kind === 'purchase' ? documentId : null, amount_minor: value, created_at: created });
     }
     if (allocated > BigInt(amount)) unsupported('payment_projection_overallocation');
+    if (walkIn) {
+      const documentId = [...linkedDocuments][0];
+      const document = documentId ? byId.get(documentId) : undefined;
+      if (linkedDocuments.size !== 1 || !document?.walkIn || document.transactionDate !== transactionDate ||
+        amount !== document.total || allocated !== BigInt(amount)) unsupported('walk_in_settlement_mismatch');
+    }
     payments.set(operation, { id: payment, party, partyType, account, date: transactionDate, amount, allocated, command });
     allocations.delete(payment);
   }
   if (allocations.size) unsupported('orphan_payment_allocation');
+  for (const document of documents.values()) {
+    if (document.walkIn && allocatedByDocument.get(document.id) !== BigInt(document.total)) {
+      unsupported('walk_in_settlement_mismatch');
+    }
+  }
   return payments;
 }
 
@@ -335,11 +352,13 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   }
   const plan: Insert[] = [{ table: 'businesses', row: businessRow, keys: ['id'] }];
   const add = (table: string, row: Record<string, Value>, keys = ['id']) => plan.push({ table, row, keys });
+  const walkInCustomers = new Set(rows('customers').filter(row => row.is_walk_in === true).map(row => id(row)));
+  if (walkInCustomers.size > 1) unsupported('multiple_walk_in_customers');
   for (const [table, columns] of Object.entries(MASTER_COLUMNS)) for (const row of rows(table)) {
     // Local units have no archive field. Silently making an archived unit usable
     // would alter semantics, so that shape needs a later schema migration.
     if (table === 'units' && row.archived_at !== null) unsupported('archived_unit_projection_required');
-    if (table === 'customers' && row.is_walk_in === true) unsupported('walk_in_customer_projection_required');
+    if (table === 'customers' && row.is_walk_in === true) continue;
     const target: Record<string, Value> = { id: id(row), business_id: scope.businessId };
     columns.texts.forEach(key => { target[key] = text(row, key); });
     columns.numbers?.forEach(key => { target[key] = integer(row, key, key === 'version' ? 1 : 0); });
@@ -432,7 +451,9 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   for (const line of lines) {
     if (!journals.has(id(line, 'journal_entry_id'))) unsupported('orphan_capital_line');
     const key = text(line, 'account_key');
-    add('journal_lines', { id: id(line), business_id: scope.businessId, journal_entry_id: id(line, 'journal_entry_id'), account_id: key === 'cash' ? cashLedgerId(id(line, 'financial_account_id')) : ledgerId(scope.businessId, key), debit_minor: integer(line, 'debit_minor'), credit_minor: integer(line, 'credit_minor'), party_type: nullableText(line, 'party_type'), party_id: nullableText(line, 'party_id'), memo: '' });
+    const partyId = nullableText(line, 'party_id');
+    const walkIn = partyId !== null && walkInCustomers.has(partyId);
+    add('journal_lines', { id: id(line), business_id: scope.businessId, journal_entry_id: id(line, 'journal_entry_id'), account_id: key === 'cash' ? cashLedgerId(id(line, 'financial_account_id')) : ledgerId(scope.businessId, key), debit_minor: integer(line, 'debit_minor'), credit_minor: integer(line, 'credit_minor'), party_type: walkIn ? null : nullableText(line, 'party_type'), party_id: walkIn ? null : partyId, memo: '' });
   }
   for (const row of settings) {
     const key = text(row, 'key', false);
