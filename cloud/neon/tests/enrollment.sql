@@ -186,6 +186,21 @@ begin
     set local role tradebase_session_api;
     perform tradebase_api.issue_enrollment_session(subject,recovery_token,clock_timestamp()+interval '10 minutes',false,null);
     reset role;
+    -- Expired bearer tokens leave backing sessions for device proof, but
+    -- those sessions must no longer consume the recovery reader quota.
+    with expired_sessions as (
+      insert into auth.sessions(id,user_id,not_after)
+        select gen_random_uuid(),actor,clock_timestamp()+interval '8 days'
+        from generate_series(1,4)
+      returning id
+    ), expired_tokens as (
+      insert into auth.worker_session_tokens(session_id,token_hash,expires_at)
+        select id,extensions.digest(id::text,'sha256'),clock_timestamp()-interval '1 minute'
+        from expired_sessions
+      returning session_id
+    )
+    insert into app_private.sync_devices(business_id,user_id,session_id,registration_id,label)
+      select business,actor,session_id,gen_random_uuid(),'TradeBase recovery reader' from expired_tokens;
     set local role tradebase_runtime_api;
     response := tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
       recovery_request,null,'0',1);
@@ -207,8 +222,10 @@ begin
       raise exception 'Snapshot reader could replace the billing device';
     exception when insufficient_privilege then null;
     end;
-    perform tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
-      gen_random_uuid(),null,'0',1);
+    if (tradebase_api.read_recovery_snapshot(recovery_token,business,gen_random_uuid(),
+      gen_random_uuid(),null,'0',1)->>'deviceId') is distinct from recovery_device::text then
+      raise exception 'Recovery restart allocated a duplicate reader for the same session';
+    end if;
     begin
       perform tradebase_api.read_recovery_snapshot(recovery_token,business,recovery_registration,
         gen_random_uuid(),null,'0',1);

@@ -45,6 +45,8 @@ begin
   select s.account_id, s.session_id into strict actor, sid
     from tradebase_api.resolve_worker_session(p_token_hash) s;
   perform app_private.require_sync_member(p_business_id);
+  -- Serialize reader allocation for this member without locking billing state.
+  perform pg_advisory_xact_lock(hashtextextended('tradebase-recovery:' || p_business_id::text || ':' || actor::text, 0));
   select * into state from app_private.business_sync_state s where s.business_id=p_business_id;
   if state.generation<1 or not exists (
     select 1 from public.businesses b
@@ -58,9 +60,20 @@ begin
   select * into reader from app_private.sync_devices d
     where d.business_id=p_business_id and d.user_id=actor and d.registration_id=p_registration_id;
   if not found then
+    -- An app restart can lose its registration cache while the bearer remains
+    -- valid. Reuse the reader of that same authenticated session.
+    select * into reader from app_private.sync_devices d
+      where d.business_id=p_business_id and d.user_id=actor and d.session_id=sid
+        and d.label='TradeBase recovery reader' and d.released_frontier is null
+        and d.id is distinct from state.active_device_id
+      order by d.created_at, d.id limit 1;
+  end if;
+  if not found then
     if (select count(*) from app_private.sync_devices d join auth.sessions s on s.id=d.session_id
+      join auth.worker_session_tokens t on t.session_id=s.id
       where d.business_id=p_business_id and d.user_id=actor and d.label='TradeBase recovery reader'
-        and s.not_after>clock_timestamp()) >= 4 then
+        and d.released_frontier is null and s.not_after>clock_timestamp()
+        and t.expires_at>clock_timestamp()) >= 4 then
       raise exception 'Recovery device limit reached' using errcode='54000';
     end if;
     insert into app_private.sync_devices(business_id,user_id,session_id,registration_id,label)
