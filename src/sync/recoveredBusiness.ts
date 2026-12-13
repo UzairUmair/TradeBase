@@ -23,7 +23,7 @@ const active = new Map<string, Promise<void>>();
 
 // Recovery readers are tied to the authenticated session. Reuse an interrupted
 // request and respect the server's two live snapshots per reader.
-type Reader = {registrationId:string; requestId?:string; expiresAt?:number; live:number[]};
+type Reader = { sessionRevision: number; registrationId: string; requestId?: string; expiresAt?: number; live: number[] };
 const readers = new Map<string,Reader>();
 
 function recoveryAccess(businessId: string) {
@@ -62,9 +62,16 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
     if (!refresh && await cached(access)) return;
     const account = cloudAuth.captureAccount();
     const check = () => { access.check(); cloudAuth.assertAccount(account); };
-    const readerKey = JSON.stringify([key,account.userId,account.url,account.revision]);
-    const reader:Reader = readers.get(readerKey) ?? {registrationId:newUuid(),live:[]};
-    readers.set(readerKey,reader);
+    // The server binds recovery readers to the exchanged session. A token
+    // refresh can rotate that session without changing the signed-in account.
+    const sessionRevision = await cloudAuth.preparePilotSession(account);
+    check();
+    const readerKey = JSON.stringify([key, account.userId, account.url, account.revision]);
+    const previous = readers.get(readerKey);
+    const reader = previous?.sessionRevision === sessionRevision ? previous : {
+      sessionRevision, registrationId: newUuid(), live: [],
+    };
+    readers.set(readerKey, reader);
     reader.live = reader.live.filter(expiry=>expiry>Date.now());
     if (reader.live.length >= 2) throw new DownloadIntegrityError('refresh_cooldown');
     if (reader.expiresAt && reader.expiresAt <= Date.now()) reader.requestId = undefined;
@@ -76,7 +83,7 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
       return bounded(new AbortController().signal, 25_000, async signal => {
         for (;;) {
           check();
-          const response = await cloudAuth.requestRecoverySnapshot(account, { businessId, registrationId, requestId, snapshotId, cursor, limit }, signal);
+          const response = await cloudAuth.requestRecoverySnapshot(account, { businessId, registrationId, requestId, snapshotId, cursor, limit }, signal, sessionRevision);
           check();
           if (response.ok && response.headers.get('content-type')?.startsWith('application/json')) {
             const page = await readReceipt(response.body, signal, check, MAX_DOWNLOAD_PAGE_BYTES);

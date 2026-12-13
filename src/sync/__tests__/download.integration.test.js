@@ -31,7 +31,7 @@ jest.mock('expo-crypto', () => ({
   digestStringAsync: async (_, value) => jest.requireActual('node:crypto').createHash('sha256').update(value).digest('hex'),
 }));
 
-const mockCloudAuth = { captureAccount: jest.fn(), assertAccount: jest.fn(), requestRecoverySnapshot: jest.fn(), requestInvoiceTemplate: jest.fn() };
+const mockCloudAuth = { captureAccount: jest.fn(), assertAccount: jest.fn(), preparePilotSession: jest.fn(), requestRecoverySnapshot: jest.fn(), requestInvoiceTemplate: jest.fn() };
 const mockRecoverySession = { getState: jest.fn() };
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockCloudAuth }));
 jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: mockRecoverySession }));
@@ -428,6 +428,7 @@ test('fresh account SQLite opens recovered customers, products and original invo
   ]), [2, 10]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
   mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
+  mockCloudAuth.preparePilotSession.mockResolvedValue(1);
   mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) => {
     expect(input.businessId).toBe(businessId);
     if (input.cursor === '2') expect(input.snapshotId).toBe(fixture.snapshotId);
@@ -443,7 +444,18 @@ test('fresh account SQLite opens recovered customers, products and original invo
     .mockRejectedValueOnce(new Error('Disconnected'));
   await expect(recoverCloudBusiness(businessId,true)).rejects.toThrow();
   expect((await readRecoveredBusiness(businessId,'customers')).rows[0].label).toBe(customer.name);
+  const interrupted = mockCloudAuth.requestRecoverySnapshot.mock.calls.at(-1);
   await recoverCloudBusiness(businessId,true);
+  const beforeRotation = mockCloudAuth.requestRecoverySnapshot.mock.calls.at(-1);
+  expect(beforeRotation[1]).toMatchObject({
+    registrationId: interrupted[1].registrationId,
+    requestId: interrupted[1].requestId,
+  });
+  mockCloudAuth.preparePilotSession.mockResolvedValue(2);
+  await recoverCloudBusiness(businessId, true);
+  const afterRotation = mockCloudAuth.requestRecoverySnapshot.mock.calls.at(-1);
+  expect(afterRotation[3]).toBe(2);
+  expect(afterRotation[1].registrationId).not.toBe(beforeRotation[1].registrationId);
   await db.detachAccountDatabase();
   await db.openAccountDatabase(scope.projectUrl, scope.accountId);
   expect((await readRecoveredBusiness(businessId, 'customers')).rows[0].label).toBe(customer.name);

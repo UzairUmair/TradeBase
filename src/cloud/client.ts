@@ -609,11 +609,11 @@ export class CloudAuthClient {
     if (!this.requireConfig().workerUrl) throw new Error('Invoice template sync requires the TradeBase Worker.');
     return this.requestSyncPost(scope, '/settings/v1/invoice-template', input, signal);
   }
-  requestRecoverySnapshot(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+  requestRecoverySnapshot(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal, sessionRevision: number): Promise<Response> {
     if (!this.requireConfig().workerUrl) throw new Error('Cloud recovery requires the TradeBase Worker.');
-    return this.requestSyncPost(scope, '/recovery/v1/snapshot', input, signal);
+    return this.requestSyncPost(scope, '/recovery/v1/snapshot', input, signal, sessionRevision);
   }
-  private async requestSyncPost(scope: CloudAccountScope, path: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+  private async requestSyncPost(scope: CloudAccountScope, path: string, input: Record<string, unknown>, signal: AbortSignal, expectedSessionRevision?: number): Promise<Response> {
     const account = { ...scope };
     this.assertAccount(account);
     if (signal.aborted) throw new Error('Synchronization cancelled.');
@@ -621,6 +621,9 @@ export class CloudAuthClient {
     if (utf8Bytes(body) > 256 * 1024) throw new Error('Synchronization request exceeds the supported size.');
     if (this.session!.expires <= Date.now() + 30000) await this.refresh();
     this.assertAccount(account);
+    if (expectedSessionRevision !== undefined && expectedSessionRevision !== this.sessionRevision) {
+      throw new Error('Cloud session changed. Retry recovery.');
+    }
     if (signal.aborted) throw new Error('Synchronization cancelled.');
     const config = this.requireConfig();
     const controller = new AbortController();
