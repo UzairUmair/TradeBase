@@ -7,11 +7,11 @@ import { assertDownloadDevice, decimalCursor, DownloadIntegrityError, scopedDown
 type Row = Record<string, unknown>;
 type Value = string | number | null;
 interface Insert { table: string; row: Record<string, Value>; keys: string[] }
-interface StagedRow { table_name: string; record_key: string; revision: string; row_json: string | null }
+export interface StagedRow { table_name: string; record_key: string; revision: string; row_json: string | null }
 interface RecoveryRow { state: string; schema_version: number; snapshot_cursor: string; manifest_json: string }
 export interface RecoveryResult { ready: false; writable: false; projected: boolean; blockers: string[]; records: number }
 const unsupported = (code: string): never => { throw new DownloadIntegrityError(code); };
-const FULL_PROJECTION_BLOCKERS = ['full_financial_document_projection_required', 'server_document_sequences_required', 'cloud_identity_reconciliation_required'];
+export const FULL_PROJECTION_BLOCKERS = ['full_financial_document_projection_required', 'server_document_sequences_required', 'cloud_identity_reconciliation_required'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function text(row: Row, key: string, empty = true): string {
   const value = row[key];
@@ -325,7 +325,7 @@ function verifyTradeJournal(document: ProjectedDocument, lines: Row[], ledgers: 
  * Other financial histories stay staged until their effects can be reconciled.
  * All inserts are planned before writing and retain the production triggers.
  */
-function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
+export function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   const grouped = new Map<string, Row[]>();
   for (const record of staged) {
     decimalCursor(record.revision);
@@ -502,10 +502,25 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
 async function pendingLocal(tx: DatabaseTransaction, businessId: string): Promise<boolean> {
   return !!await tx.getFirstAsync("SELECT 1 FROM sync_outbox WHERE business_id=? AND status<>'confirmed' LIMIT 1", businessId);
 }
-async function verifyPlan(tx: DatabaseTransaction, plan: Insert[], businessId: string): Promise<string[]> {
+export async function verifyPlan(tx: DatabaseTransaction, plan: Insert[], businessId: string, exhaustive = false): Promise<string[]> {
   const blockers: string[] = [];
+  // The reader compares projected columns only. Before handoff also verify
+  // omitted SQLite columns retain their migration defaults (including NULL).
+  const defaults = new Map<string, Record<string, Value>>();
+  if (exhaustive) for (const table of new Set(plan.map(insert => insert.table))) {
+    const columns = await tx.getAllAsync<{ name: string; dflt_value: string | null }>(`PRAGMA table_info(${table})`);
+    const values: Record<string, Value> = {};
+    for (const { name, dflt_value: raw } of columns) {
+      if (raw === null || raw === 'NULL') values[name] = null;
+      else if (/^'[^']*'$/.test(raw)) values[name] = raw.slice(1, -1);
+      else if (/^\d+$/.test(raw)) values[name] = Number(raw);
+      else unsupported('unknown_projection_default');
+    }
+    defaults.set(table, values);
+  }
   for (const insert of plan) {
-    const expected = insert.table === 'journal_entries' ? { ...insert.row, state: 'posted', posted_at: insert.row.created_at } : insert.row;
+    const projected = insert.table === 'journal_entries' ? { ...insert.row, state: 'posted', posted_at: insert.row.created_at } : insert.row;
+    const expected = { ...defaults.get(insert.table), ...projected };
     const columns = Object.keys(expected);
     const actual = await tx.getFirstAsync<Record<string, Value>>(`SELECT ${columns.join(',')} FROM ${insert.table} WHERE ${insert.keys.map(key => `${key}=?`).join(' AND ')}`, ...insert.keys.map(key => insert.row[key]));
     if (!actual || canonicalJson(actual) !== canonicalJson(expected)) blockers.push(`projection_mismatch:${insert.table}`);

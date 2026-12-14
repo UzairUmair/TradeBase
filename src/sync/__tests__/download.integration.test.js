@@ -723,3 +723,50 @@ test('an offline business default survives reopen, replays safely and restores t
     expect(await readInvoiceTemplates(business.id, '')).toMatchObject({ businessDefault: 'soft_indigo', pending: false });
   } finally { stopWatch(); await db.detachAccountDatabase(); sqlite.__useInstallation(1); }
 });
+
+test('handoff readiness rechecks staged evidence and real rows without opening the gate', async () => {
+  const { assertRecoveredProjectionReady } = require('../recoveryReadiness');
+  const { changes, accountId } = capitalSnapshot();
+  const business_id = scope.businessId, warehouse = uuid();
+  changes.push(['warehouses', { id: warehouse, business_id, name: 'Primary', address: '', city: '', is_default: true, created_at: now, archived_at: null }]);
+  for (const key of ['inventory', 'accounts_receivable', 'accounts_payable', 'customer_advances', 'supplier_advances',
+    'sales_revenue', 'service_revenue', 'sales_returns', 'sales_tax_payable', 'cost_of_goods_sold', 'expense', 'inventory_losses', 'other_income']) {
+    changes.push(['ledger_accounts', { business_id, key }]);
+  }
+  for (const [key, value_json] of Object.entries({ default_warehouse_id: warehouse, default_financial_account_id: accountId,
+    default_tax_rate_bps: 0, negative_stock_allowed: false, default_payment_method: 'cash' })) {
+    changes.push(['business_settings', { id: uuid(), business_id, key, value_json, updated_at: now }]);
+  }
+  const records = nativeRecords(changes);
+  const key = { business_id, user_id: scope.accountId };
+  records.push({ ordinal: String(records.length + 1), table: 'business_members', key, row: { ...key, role: 'owner', active: true }, deleted: false });
+  const fixture = snapshotTransport(records);
+  await fixture.deliver().recoverBusinessSnapshot(scope, new AbortController().signal);
+  const check = (override = {}) => read(tx => assertRecoveredProjectionReady(tx, {
+    ...scope, snapshotId: fixture.snapshotId, frontier: fixture.frontier, ...override,
+  }));
+  await check();
+  for (const override of [{ snapshotId: uuid() }, { frontier: '1' }, { generation: 2 }, { accountId: uuid() }]) {
+    await expect(check(override)).rejects.toThrow();
+  }
+  for (const sql of [
+    "DELETE FROM sync_recovered_identities WHERE entity_type='journal'",
+    "UPDATE sync_server_records SET row_json=json_remove(row_json,'$.version') WHERE table_name='financial_accounts'",
+    "UPDATE sync_server_records SET row_json=json_set(row_json,'$.credit_minor',10) WHERE table_name='journal_lines'",
+    "UPDATE sync_server_records SET row_json=json_set(row_json,'$.active',0) WHERE table_name='business_members'",
+    `INSERT INTO sync_outbox(operation_id,business_id,installation_id,command_type,status,created_at)
+      SELECT id,business_id,'test',operation_type,'pending',created_at FROM operations`,
+  ]) {
+    await expect(db.inWriteTransaction(async tx => {
+      await tx.runAsync(sql);
+      await expect(assertRecoveredProjectionReady(tx, { ...scope, snapshotId: fixture.snapshotId, frontier: fixture.frontier })).rejects.toThrow();
+      throw new Error('rollback readiness mutation');
+    })).rejects.toThrow('rollback readiness mutation');
+  }
+  await db.inWriteTransaction(tx => tx.runAsync("UPDATE businesses SET invoice_prefix='BAD'"));
+  await expect(check()).rejects.toThrow();
+  await db.inWriteTransaction(tx => tx.runAsync("UPDATE businesses SET invoice_prefix='INV'"));
+  await check();
+  await db.inWriteTransaction(tx => tx.runAsync("UPDATE sync_server_records SET revision='1' WHERE table_name='journal_lines'"));
+  await expect(check()).rejects.toThrow();
+});

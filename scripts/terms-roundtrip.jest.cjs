@@ -33,7 +33,7 @@ const { postInvoice } = require('../src/services/invoiceService');
 const { postPayment } = require('../src/services/paymentService');
 const { createProductionPersistence } = require('../src/sync/productionPersistence');
 const projectUrl = 'https://sync-harness.invalid';
-const accountId = randomUUID(); const sessionId = randomUUID(); const registrationId = randomUUID();
+let accountId = randomUUID(); const sessionId = randomUUID(); const registrationId = randomUUID();
 const read = work => localDb.inReadTransaction(work);
 
 const sqlLiteral = value => `'${String(value).replaceAll("'","''")}'`;
@@ -54,17 +54,41 @@ function rpcSql(rpc,args) {
 }
 const psql=path.join(process.env.TERMS_BIN,'psql'),pgPort=process.env.TERMS_PORT,database='tradebase_test_terms',password=process.env.PGPASSWORD;
 let device,businessId;
+const replacement=process.env.TERMS_REPLACEMENT==='1';
+const subject=`fixture-${randomUUID()}`;
+const token=()=>`decode('${require('node:crypto').randomBytes(32).toString('hex')}','hex')`;
+const writer=token(), reader=token();
+let activeToken=writer;
+function issue(hash, initial) {
+  return query(`SET ROLE tradebase_session_api; SELECT account_id FROM tradebase_api.issue_enrollment_session(
+    '${subject}',${hash},clock_timestamp()+interval '10 minutes',${initial},null)`).split('\n').at(-1);
+}
+function runtime(expression){
+  return JSON.parse(query(`SET ROLE tradebase_runtime_api; SELECT coalesce(to_jsonb(${expression}),'null'::jsonb)`).split('\n').at(-1));
+}
+let rpcFailure;
 const receipts=new Map();
 async function callRpc(rpc,args){
  const claims={sub:accountId,role:'authenticated',session_id:sessionId,is_anonymous:false};
- const send=()=>JSON.parse(query(`SET request.jwt.claim.sub='${accountId}'; SET request.jwt.claim.role='authenticated'; SET request.jwt.claims=${sqlLiteral(JSON.stringify(claims))}; SET ROLE authenticated; SELECT coalesce((${rpcSql(rpc,args)})::text,'null')`).split('\n').at(-1));
+ const send=()=>replacement ? runtime(`tradebase_api.invoke_worker_rpc(${activeToken},${sqlLiteral('rpc/'+rpc)},${jsonArg(args)})`) : JSON.parse(query(`SET request.jwt.claim.sub='${accountId}'; SET request.jwt.claim.role='authenticated'; SET request.jwt.claims=${sqlLiteral(JSON.stringify(claims))}; SET ROLE authenticated; SELECT coalesce((${rpcSql(rpc,args)})::text,'null')`).split('\n').at(-1));
  const result=send();
- if(rpc==='sync_post_command') {expect(send()).toEqual(result); receipts.set(args.operation_id,result);}
+ if(rpc==='sync_post_command'||rpc==='sync_post_reserved_document_v1') {expect(send()).toEqual(result); receipts.set(args.operation_id,result);}
  return result;
 }
 afterAll(async()=>{await localDb.detachAccountDatabase();require('expo-sqlite').__cleanup();});
 test('financial terms roundtrip',async()=>{
+  if(replacement){
+    query('INSERT INTO app_private.worker_enrollment_readiness DEFAULT VALUES');
+    accountId=issue(writer,true);
+  }
   await localDb.detachAccountDatabase(); await localDb.openAccountDatabase(projectUrl,accountId);
+  if(replacement){
+    const operationId=randomUUID(),name='Loopback production slice';
+    businessId=await callRpc('create_business',{p_operation_id:operationId,p_name:name,p_currency_code:'PKR'});
+    await createBusiness({id:businessId,operationId,name});
+    expect(await callRpc('sync_pilot_enrollment_status_v1',{p_business_id:businessId,p_registration_id:registrationId,
+      p_initialization_operation_id:operationId})).toMatchObject({registrationAllowed:true});
+  } else {
   const s=await createBusiness({name:'Loopback production slice'}); businessId=s.id;
   // Synthetic native Auth/business entitlement fixture; no hosted project or credentials.
   query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
@@ -73,16 +97,25 @@ test('financial terms roundtrip',async()=>{
     insert into app_private.firebase_identities(project_id,subject,user_id) values('tradebase-5a52c','sync-harness-${accountId}',${sqlLiteral(accountId)}::uuid);
     insert into public.businesses(id,name,owner_user_id) values(${sqlLiteral(businessId)}::uuid,'Loopback production slice',${sqlLiteral(accountId)}::uuid);
     insert into public.business_members(business_id,user_id,role,active) values(${sqlLiteral(businessId)}::uuid,${sqlLiteral(accountId)}::uuid,'owner',true);`);
-  const registered=await callRpc('register_sync_device',{p_business_id:businessId,p_registration_id:registrationId,p_label:'local integration fixture'},new AbortController().signal);
+  }
+  const registered=await callRpc('register_sync_device',{p_business_id:businessId,p_registration_id:registrationId,p_label:'TradeBase financial pilot'},new AbortController().signal);
   device={deviceId:registered.deviceId,deviceGeneration:1};
-  await callRpc('approve_sync_device_transfer',{p_business_id:businessId,p_target_device_id:device.deviceId,p_expected_generation:Number(registered.generation),p_expected_frontier:Number(registered.frontier)},new AbortController().signal);
+  if(!replacement) await callRpc('approve_sync_device_transfer',{p_business_id:businessId,p_target_device_id:device.deviceId,p_expected_generation:Number(registered.generation),p_expected_frontier:Number(registered.frontier)},new AbortController().signal);
   await localDb.inWriteTransaction(tx=>tx.runAsync(`INSERT INTO sync_device_authority(business_id,account_id,project_url,device_id,generation,state,verified_at)
     VALUES(?,?,?,?,?,'active',?)`,businessId,accountId,projectUrl,device.deviceId,device.deviceGeneration,new Date().toISOString()));
 
   const accountScope={accountId,projectUrl}; const store=createOutboxStore(accountScope);
-  const adapter=createProductionAdapter({financialTermsV1:true,scope:accountScope,assertCurrent(){},eligibleBusinesses:async()=>[businessId],...createProductionPersistence(),request:(...args)=>callRpc(...args).catch(e=>{console.error(e.message.slice(0,500));throw e})});
+  const adapter=createProductionAdapter({financialTermsV1:true,scope:accountScope,assertCurrent(){},eligibleBusinesses:async()=>[businessId],...createProductionPersistence(),request:(...args)=>callRpc(...args).catch(e=>{rpcFailure??=e;throw e})});
   let now=Date.now(); const worker=()=>new SyncWorker(store,adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20});
 
+  if(replacement){
+    now=Date.now()+1000; await worker().run();
+ if(rpcFailure) throw rpcFailure;
+    expect(await read(tx=>tx.getAllAsync("select status,last_error_code from sync_outbox where status!='confirmed'"))).toEqual([]);
+    const ranges=require('../src/sync/documentNumberReservations').createDocumentNumberReservations(accountScope,callRpc);
+    await ranges.beginCutover(businessId);
+    await ranges.replenish(businessId,new AbortController().signal);
+  }
   const cash=await read(tx=>tx.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=? AND is_default=1',businessId));
   const unit=await read(tx=>tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1',businessId));
  const service=await createOrUpdateCatalogItem(businessId,{itemType:'service',name:'Service',unitId:unit.id,tracksInventory:false,retailPriceMinor:200});
@@ -95,11 +128,26 @@ test('financial terms roundtrip',async()=>{
  const cardId=randomUUID();
  await postPayment({...payment,operationId:cardId});
  now=Date.now()+1000; await worker().run();
+ if(rpcFailure) throw rpcFailure;
  expect(await read(tx=>tx.getAllAsync("select command_type,status,last_error_code from sync_outbox where status!='confirmed'"))).toEqual([]);
  const sale=receipts.get(base.operationId);
  await localDb.detachAccountDatabase();require('expo-sqlite').__installation(1);await localDb.openAccountDatabase(projectUrl,accountId);
  const scope={...accountScope,businessId,deviceId:device.deviceId,generation:1};
- const result=await require('../src/sync/snapshotRecovery').recoverSnapshot(scope,(args)=>callRpc('sync_snapshot',args),()=>{},new AbortController().signal);
+ const registration=randomUUID();
+ const snapshot=(request,id,cursor,limit)=>runtime(`tradebase_api.read_recovery_snapshot(${reader},'${businessId}','${registration}',
+   '${request}',${id?sqlLiteral(id):'null'},${sqlLiteral(cursor)},${limit})`);
+ let page;
+ if(replacement){
+   expect(issue(reader,false)).toBe(accountId);
+   const first=snapshot(randomUUID(),null,'0',1);
+   scope.deviceId=first.deviceId;
+   expect(scope.deviceId).not.toBe(device.deviceId);
+ }
+ const result=await require('../src/sync/snapshotRecovery').recoverSnapshot(scope,async args=>{
+   if(!replacement)return callRpc('sync_snapshot',args);
+   page=snapshot(args.p_request_id,args.p_snapshot_id,args.p_from_cursor,args.p_limit);
+   return page;
+ },()=>{},new AbortController().signal);
  if(!result.recovery?.projected) throw Error(JSON.stringify(result));
  expect(result.recovery.writable).toBe(false);
  await require('../src/sync/recoveredIdentities').recordRecoveredIdentities(scope,()=>{});
@@ -114,6 +162,38 @@ test('financial terms roundtrip',async()=>{
  const references=[['invoice',recovered.id],['customer',recovered.customer_id],['financial_account',card.financial_account_id]];
  for(const [type,id] of references) expect(await resolve(type,id)).toBe(id);
  await expect(postPayment({...payment,operationId:randomUUID(),partyId:recovered.customer_id,financialAccountId:card.financial_account_id,allocations:[{documentId:recovered.id,amountMinor:50}]})).rejects.toMatchObject({code:'WORKSPACE_RECOVERY_REQUIRED'});
+ if(replacement){
+   const proof={...scope,snapshotId:page.snapshotId,frontier:page.frontier};
+   await read(tx=>require('../src/sync/recoveryReadiness').assertRecoveredProjectionReady(tx,proof));
+   const operationId=randomUUID();
+   const replace=()=>runtime(`tradebase_api.replace_recovered_billing_device_v2(${reader},'${operationId}','${businessId}',
+     '${scope.deviceId}','${page.snapshotId}',1,${sqlLiteral(page.frontier)},'${device.deviceId}')`);
+   const lost=replace();
+   const envelope=replace();
+   expect(envelope).toEqual(lost);
+   expect(envelope).toMatchObject({schemaVersion:2,operationId,accountId,previousDeviceId:device.deviceId,
+     previousGeneration:'1',snapshotId:page.snapshotId});
+   const request={businessId,deviceId:scope.deviceId,snapshotId:page.snapshotId,confirmedPreviousDevice:device.deviceId,
+     expectedGeneration:scope.generation,expectedFrontier:page.frontier,operationId};
+   require('../src/sync/billingRecoveryReceipt').validateBillingRecoveryReceipt(request,envelope.receipt);
+   // Only the production activation path may install local authority and ranges.
+   activeToken=reader;
+   const nextPayment=randomUUID(),nextInvoice=randomUUID();
+   const item=await get('SELECT id FROM catalog_items WHERE business_id=? AND name=\'Service\'',businessId);
+   await postPayment({...payment,operationId:nextPayment,partyId:recovered.customer_id,financialAccountId:card.financial_account_id,
+     allocations:[{documentId:recovered.id,amountMinor:50}]});
+   await postInvoice({...base,operationId:nextInvoice,customerId:recovered.customer_id,
+     items:[{...base.items[0],catalogItemId:item.id}]});
+   now=Date.now()+1000;
+   await new SyncWorker(createOutboxStore(accountScope),adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20}).run();
+   if(rpcFailure) throw rpcFailure;
+   for(const id of [nextPayment,nextInvoice]){
+     expect(await get('SELECT status FROM sync_outbox WHERE operation_id=?',id)).toEqual({status:'confirmed'});
+   }
+   expect(query(`SELECT document_id FROM public.payment_allocations WHERE payment_id='${receipts.get(nextPayment).result.id}'`)).toBe(recovered.id);
+   expect(receipts.get(nextInvoice).numberClaim.reservationId).toBe(envelope.receipt.invoiceRange.reservationId);
+   return;
+ }
  // Never unlock a reader. Carry the recovered server IDs back to the authorized
  // original writer, whose local IDs differ, using only confirmed mappings.
  await localDb.detachAccountDatabase();require('expo-sqlite').__installation(0);await localDb.openAccountDatabase(projectUrl,accountId);
@@ -126,6 +206,7 @@ test('financial terms roundtrip',async()=>{
  await postPayment({...payment,operationId:followup,partyId:local[1],financialAccountId:local[2],allocations:[{documentId:local[0],amountMinor:50}]});
  now=Date.now()+1000;
  await new SyncWorker(createOutboxStore(accountScope),adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20}).run();
+   if(rpcFailure) throw rpcFailure;
  expect(await get('SELECT status FROM sync_outbox WHERE operation_id=?',followup)).toEqual({status:'confirmed'});
  expect(query(`SELECT document_id FROM public.payment_allocations WHERE payment_id='${receipts.get(followup).result.id}'`)).toBe(recovered.id);
 },60000);
