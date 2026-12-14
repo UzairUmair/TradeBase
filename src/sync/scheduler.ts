@@ -14,9 +14,18 @@ export class SyncScheduler {
     else this.trigger();
   }
   stop() { this.stopped = true; if (this.timer !== undefined) clearTimeout(this.timer); this.timer = undefined; }
+  private wakeAt = 0;
   private schedule(delay: number) {
-    if (this.stopped || !this.active || !this.connected || this.running || this.timer !== undefined) return;
-    this.timer = setTimeout(() => { this.timer = undefined; void this.run(); }, Math.min(2_147_483_647, Math.max(0, delay)));
+    if (this.stopped || !this.active || !this.connected || this.running) return;
+    const wait = Math.min(2_147_483_647, Math.max(0, delay));
+    const wakeAt = Date.now() + wait;
+    // New work can interrupt a long retry wait, but never postpone an earlier wake.
+    if (this.timer !== undefined) {
+      if (this.wakeAt <= wakeAt) return;
+      clearTimeout(this.timer);
+    }
+    this.wakeAt = wakeAt;
+    this.timer = setTimeout(() => { this.timer = undefined; void this.run(); }, wait);
   }
   private async run() {
     if (this.stopped || !this.active || !this.connected) return;

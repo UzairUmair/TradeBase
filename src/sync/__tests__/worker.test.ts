@@ -91,6 +91,26 @@ test('scheduler coalesces commit bursts, pauses on background and resumes withou
   expect(error).not.toHaveBeenCalled();
 });
 
+test('new commits wake before a distant retry without postponing a nearer retry', async () => {
+  const pump = jest.fn().mockResolvedValueOnce(60_000).mockResolvedValueOnce(500).mockResolvedValue(null);
+  const scheduler = new SyncScheduler(pump, jest.fn(), 50);
+  scheduler.trigger();
+  await jest.advanceTimersByTimeAsync(50);
+  scheduler.trigger();
+  await jest.advanceTimersByTimeAsync(49);
+  scheduler.trigger();
+  expect(pump).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(pump).toHaveBeenCalledTimes(2);
+  await jest.advanceTimersByTimeAsync(490);
+  scheduler.trigger();
+  await jest.advanceTimersByTimeAsync(10);
+  expect(pump).toHaveBeenCalledTimes(3);
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(pump).toHaveBeenCalledTimes(3);
+  scheduler.stop();
+});
+
 test('scheduler honours persisted retry time and events arriving during a flight', async () => {
   let finish!: (value: number | null) => void;
   const pump = jest.fn().mockImplementationOnce(() => new Promise(done => { finish = done; })).mockResolvedValueOnce(500).mockResolvedValue(null);
