@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Local activation — feature/sync-foundation through 65f8e55 (NO-GO)
+
+2748bc8 adds schema 15, immutable replacement intent, V2 validation, staged device proof and atomic receipt, authority, counters and ranges. 65f8e55 fixes the deferred journal check without runtime table grants. Native PostgreSQL 17 replacement harness passed after losing the response and reopening SQLite. The recovered writer confirmed a payment against a restored invoice and a new invoice using its reservation. Replaying activation preserved consumed counters. Synthetic auth and native storage substitutes; not live Neon or Android. Jest 717/717, Worker 15, SQLite 6, types, lint, web export and whitespace checks passed.
+
+Run scripts/terms-roundtrip.cjs with the PostgreSQL 17 bin directory and --replacement. The app still needs to connect explicit owner confirmation to the validated activation service, source the prior writer identity from authoritative evidence and publish only complete workspaces. No hosted changes or APK. Build 15 remains read-only. Existing untracked tools and screenshots preserved.
+
 ## 14 December — feature/sync-foundation through 8b7ee20 (NO-GO)
 
 678473c: private screenshot register and focused UI fixes. dbc9a18: disabled V2 Worker/client and restricted operation binding (PGlite replay and 15 Worker checks passed). 8b7ee20: read-only projection validation, 29 recovery tests. Native legacy round trip passed; --replacement failed BEFORE transfer on the first invoice: deferred financial_journal_complete cannot read journal_entries under tradebase_runtime_api. Production 18.7 catalog also reports an invoker trigger without runtime SELECT, not proof of live failure. No terms columns or replacement functions on production. No deployment; Build 15 unchanged.
