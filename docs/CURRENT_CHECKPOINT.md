@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## 14 December — feature/sync-foundation through 8b7ee20 (NO-GO)
+
+678473c: private screenshot register and focused UI fixes. dbc9a18: disabled V2 Worker/client and restricted operation binding (PGlite replay and 15 Worker checks passed). 8b7ee20: read-only projection validation, 29 recovery tests. Native legacy round trip passed; --replacement failed BEFORE transfer on the first invoice: deferred financial_journal_complete cannot read journal_entries under tradebase_runtime_api. Production 18.7 catalog also reports an invoker trigger without runtime SELECT, not proof of live failure. No terms columns or replacement functions on production. No deployment; Build 15 unchanged.
+
+Reproduce with scripts/terms-roundtrip.cjs and the PostgreSQL 17 bin directory plus --replacement. Rehearse a narrowly scoped deferred integrity check without broad table access. SQLite activation, migration, backup and validator edits were denied, not applied; no writer enabled. Only the authenticated V2 transport exists on the client. Recovered billing and native concurrency unverified.
+
 ## 14 December — feature/sync-foundation through f569988 (NO-GO)
 
 5d1e7fe: native disposable PostgreSQL 17 through 042 + terms, synthetic auth. Run node scripts/terms-roundtrip.cjs with the absolute PostgreSQL bin directory. Real posting, receipt replay and clean SQLite projection passed after accepting server-derived child and walk-in IDs. Only the original writer posted the next payment. Reader returned WORKSPACE_RECOVERY_REQUIRED. 91e9338 gives eligible businesses turns across batches. f569988 adds disabled Worker route, session-scoped SQL wrapper and receipt validation, not activation. Local PGlite replay/rollback passed. Jest 704 passed; 28 recovery tests rerun after fixture changes. Worker 14, SQLite 6, TypeScript, lint and web export passed; export scan found no privileged key markers. Build 15 remains unchanged. See QA_REPORT.md for read-only production checks. No deployment. Existing untracked tools and evidence preserved.
