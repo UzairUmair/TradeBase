@@ -162,7 +162,8 @@ test('archived business cannot open; restore requires confirmation and preserves
   mockSession.businesses = [lifecycleBusiness({ role: 'admin', archivedAt: '2026-12-07', localAvailable: false })];
   mockArchiveBusiness.mockRejectedValue(new Error('private-provider-body'));
   await act(async () => root.render(React.createElement(MyBusinessesScreen)));
-  expect(button('openBusiness').disabled).toBe(true);
+  expect(button('openBusiness')).toBeUndefined();
+  expect(button('openCloudHistory')).toBeUndefined();
   await click('restoreBusiness');
   expect(mockArchiveBusiness).not.toHaveBeenCalled();
   await fill('lifecycleReason', 'Reopened'); await click('confirmRestore');

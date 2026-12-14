@@ -1,5 +1,11 @@
 # QA report
 
+## 14 December — production preflight and Build 15 repeat
+
+Read-only CLI checks confirmed production/tradebase_live (PostgreSQL 18.7), Worker version 78db5876-b591-496a-a1cd-73df634a79c1 and TRADEBASE_FILES / tradebase-pilot-files. The database lacks the two financial terms columns and private billing replacement function. All eight terms patch anchors matched once and both receipt collector anchors were present. This is not full definition, permissions, recovery point or deployment acceptance. No hosted writes.
+
+Build 15, emulator-5562: Android reported cold launch 37,503 ms, wait 55,476 ms, PSS 138,298 KiB. Phone and System UI ANRs, high system load; not a settled baseline. Bringing the existing task forward took 280 ms wait (UNKNOWN launch state, not a warm launch). Web preview rendered English and switched to Urdu at 320 px but reported account access unavailable. No claim of installed acceptance for ffe5116. Screenshots(1).zip was unavailable. Route classifications and 23 snapshot families are source inventories only.
+
 ## 14 December 2026 — recovery checkpoint, NO-GO
 
 - CLOUD-01 (P1, scheduler, c826b8b): arm a long delayed retry then commit eligible work. The timer blocked the new wake (one pump instead of two). Earliest-deadline scheduling in 6f41012 passed the worker regression. Not installed.
