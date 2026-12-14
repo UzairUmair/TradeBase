@@ -18,6 +18,16 @@ function text(row: Row, key: string, empty = true): string {
   if (typeof value !== 'string' || (!empty && !value.trim())) return unsupported(`missing_text:${key}`);
   return value;
 }
+// PostgreSQL financial child operations are MD5 digests cast to uuid (migration
+// 005), as is the walk-in customer. Other entity and scope IDs stay strict.
+function derivedUuid(row: Row, key: 'operation_id' | 'id' = 'operation_id'): string {
+  const value = text(row, key, false);
+  if (UUID.test(value)) return value;
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value) || value === '00000000-0000-0000-0000-000000000000') {
+    unsupported('invalid_uuid:' + key);
+  }
+  return value;
+}
 function id(row: Row, key = 'id'): string { const value = text(row, key, false); if (!UUID.test(value)) unsupported(`invalid_uuid:${key}`); return value; }
 function integer(row: Row, key: string, min = 0): number {
   const value = row[key];
@@ -87,9 +97,10 @@ function planTradeDocuments(
     if ((kind !== 'invoice' && kind !== 'purchase') || row.state !== 'posted' || row.snapshot_status !== 'captured' ||
       row.original_id !== null || row.party_type !== (kind === 'invoice' ? 'customer' : 'supplier')) return unsupported('unsupported_projection:financial_documents');
     const purchase = kind === 'purchase';
-    const document = id(row), operation = id(row, 'operation_id');
-    const party = id(row, 'party_id'), warehouse = id(row, 'warehouse_id');
+    const document = id(row), operation = purchase ? id(row, 'operation_id') : derivedUuid(row);
+    const party = text(row, 'party_id', false), warehouse = id(row, 'warehouse_id');
     const walkIn = !purchase && customers.get(party)?.is_walk_in === true;
+    if (!walkIn) id(row, 'party_id');
     const lines = items.get(document) ?? unsupported('missing_invoice_lines');
     if (!(purchase ? suppliers : customers).has(party) || !warehouses.has(warehouse) || documents.has(operation)) {
       unsupported('invalid_invoice_projection_references');
@@ -161,7 +172,7 @@ function projectStock(
   const byOperation = new Map<string, StockEffect>();
   const positions = new Map<string, StockEffect & { updated: string }>();
   for (const row of rows('stock_movements')) {
-    const operation = id(row, 'operation_id'), item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
+    const operation = derivedUuid(row), item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
     const document = documents.get(operation) ?? unsupported('unsupported_stock_operation');
     const quantity = integer(row, 'quantity_delta_milli', -Number.MAX_SAFE_INTEGER), value = integer(row, 'value_delta_minor', -Number.MAX_SAFE_INTEGER);
     const movementDate = date(row, 'transaction_date');
@@ -227,8 +238,9 @@ function projectPayments(
     if (!partyType || row.party_type !== partyType || row.opening_id !== null || row.snapshot_status !== 'captured') {
       return unsupported('unsupported_projection:payments');
     }
-    const operation = id(row, 'operation_id'), payment = id(row), party = id(row, 'party_id'), account = id(row, 'financial_account_id');
+    const operation = partyType === 'supplier' ? id(row, 'operation_id') : derivedUuid(row), payment = id(row), party = text(row, 'party_id', false), account = id(row, 'financial_account_id');
     const walkIn = partyType === 'customer' && walkInCustomers.has(party);
+    if (!walkIn) id(row, 'party_id');
     if (payments.has(operation) || documents.has(operation) || !accounts.has(account) || !parties[partyType].has(party)) unsupported('payment_projection_references');
     const transactionDate = date(row, 'transaction_date'), amount = integer(row, 'amount_minor', 1);
     const journal = journalDates.get(operation) ?? unsupported('missing_payment_journal');
@@ -354,7 +366,7 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   }
   const plan: Insert[] = [{ table: 'businesses', row: businessRow, keys: ['id'] }];
   const add = (table: string, row: Record<string, Value>, keys = ['id']) => plan.push({ table, row, keys });
-  const walkInCustomers = new Set(rows('customers').filter(row => row.is_walk_in === true).map(row => id(row)));
+  const walkInCustomers = new Set(rows('customers').filter(row => row.is_walk_in === true).map(row => derivedUuid(row, 'id')));
   if (walkInCustomers.size > 1) unsupported('multiple_walk_in_customers');
   for (const [table, columns] of Object.entries(MASTER_COLUMNS)) for (const row of rows(table)) {
     // Local units have no archive field. Silently making an archived unit usable
@@ -401,8 +413,8 @@ function planProjection(scope: DownloadScope, staged: StagedRow[]): Insert[] {
   }
   const operationIds = new Set<string>();
   for (const row of rows('journal_entries')) {
-    const journalId = id(row), operationId = id(row, 'operation_id');
     const command = text(row, 'source_type');
+    const journalId = id(row), operationId = command === 'invoice' || command === 'receipt' ? derivedUuid(row) : id(row, 'operation_id');
     const document = documents.get(operationId);
     const payment = payments.get(operationId);
     if (row.state !== 'posted' || row.reversal_of_id !== null || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');

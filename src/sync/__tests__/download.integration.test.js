@@ -193,10 +193,12 @@ test.each([
   const fixture = capitalSnapshot();
   const business_id = scope.businessId;
   const date = '2026-12-08';
-  const customer = uuid(), warehouse = uuid(), service = uuid(), unit = uuid();
-  const document = uuid(), operation = uuid(), journal = uuid();
+  // Migration 005 casts MD5 to PostgreSQL uuid without RFC version/variant bits.
+  const child = () => walkIn ? uuid().replace(/-4...-..../, '-fc12-0101') : uuid();
+  const customer = child(), warehouse = uuid(), service = uuid(), unit = uuid();
+  const document = uuid(), operation = child(), journal = uuid();
   const supplier = uuid(), product = uuid(), purchase = uuid(), purchaseOp = uuid(), purchaseJournal = uuid();
-  const receipt = uuid(), receiptOp = uuid(), receiptJournal = uuid();
+  const receipt = uuid(), receiptOp = child(), receiptJournal = uuid();
   const received = walkIn ? 1050 : 450;
   const rows = [
     ...fixture.changes,
