@@ -2,7 +2,7 @@
 
 ## 14 December 2026 — feature/sync-foundation
 
-Scheduler 6f41012 pushed after reproducing a delayed upload wake. Schema 14 provenance, backup upgrade, historical field projection and additive billing receipt checks are development work, not installed or deployed. See [QA report](QA_REPORT.md) for Build 15 and test boundaries. No change to reader quotas, release gates or owner data. NO-GO.
+Published through 7b9f398 (receipt constraints), including eac6499 (SQLite recovery) and 6f41012 (delayed upload wake). 652 Jest tests, TypeScript and Expo lint passed. Six SQLite checks and ten Worker tests passed; local PGlite exercised enrollment, retry, grants and immutable receipts. Apply billing-recovery-receipts.sql after billing-recovery.sql in disposable rehearsals. No native PostgreSQL concurrency evidence. Schema 14 provenance, backup upgrade, historical field projection and additive billing receipt checks are development work, not installed or deployed. See [QA report](QA_REPORT.md) for Build 15 and test boundaries. No change to reader quotas, release gates or owner data. NO-GO.
 
 Before enabling writes, verify authoritative payment method and due-date retention end to end, reconcile missing historical evidence, complete family projection and validate both number ranges with a retryable authenticated transfer. Verify live Neon target before any deployment. The owner's missing invoice needs original-phone diagnostics and a scoped hosted check. Existing untracked tools and screenshots remain outside the commits.
 
