@@ -26,8 +26,8 @@ export function loadPilotDevices(scope: SyncScope, workspaceGeneration: number, 
     }
     const rows = await db.getAllAsync<{ business_id: string; device_id: string; generation: number; operation_id: string;
       initialized: number; has_initial_ranges: number }>(
-      `SELECT d.business_id,d.device_id,d.generation,i.operation_id,
-          i.status='confirmed' AND i.server_receipt_json IS NOT NULL AS initialized,
+      `SELECT d.business_id,d.device_id,d.generation,coalesce(h.operation_id,i.operation_id) AS operation_id,
+          h.operation_id IS NOT NULL OR (i.status='confirmed' AND i.server_receipt_json IS NOT NULL) AS initialized,
           a.verified=1 AND (SELECT count(DISTINCT r.document_type)
             FROM sync_document_number_reservations r
             WHERE r.business_id=d.business_id AND r.device_id=d.device_id
@@ -35,7 +35,15 @@ export function loadPilotDevices(scope: SyncScope, workspaceGeneration: number, 
         FROM sync_device_authority d
         JOIN sync_document_number_authority a USING (business_id,account_id,project_url)
         JOIN businesses b ON b.id=d.business_id AND b.archived_at IS NULL
-        JOIN sync_outbox i ON i.local_sequence=(
+        LEFT JOIN sync_billing_activation h ON h.business_id=d.business_id AND h.account_id=d.account_id
+          AND h.project_url=d.project_url AND h.installation_id=(SELECT installation_id FROM sync_installation WHERE singleton=1)
+          AND json_extract(h.receipt_json,'$.schemaVersion')=2 AND json_extract(h.receipt_json,'$.operationId')=h.operation_id
+          AND json_extract(h.receipt_json,'$.accountId')=d.account_id AND json_extract(h.receipt_json,'$.receipt.businessId')=d.business_id
+          AND json_extract(h.receipt_json,'$.receipt.deviceId')=d.device_id
+          AND json_extract(h.receipt_json,'$.receipt.generation')=CAST(d.generation AS TEXT)
+          AND EXISTS (SELECT 1 FROM sync_recovery_state s WHERE s.business_id=d.business_id AND s.project_url=d.project_url
+            AND s.account_id=d.account_id AND s.state='ready' AND s.snapshot_id=json_extract(h.receipt_json,'$.snapshotId'))
+        LEFT JOIN sync_outbox i ON i.local_sequence=(
           SELECT p.local_sequence FROM sync_outbox p WHERE p.business_id=d.business_id AND p.parent_operation_id IS NULL
           ORDER BY p.local_sequence LIMIT 1
         ) AND i.command_type='business.create' AND i.account_id=d.account_id AND i.project_url=d.project_url

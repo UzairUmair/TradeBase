@@ -68,3 +68,24 @@ export function validateBillingRecoveryReceipt(request: Replacement, value: unkn
   requireIntegrity(invoiceRange.reservationId !== purchaseRange.reservationId && invoiceRange.nextUnreserved === purchaseRange.firstNumber);
   return Object.freeze({ ...scope, frontier: expectedFrontier, invoiceRange, purchaseRange });
 }
+
+export type BillingReplacement = Replacement & { readonly operationId: string; readonly accountId: string };
+
+export function assertBillingReplacement(input: BillingReplacement) {
+  const { accountId, operationId, businessId, deviceId, snapshotId, confirmedPreviousDevice, expectedGeneration, expectedFrontier } = input;
+  requireIntegrity([accountId, operationId, businessId, deviceId, snapshotId, confirmedPreviousDevice].every(uuid) &&
+    deviceId !== confirmedPreviousDevice && Number.isSafeInteger(expectedGeneration) && expectedGeneration > 0 &&
+    expectedGeneration < Number.MAX_SAFE_INTEGER && typeof expectedFrontier === 'string' && expectedFrontier !== '0');
+  try { decimalCursor(expectedFrontier); } catch { throw new SyncFailure('integrity'); }
+}
+
+export function validateBillingRecoveryReceiptV2(input: BillingReplacement, value: unknown) {
+  assertBillingReplacement(input);
+  const row = fields(value, ['schemaVersion', 'operationId', 'accountId', 'snapshotId', 'previousDeviceId', 'previousGeneration', 'receipt']);
+  const { accountId, operationId, snapshotId, confirmedPreviousDevice: previousDeviceId } = input;
+  const previousGeneration = String(input.expectedGeneration);
+  requireIntegrity(row.schemaVersion === 2 && row.operationId === operationId && row.accountId === accountId &&
+    row.snapshotId === snapshotId && row.previousDeviceId === previousDeviceId && row.previousGeneration === previousGeneration);
+  return Object.freeze({ schemaVersion: 2 as const, operationId, accountId, snapshotId, previousDeviceId, previousGeneration,
+    receipt: validateBillingRecoveryReceipt(input, row.receipt) });
+}

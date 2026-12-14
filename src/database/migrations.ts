@@ -961,4 +961,28 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 15,
+    name: 'billing_activation_journal',
+    sql: `
+      CREATE TABLE sync_billing_activation (
+        business_id TEXT PRIMARY KEY NOT NULL REFERENCES businesses(id),
+        project_url TEXT NOT NULL, account_id TEXT NOT NULL, installation_id TEXT NOT NULL,
+        operation_id TEXT UNIQUE NOT NULL, request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+        receipt_json TEXT CHECK(receipt_json IS NULL OR json_valid(receipt_json))
+      );
+      CREATE TRIGGER billing_intent_locked BEFORE UPDATE ON sync_billing_activation
+        WHEN OLD.receipt_json IS NOT NULL OR NEW.receipt_json IS NULL OR
+          NEW.business_id<>OLD.business_id OR NEW.project_url<>OLD.project_url OR
+          NEW.account_id<>OLD.account_id OR NEW.installation_id<>OLD.installation_id OR
+          NEW.operation_id<>OLD.operation_id OR NEW.request_json<>OLD.request_json
+        BEGIN SELECT RAISE(ABORT,'Immutable billing activation'); END;
+      CREATE TRIGGER billing_intent_retained BEFORE DELETE ON sync_billing_activation
+        BEGIN SELECT RAISE(ABORT,'Retain billing activation'); END;
+      CREATE TRIGGER billing_intent_insert BEFORE INSERT ON sync_billing_activation
+        WHEN NEW.receipt_json IS NOT NULL OR EXISTS(SELECT 1 FROM sync_billing_activation
+          WHERE business_id=NEW.business_id OR operation_id=NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT,'Invalid billing intent'); END;
+    `,
+  },
 ];

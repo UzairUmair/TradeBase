@@ -44,7 +44,7 @@ export function createPilotDeviceProof(
       check();
       const { accountId, projectUrl } = scope;
       const { businessId, deviceId, generation } = device;
-      if (Platform.OS === 'web' || generation !== 1 || ![accountId, businessId, deviceId].every(id => uuid.test(id))) {
+      if (Platform.OS === 'web' || !Number.isSafeInteger(generation) || generation < 1 || ![accountId, businessId, deviceId].every(id => uuid.test(id))) {
         throw new SyncFailure('authorization');
       }
       const storageId = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,

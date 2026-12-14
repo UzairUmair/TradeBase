@@ -49,10 +49,14 @@ export async function assertSyncHistoryPreserved(current: Database, source: Data
       AND NOT EXISTS (
         SELECT 1 FROM sync_business_state g WHERE g.business_id=r.business_id
           AND g.account_id=r.account_id AND g.project_url=r.project_url
+      ) AND NOT EXISTS (
+        SELECT 1 FROM sync_billing_activation a WHERE a.business_id=r.business_id
+          AND a.account_id=r.account_id AND a.project_url=r.project_url AND r.state='ready'
+          AND a.receipt_json IS NOT NULL AND json_extract(a.receipt_json,'$.snapshotId')=r.snapshot_id
       ) LIMIT 1`)) throw new Error('This backup is missing the write restriction for a recovered business.');
   // A portable archive cannot transfer billing authority or rewind its
   // cursor. Compare both ways, including when restoring to an empty device.
-  for (const table of ['sync_recovered_identities', 'sync_device_authority', 'sync_document_number_authority', 'sync_document_number_reservations', 'sync_document_number_claims']) {
+  for (const table of ['sync_billing_activation', 'sync_recovered_identities', 'sync_device_authority', 'sync_document_number_authority', 'sync_document_number_reservations', 'sync_document_number_claims']) {
     const currentRows = new Set((await current.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${table}`)).map(canonicalJson));
     const sourceRows = new Set((await source.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${table}`)).map(canonicalJson));
     if (currentRows.size !== sourceRows.size || [...currentRows].some(row => !sourceRows.has(row))) {

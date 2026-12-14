@@ -25,7 +25,12 @@ jest.mock('expo-sqlite', () => {
     __cleanup: () => { handles.forEach(handle => { if (handle.isOpen) handle.close(); }); fs.rmSync(directory, { recursive: true }); },
   };
 });
+jest.mock('expo-secure-store', () => {
+  const keys = new Map();
+  return { getItemAsync: async key => keys.get(key) ?? null, setItemAsync: async (key, value) => keys.set(key, value) };
+});
 jest.mock('expo-crypto', () => ({
+  getRandomBytesAsync: async n => jest.requireActual('node:crypto').randomBytes(n),
   randomUUID: () => jest.requireActual('node:crypto').randomUUID(),
   CryptoDigestAlgorithm: { SHA256: 'sha256' },
   digestStringAsync: async (_, value) => jest.requireActual('node:crypto').createHash('sha256').update(value).digest('hex'),
@@ -724,8 +729,7 @@ test('an offline business default survives reopen, replays safely and restores t
   } finally { stopWatch(); await db.detachAccountDatabase(); sqlite.__useInstallation(1); }
 });
 
-test('handoff readiness rechecks staged evidence and real rows without opening the gate', async () => {
-  const { assertRecoveredProjectionReady } = require('../recoveryReadiness');
+async function handoffFixture() {
   const { changes, accountId } = capitalSnapshot();
   const business_id = scope.businessId, warehouse = uuid();
   changes.push(['warehouses', { id: warehouse, business_id, name: 'Primary', address: '', city: '', is_default: true, created_at: now, archived_at: null }]);
@@ -742,6 +746,12 @@ test('handoff readiness rechecks staged evidence and real rows without opening t
   records.push({ ordinal: String(records.length + 1), table: 'business_members', key, row: { ...key, role: 'owner', active: true }, deleted: false });
   const fixture = snapshotTransport(records);
   await fixture.deliver().recoverBusinessSnapshot(scope, new AbortController().signal);
+  return fixture;
+}
+
+test('handoff readiness rechecks staged evidence and real rows without opening the gate', async () => {
+  const { assertRecoveredProjectionReady } = require('../recoveryReadiness');
+  const fixture = await handoffFixture();
   const check = (override = {}) => read(tx => assertRecoveredProjectionReady(tx, {
     ...scope, snapshotId: fixture.snapshotId, frontier: fixture.frontier, ...override,
   }));
@@ -769,4 +779,66 @@ test('handoff readiness rechecks staged evidence and real rows without opening t
   await check();
   await db.inWriteTransaction(tx => tx.runAsync("UPDATE sync_server_records SET revision='1' WHERE table_name='journal_lines'"));
   await expect(check()).rejects.toThrow();
+});
+
+test('billing activation retains intent across loss, checks possession and rolls back partial installation', async () => {
+  const { activateRecoveredBilling } = require('../billingActivation');
+  const { snapshotId, frontier } = await handoffFixture();
+  const { accountId, businessId, deviceId } = scope;
+  const input = { accountId, businessId, deviceId, snapshotId, operationId: uuid(), confirmedPreviousDevice: uuid(),
+    expectedGeneration: 1, expectedFrontier: frontier };
+  const base = { schemaVersion: 1, businessId, deviceId, generation: '2' };
+  const envelope = { schemaVersion: 2, accountId, operationId: input.operationId, snapshotId,
+    previousGeneration: '1', previousDeviceId: input.confirmedPreviousDevice, receipt: { ...base, frontier,
+      invoiceRange: { ...base, documentType: 'invoice', reservationId: uuid(), prefix: 'INV', width: 6, firstNumber: '1', nextUnreserved: '65' },
+      purchaseRange: { ...base, documentType: 'purchase', reservationId: uuid(), prefix: 'PUR', width: 6, firstNumber: '65', nextUnreserved: '129' } } };
+  const reply = value => ({ ok: true, headers: { get: name => name === 'content-type' ? 'application/json' : null },
+    body: new (require('node:stream/web').ReadableStream)({ start(c) { c.enqueue(Buffer.from(JSON.stringify(value))); c.close(); } }) });
+  const get = sql => read(tx => tx.getFirstAsync(sql));
+  let calls = 0, key;
+  const auth = {
+    assertAccount() {}, preparePilotSession: async () => 1, assertBillingSession() {},
+    async requestBillingReplacement(_, request) {
+      const saved = await get('SELECT request_json FROM sync_billing_activation');
+      expect(JSON.parse(saved.request_json)).toEqual(request);
+      if (++calls === 1) throw new Error('response lost');
+      return reply(calls === 2 ? { ...envelope, operationId: uuid() } : envelope);
+    },
+    async requestSyncRpc(_, rpc, args) {
+      expect(rpc).toBe('sync_pilot_enroll_device_proof_v1');
+      expect(args.p_device_generation).toBe(2);
+      key ??= args.p_key_hex;
+      expect(args.p_key_hex).toBe(key);
+      return reply({ ...base, accountId, bound: calls > 3 });
+    },
+  };
+  const run = (override = {}) => activateRecoveredBilling(auth, { userId: accountId, url: scope.projectUrl, revision: 1 },
+    { ...input, ...override }, new AbortController().signal);
+  await expect(run()).rejects.toThrow('response lost');
+  await expect(run({ operationId: uuid() })).rejects.toThrow();
+  expect(calls).toBe(1);
+  await expect(run()).rejects.toThrow();
+  expect(key).toBeUndefined();
+  await expect(run()).rejects.toThrow();
+  expect(key).toMatch(/^[a-f0-9]{64}$/);
+  await db.inWriteTransaction(tx => tx.execAsync(`CREATE TRIGGER interrupt BEFORE DELETE ON sync_business_state
+    BEGIN SELECT RAISE(ABORT,'interrupted'); END;`));
+  await expect(run()).rejects.toThrow('interrupted');
+  expect(await get('SELECT receipt_json FROM sync_billing_activation')).toEqual({ receipt_json: null });
+  expect(await get('SELECT state FROM sync_business_state')).toEqual({ state: 'gated' });
+  expect(await get('SELECT * FROM sync_document_number_reservations')).toBeFalsy();
+  expect(await get('SELECT * FROM sync_device_authority')).toBeFalsy();
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER interrupt'));
+  expect(await require('../billingActivation').resumeRecoveredBilling(auth, { userId: accountId, url: scope.projectUrl, revision: 1 },
+    businessId, new AbortController().signal)).toEqual(envelope);
+  expect(await run()).toEqual(envelope);
+  expect(calls).toBe(5);
+  expect(await get('SELECT * FROM sync_business_state')).toBeFalsy();
+  expect(await get('SELECT generation,state FROM sync_device_authority')).toEqual({ generation: 2, state: 'active' });
+  const { loadPilotDevices } = require('../pilotEligibility');
+  const member = { id: businessId, localAvailable: true, role: 'owner' };
+  const discover = role => loadPilotDevices(scope, db.getAccountScope().generation, [{ ...member, role }]);
+  expect(await discover('owner')).toMatchObject([{ businessId, generation: 2, initialized: true, hasInitialRanges: true }]);
+  expect(await discover('viewer')).toEqual([]);
+  expect(await get('SELECT count(*) AS n FROM sync_document_number_reservations WHERE next_number=first_number')).toEqual({ n: 2 });
 });

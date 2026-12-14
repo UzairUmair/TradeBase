@@ -600,6 +600,10 @@ export class CloudAuthClient {
     this.assertAccount(scope);
     return this.sessionRevision;
   }
+  assertBillingSession(scope: CloudAccountScope, revision: number) {
+    this.assertAccount(scope);
+    if (this.sessionRevision !== revision || this.session!.expires <= Date.now()) throw new Error('Billing session changed.');
+  }
   /** Fixed versioned RPC boundary; never accepts a caller-controlled REST path. */
   async requestSyncRpc(scope: CloudAccountScope, rpc: typeof syncRpcs[number], input: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
     if (!syncRpcs.includes(rpc)) throw new Error('Invalid synchronization RPC.');
