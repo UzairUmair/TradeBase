@@ -50,6 +50,28 @@ command is retained; its provisional effects are not silently undone. A complete
 explicit conflict/reconciliation workflow remains an engineering gap. Reports are
 not certified as shared authoritative cloud reports by this change.
 
+## Snapshot recovery matrix (December 14, 2026)
+
+**Projected does not mean writable.** `src/sync/download.ts` (`DOWNLOAD_TABLES`, `pinSnapshot`) requires exactly these 23 table names, even for empty families. `src/sync/snapshotRecovery.ts` checks the page frontier before staging. The matrix describes the SQLite plan in `src/sync/recovery.ts`, not command delivery or hosted acceptance. A rejected row blocks the plan; it is not silently dropped.
+
+| Raw snapshot tables | Fields recovered or derived | Limits and blockers |
+| --- | --- | --- |
+| `businesses`, `business_settings` | ID, name, currency, timestamps, archive, version; profile contact, registration, locale, fiscal and logo fields; invoice prefix, notes, terms and default tax. Stores canonical settings JSON including warehouse/account defaults, negative stock, payment default and purchase prefix. | One business; profile name/currency must agree. Unknown settings, invalid purchase prefix or tax outside 0–10,000 bps block. Prefixes are not sequence state. |
+| `business_members` | Staged evidence only; no local membership insert. | Does not reconcile cloud identity or confer write authority. |
+| `categories`, `units`, `warehouses` | Category name/kind and timestamps; unit name/short name; warehouse name, address, city, default flag and creation time. Category and warehouse archive retained. | Archived units block rather than become active. |
+| `customers`, `suppliers` | Code, name, contact, phone, email, address, city, notes, category, timestamps, archive and version; customer credit limit/days or supplier payment terms. | At most one walk-in customer; used for linkage, not inserted as a named customer. |
+| `catalog_items`, `catalog_variant_links` | Kind → item type, unit, SKU (null → empty), barcode, name, description, category, image URI, purchase/retail/wholesale/minimum prices, tax, tracking, low-stock threshold, version and timestamps; parent, child, label and creation time. | URI is not file recovery. Captured line kind and product tracking must agree with catalog. |
+| `ledger_accounts`, `financial_accounts` | Known ledger key → derived chart ID, code, type and normal side. Financial ID, name, type, timestamps and archive; business currency, derived account ledger and default from setting. | Unique recognized keys; cash/bank/wallet require the cash ledger. |
+| `accounting_periods` | Date bounds, status, reason, actor UUID → authority name, created/updated/closed/reopened times. | Closed or reopened only; missing history, inconsistent chronology or overlapping periods block. |
+| `financial_documents` | Posted captured invoice/purchase → finalized header with operation, number, party, warehouse, transaction date, nullable due date, gross → local subtotal, item discount, tax, total and capture time. | Missing due date stays null, not proof of historical terms. No original link, document discount, shipping, charges or charge tax. Returns, including in-scope sales returns, are not projected. |
+| `financial_document_items` | Captured item identity, quantity, unit price/cost, discount and tax amounts; checks gross, taxable subtotal, total and inventory cost against document effects. | No original line, restock, document discount or landed charges. Purchases require tracked products, exclusive tax and cost equal to line total. Missing/orphan lines or inconsistent sums block. |
+| `payments`, `payment_allocations` | Captured receipt or supplier payment: number, operation, direction, party, account, actual method, date, amount, journal creation time; allocation links to invoice/purchase and amount. Walk-in maps to other/null. | No opening link. Missing/invalid tender blocks; never infer from defaults. Reject wrong party/kind, over-allocation or incomplete walk-in settlement. |
+| `stock_movements`, `stock_balances` | Operation, item, warehouse, signed quantity/value effects and resulting item/warehouse positions. | Must reconcile to projected trades and balances; standalone stock operations and residual value at zero quantity block. |
+| `journal_entries`, `journal_lines` | Entry number, operation, date, source, creation time, mapped accounts, debit/credit and party links; walk-in links cleared, memo empty. Imports completed operations, not original command receipts. | Posted, non-reversal trades/payments with matching effects or two-line owner contribution/withdrawal against cash and equity. Missing, orphaned or unbalanced entries block. |
+| `financial_corrections`, `attachment_metadata` | Raw staging only; neither has a projector. | Any rows cause `unsupported_projection:<table>`. No correction replay or private file hydration. |
+
+`createBusinessRecovery` requires a completed scoped download, matching device generation and checkpoint at the snapshot cursor. An advanced incremental cursor is not a consistent snapshot. Pending local operations block projection. `verifyPlan` checks planned fields and counts, foreign keys and posted journal balance; a failed new projection rolls back. Even a verified plan retains `full_financial_document_projection_required`, `server_document_sequences_required` and `cloud_identity_reconciliation_required`. Neither document numbers nor membership evidence clears these gates: `ready` and `writable` remain false.
+
 ## Isolated adapter acceptance subset
 
 The original loopback fixture exercised synthetic business initialization, customer and
