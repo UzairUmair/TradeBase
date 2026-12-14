@@ -1,5 +1,13 @@
 # QA report
 
+## 14 December 2026 — recovery checkpoint, NO-GO
+
+- CLOUD-01 (P1, scheduler, c826b8b): arm a long delayed retry then commit eligible work. The timer blocked the new wake (one pump instead of two). Earliest-deadline scheduling in 6f41012 passed the worker regression. Not installed.
+- RECOVERY-01 (P0, financial projection): distinct due dates and tender were replaced by transaction date and `other`. Synthetic SQLite tests now retain explicit values and reject an unknown tender. Older payments without evidence remain a blocker; do not infer cash from account type.
+- RECOVERY-02 (P1, identity): a recovered UUID lacked a confirmed local operation. Schema 14 separates snapshot provenance from receipts. Local lookup is not proof of successful hosted posting. Three backup upgrade tests initially failed; the corrected suite passed (650 tests, 52 suites).
+- PERFORMANCE-01 (investigation, not an attributed app crash): emulator-5562, Android 16/API 36, 420×860 override, 160 dpi. Build 15 installed SHA-256 matched b100891f37b458e350849e75cf5d41e59aca154f3c7ec1962a29dc9aaa3222a9. First successful cold launch after boot took 14,887 ms; PSS 148,479 KiB. Android logged ANRs for System UI and four Google processes, none for TradeBase in that sample. Choosing Wait and opening cloud history displayed a synthetic customer and the view-only notice. No writable acceptance.
+- Worker tradebase-pilot deployment lookup: 78db5876-b591-496a-a1cd-73df634a79c1 at 100%. No live Neon inspection, hosted mutation, owner invoice finding, R2 acceptance or new APK in this checkpoint. Device A/B and full screen acceptance remain outstanding.
+
 ## Verified in this workspace
 
 - TypeScript: `npx tsc --noEmit` passed.

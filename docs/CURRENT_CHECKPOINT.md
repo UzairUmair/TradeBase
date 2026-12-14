@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## 14 December 2026 — feature/sync-foundation
+
+Scheduler 6f41012 pushed after reproducing a delayed upload wake. Schema 14 provenance, backup upgrade, historical field projection and additive billing receipt checks are development work, not installed or deployed. See [QA report](QA_REPORT.md) for Build 15 and test boundaries. No change to reader quotas, release gates or owner data. NO-GO.
+
+Before enabling writes, verify authoritative payment method and due-date retention end to end, reconcile missing historical evidence, complete family projection and validate both number ranges with a retryable authenticated transfer. Verify live Neon target before any deployment. The owner's missing invoice needs original-phone diagnostics and a scoped hosted check. Existing untracked tools and screenshots remain outside the commits.
+
 ## Writable cloud recovery development · 13 December 2026
 
 Source 13f23dd on feature/sync-foundation. Recovery tests now preserve fully settled walk-in invoices and untracked goods without projecting the synthetic cloud customer, recording duplicate stock movements or creating an outbox command. The original number, receipt allocation and balanced ledger survive SQLite reopen. Missing walk-in settlement blocks the entire projection.
