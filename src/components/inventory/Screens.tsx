@@ -1,3 +1,4 @@
+import { PartyList } from '@/components/commerce/PartyList';
 import { useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
@@ -1014,37 +1015,10 @@ export function SuppliersScreen({
 }) {
   const { id } = useLocalSearchParams<{ id: string }>();
   const db = useData();
-  const [search, setSearch] = useState('');
-  const rows = db.suppliers.filter((s) =>
-    detail
-      ? s.id === id
-      : `${s.name} ${s.phone}`.toLowerCase().includes(search.toLowerCase()),
-  );
+  if (!detail) return <PartyList kind="supplier" />;
+  const rows = db.suppliers.filter(s => s.id === id);
   return (
-    <Frame
-      title={
-        statement
-          ? 'Supplier statement'
-          : ledger
-            ? 'Supplier activity'
-            : detail
-              ? 'Supplier details'
-              : 'Suppliers'
-      }
-    >
-      {!detail && (
-        <>
-          <AppButton
-            label="Add supplier"
-            onPress={() => go('/suppliers/new')}
-          />
-          <AppTextInput
-            label="Search suppliers"
-            value={search}
-            onChangeText={setSearch}
-          />
-        </>
-      )}
+    <Frame title={statement ? 'Supplier statement' : ledger ? 'Supplier activity' : 'Supplier details'}>
       {rows.map((s) => (
         <View key={s.id} style={{ gap: 12 }}>
           <Row
@@ -1053,10 +1027,7 @@ export function SuppliersScreen({
             value={
               <FinancialAmount value={supplierSummary(db, s.id).outstanding} />
             }
-            onPress={!detail ? () => go(`/suppliers/${s.id}`) : undefined}
           />
-          {Boolean(detail) && (
-            <>
               <AppText>
                 {s.phone} · {s.email}
               </AppText>
@@ -1107,8 +1078,6 @@ export function SuppliersScreen({
                   </AppText>
                 </>
               )}
-            </>
-          )}
         </View>
       ))}
       {!rows.length && <Empty text="No suppliers found." />}

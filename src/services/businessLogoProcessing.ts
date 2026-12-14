@@ -5,7 +5,13 @@ import {
 } from './businessLogoPolicy';
 
 export async function chooseBusinessLogo() {
-  const selected = await pickLocalFile(MAX_LOGO_SOURCE_BYTES, ['image/jpeg', 'image/png', 'image/webp']);
+  const selected = await pickLocalFile(MAX_LOGO_SOURCE_BYTES, ['image/jpeg', 'image/png', 'image/webp']).catch(error => {
+    // Both file transports reject oversized sources before header inspection.
+    if (error instanceof Error && error.message === 'Selected file is too large.') {
+      throw new BusinessLogoError('tooLarge');
+    }
+    throw error;
+  });
   if (!selected) return null;
   const { format } = inspectBusinessLogo(selected.bytes);
   // Android content providers may return opaque display names. Trust validated bytes.

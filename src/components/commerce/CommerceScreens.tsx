@@ -1,14 +1,16 @@
+import { PartyList } from '@/components/commerce/PartyList';
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Linking, View } from 'react-native';
 import { FileText, Plus, Receipt, Users } from 'lucide-react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import {
-  Avatar, SegmentedControl, AppButton, AppHeader, AppText, AppTextInput, Card, ChipRow, CustomerCard,
+  Avatar, AppButton, AppHeader, AppText, AppTextInput, Card, ChipRow,
   EmptyState, FilterChip, FinancialAmount, InvoiceCard, KeyValueRow,
   ListGroup, ListRow, NoResults, ScreenContainer, SearchBar, SectionHeader,
   SelectField, StatusBadge, StickyFooter, } from '@/components/ui';
 import { QuickCatalogForm } from '@/components/inventory/QuickCatalogForm';
+import { createSaveGate, hasSaleReturn } from './invoiceActions';
 import { invoicePaymentPlan, PaymentPlanError, saveDocumentStages, type PaymentChoice, type SaveProgress } from './paymentPlan';
 import { postPayment, type PaymentInput } from '@/services/paymentService';
 import { useData, useDataActions, useFormatters, newId } from '@/hooks/useData';
@@ -132,7 +134,7 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
     </>}
     {mode === 'detail' && <><AppButton label={quotation ? 'Document preview' : t('viewBill')} onPress={() => go(`/${quotation ? 'quotations' : 'invoices'}/${d.id}/preview`)} />{!quotation && <AppButton variant="secondary" label={t('activity')} onPress={() => go(`/invoices/${d.id}/activity`)} />}</>}
     {conversionError ? <AppText color="danger">{conversionError}</AppText> : null}
-    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && (v?.status === 'paid' ? <AppText color="textSecondary">{t('fullyPaidHelp')}</AppText> : <><AppButton variant="ghost" label={t('corrections')} onPress={()=>setCorrecting(!correcting)} />{correcting && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id}/>}</>)}
+    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && !hasSaleReturn(d.id, db.returns) && (v?.status === 'paid' ? <AppText color="textSecondary">{t('fullyPaidHelp')}</AppText> : <><AppButton variant="ghost" label={t('corrections')} onPress={()=>setCorrecting(!correcting)} />{correcting && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id}/>}</>)}
     {'status' in d && !['converted', 'rejected', 'expired'].includes(d.status) && <AppButton label="Convert to invoice" loading={conversionBusy} disabled={!db.warehouses.length} onPress={convert} />}
     {'status' in d && d.convertedInvoiceId && <AppButton label="View converted invoice" onPress={() => go(`/invoices/${d.convertedInvoiceId}`)} />}
   </Page>;
@@ -150,7 +152,7 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
   const [items, setItems] = useState<LineItem[]>([]); const [customer, setCustomer] = useState<string | null>(null); const [search, setSearch] = useState('');
   const [discount, setDiscount] = useState('0'); const [tax, setTax] = useState(String(db.business.defaultTaxRate)); const [notes, setNotes] = useState(db.business.defaultNotes); const [error, setError] = useState(''); const [saving, setSaving] = useState(false);
   const [transactionDate, setTransactionDate] = useState(todayLocal); const [dueDate, setDueDate] = useState(todayLocal);
-  const [operationId] = useState(newUuid); const busy = useRef(false);
+  const [operationId] = useState(newUuid); const [saveGate] = useState(createSaveGate);
   const [hasPosted, setHasPosted] = useState(false);
   let priced: ReturnType<typeof priceDocumentEntry> | undefined;
   try { priced = priceDocumentEntry({ items, discount, tax }); } catch { /* Input errors are shown on save. */ }
@@ -167,13 +169,14 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not add item.'); }
   };
   const save = async () => {
-    if(busy.current) return;
+    if (quickItem) return;
     if (db.business.id !== formBusinessId) { setError('The active business changed. Reopen this form before saving.'); return; }
     if(!progress.current.document && (!items.length || !priced || total <= 0)) { setError('Add items and enter valid tax and discount between 0 and 100, with at most two decimal places.'); return; }
     if(quotation && !customer) { setError('Select a customer for this quotation.'); return; }
     if(!quotation && !db.warehouses.length) { setError('A warehouse is required to create a sale.'); return; }
     const account = db.accounts.find(a => a.type === 'cash');
-    busy.current = true; setSaving(true); setError('');
+    if (!saveGate.begin()) return;
+    setSaving(true); setError('');
     try {
       const result = await saveDocumentStages(progress.current, async () => {
         const plan = quotation ? null : invoicePaymentPlan(payment, priced!.totals.totalMinor, received, customer, account?.id);
@@ -189,15 +192,16 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
       if (quotation) router.replace(`/quotations/${result.id}` as Href);
       else router.replace({ pathname: pos ? '/pos/receipt' : '/invoices/success', params: { id: result.id } } as Href);
     } catch (cause) {
+      saveGate.failed(); setSaving(false);
       if (cause instanceof DomainError && cause.code === 'DOCUMENT_NUMBER_AUTHORITY_REQUIRED') {
         setError(t('common:documentNumberUnavailable'));
       } else {
         setError(`${progress.current.document ? progress.current.paymentDone ? 'Saved on this device. Retry to reload. ' : 'Bill saved on this device. Payment still needs to be recorded; retry to finish. ' : ''}${cause instanceof PaymentPlanError ? t(`commerceV2:errors.${cause.code}`) : cause instanceof Error ? cause.message : 'Could not save document.'}`);
       }
     }
-    finally { busy.current = false; setSaving(false); }
+
   };
-  return <Page title={pos ? t('nav:items.pos') : quotation ? t('nav:create.newQuotation') : t('nav:create.newInvoice')} footer={<StickyFooter summary={<><AppText variant="caption">{t('commerceV2:total')}</AppText><AppText variant="bodyMedium">{Number.isFinite(total) ? money(total) : '—'}</AppText></>}><AppButton label={hasPosted ? t('commerceV2:retrySave') : t(quotation ? 'commerceV2:saveQuotation' : 'commerceV2:saveBill')} loading={saving} disabled={!items.length || quickItem} onPress={save} /></StickyFooter>}>
+  return <Page title={pos ? t('nav:items.pos') : quotation ? t('nav:create.newQuotation') : t('nav:create.newInvoice')} footer={<StickyFooter summary={<><AppText variant="caption">{t('commerceV2:total')}</AppText><AppText variant="bodyMedium">{Number.isFinite(total) ? money(total) : '—'}</AppText></>}><AppButton label={hasPosted ? t('commerceV2:retrySave') : t(quotation ? 'commerceV2:saveQuotation' : 'commerceV2:saveBill')} loading={saving} disabled={saving || !items.length || quickItem} onPress={save} /></StickyFooter>}>
     <View pointerEvents={saving || hasPosted ? 'none' : 'auto'} style={{ gap: spacing.md }}>
     <AppText variant="h3">{t('commerceV2:customer')}</AppText>
     <Row title={db.customers.find(c => c.id === customer)?.name ?? t(quotation ? 'commerceV2:selectCustomer' : 'commerceV2:walkIn')} detail={t('commerceV2:changeCustomer')} onPress={() => setChoosingCustomer(!choosingCustomer)} />
@@ -221,23 +225,7 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
 }
 
 export function CustomerList() {
-  const { t } = useTranslation();
-  const db = useData();
-  const [search, setSearch] = useState('');
-  const [owing, setOwing] = useState(false);
-  const query = search.trim().toLowerCase();
-  const rows = db.customers.filter(c => [c.name, c.phone].join(' ').toLowerCase().includes(query))
-    .map(c => ({ c, balance: customerSummary(db, c.id).outstanding }))
-    .filter(row => !owing || row.balance > 0);
-  return <Page title={t('nav:items.customers')} footer={<StickyFooter><AppButton block icon={Plus} label={t('nav:create.addCustomer')} onPress={() => go('/customers/new')} /></StickyFooter>}>
-
-    <SearchBar value={search} onChangeText={setSearch} placeholder={t('commerceV2:findCustomer')} />
-    <SegmentedControl value={owing?'due':'all'} onChange={v=>setOwing(v==='due')} options={[{value:'all',label:t('commerceV2:all')},{value:'due',label:t('common:daily.collect')}]}/>
-    {rows.length ? <ListGroup>{rows.map(({ c, balance }) =>
-      <CustomerCard key={c.id} name={c.name} code={c.phone || ''} balance={balance}
-        balanceLabel={t('common:totals.balance')} onPress={() => go('/customers/' + c.id)} />
-    )}</ListGroup> : query || owing ? <NoResults /> : <EmptyState compact />}
-  </Page>;
+  return <PartyList kind="customer" />;
 }
 export function CustomerForm({ edit = false }: { edit?: boolean }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const actions = useDataActions(); const existing = db.customers.find(c => c.id === id);
