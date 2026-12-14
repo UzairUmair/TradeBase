@@ -88,3 +88,16 @@ test('a failed response posts the original reserved claim once and recovers its 
     envelope: f.prepared.envelope, reservation_id: reservationId, number_value: '402',
   });
 });
+
+test.each(['invoice', 'purchase', 'cash_sale'] as const)('requires the exact saved due date in %s receipt records', async command => {
+  const f = fixture(command);
+  const due_date = '2027-01-31';
+  f.prepared.payload.due_date = due_date;
+  f.prepared.expectedEffects[0]!.values.due_date = due_date;
+  await expect(f.validate(f.sealed)).rejects.toMatchObject({ code: 'integrity' });
+  const receipt = (date: string) => ({ ...f.sealed, records: [
+    { table: 'financial_documents', row: { ...f.document, due_date: date } }, f.sealed.records[1],
+  ] });
+  await expect(f.validate(receipt('2027-01-30'))).rejects.toMatchObject({ code: 'integrity' });
+  await expect(f.validate(receipt(due_date))).resolves.toMatchObject({ numberClaim: f.prepared.numberClaim });
+});

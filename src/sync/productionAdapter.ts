@@ -42,6 +42,8 @@ export interface ConfirmedDocumentPreferencesReceipt {
   serverRecords: readonly unknown[];
 }
 export interface ProductionAdapterOptions {
+  /** Local only: requires the financial-terms migration. Never upgrades saved commands. */
+  financialTermsV1?: boolean;
   scope: SyncScope;
   assertCurrent(): void;
   eligibleBusinesses?(signal: AbortSignal): Promise<readonly string[]>;
@@ -280,6 +282,20 @@ export class ProductionAdapter implements SyncDelivery {
     const bindingKeySet = new Set(bindingKeys);
     if (identities.length !== prepared.bindings.length || new Set(identityKeys).size !== identities.length ||
       new Set(bindingKeys).size !== prepared.bindings.length || !identityKeys.every(key => bindingKeySet.has(key))) fail('integrity');
+    // Validate persisted fields against both the sealed effect and the source
+    // row, even when retrying a saved request without the opt-in enabled.
+    for (const [key, role, table] of [['due_date', 'document', 'financial_documents'], ['payment_method', 'payment', 'payments']] as const) {
+      if (!Object.hasOwn(prepared.payload, key)) continue;
+      const id = identities.find(identity => identity.role === role)?.serverId;
+      const records = receipt.records.map(object).filter(record => record.table === table);
+      const value = prepared.payload[key];
+      if (!id || records.length !== 1 || typeof value !== 'string' ||
+        prepared.expectedEffects.find(effect => effect.role === role)?.values[key] !== value) fail();
+      const source = object(records[0]!.row);
+      const result = object(receipt.result);
+      const operation = prepared.command === 'cash_sale' ? result[role === 'document' ? 'invoice_operation_id' : 'receipt_operation_id'] : row.operationId;
+      if (!operation || source.operation_id !== operation || source.id !== id || source.business_id !== row.businessId || source[key] !== value) fail();
+    }
     if (prepared.numberClaim) {
       const claim = prepared.numberClaim;
       if (!numberClaimMatches(receipt.numberClaim, claim)) {
@@ -963,7 +979,13 @@ export class ProductionAdapter implements SyncDelivery {
             checkNumberClaim(numberClaim, docKind, result.number);
           }
           noText(document, docKind === 'purchase' ? ['notes','supplier_bill_no'] : ['notes','terms']);
-          if (document.due_date && document.due_date !== date) fail('unsupported');
+          const terms: Row = {};
+          if (this.options.financialTermsV1 && document.due_date != null) {
+            const due = text(document.due_date);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || due < date || !Number.isFinite(Date.parse(due)) ||
+              new Date(due).toISOString().slice(0, 10) !== due) fail();
+            terms.due_date = due;
+          } else if (document.due_date && document.due_date !== date) fail('unsupported');
           if (docKind === 'purchase' && (integer(document.shipping_minor ?? 0) !== 0 || integer(document.charges_minor ?? 0) !== 0)) fail('unsupported');
           const party = await nullableRef(docKind === 'purchase' ? 'supplier' : 'customer',document[docKind === 'purchase' ? 'supplier_id' : 'customer_id']);
           const wh = await ref('warehouse',document.warehouse_id);
@@ -976,7 +998,7 @@ export class ProductionAdapter implements SyncDelivery {
           // UUID remapping changes largest-remainder ties. Exact line effects below
           // catch that, but reject document discounts before delivery in this slice.
           if ((document.document_discount_minor ?? 0) !== 0) fail('unsupported');
-          payload = { ...payload, party_id: party, warehouse_id: wh, items: wireItems,
+          payload = { ...payload, ...terms, party_id: party, warehouse_id: wh, items: wireItems,
             document_discount_minor: 0, shipping_minor: document.shipping_minor, charges_minor: document.charges_minor };
           command = docKind;
           if (docKind === 'invoice' && result.paymentId) {
@@ -987,7 +1009,7 @@ export class ProductionAdapter implements SyncDelivery {
             coveredOperationIds.push(children[0]!.operationId);
             bind('payment_operation','operation',children[0]!.operationId,children[0]!.operationId);
           } else if (!party) fail('unsupported');
-          add('document',{ kind: docKind, party_type: party ? docKind === 'purchase' ? 'supplier' : 'customer' : null, party_id: party, warehouse_id: wh,
+          add('document',{ ...terms, kind: docKind, party_type: party ? docKind === 'purchase' ? 'supplier' : 'customer' : null, party_id: party, warehouse_id: wh,
             original_id: null, transaction_date: date, total_minor: document.total_minor, state: 'posted', gross_minor: document.subtotal_minor,
             item_discount_minor: document[docKind === 'purchase' ? 'discount_minor' : 'item_discount_minor'], document_discount_minor: 0,
             subtotal_minor: docKind === 'purchase' ? integer(document.subtotal_minor) - integer(document.discount_minor) : items.reduce((sum,item) => sum + integer(item.taxable_minor),0),
@@ -1165,7 +1187,12 @@ export class ProductionAdapter implements SyncDelivery {
         // Cash-sale generated note is represented by the compound operation.
         noText(payment,['method_reference']);
         if (command !== 'cash_sale' && !openingPayment) noText(payment,['note']);
-        if (payment.payment_method !== (command === 'refund' || command === 'advance_application' ? 'other' : 'cash')) fail('unsupported');
+        const method: Row = {};
+        if (this.options.financialTermsV1) {
+          if (!storedPaymentMethods.includes(payment.payment_method as StoredPaymentMethod)) fail('unsupported');
+          method.payment_method = payment.payment_method;
+          payload.payment_method = payment.payment_method;
+        } else if (payment.payment_method !== (command === 'refund' || command === 'advance_application' ? 'other' : 'cash')) fail('unsupported');
         if (openingPayment && (payment.business_id !== row.businessId || payment.amount_minor !== result.totalMinor ||
           payment.transaction_date !== date || payment.direction !== (payment.party_type === 'customer' ? 'in' : 'out'))) fail();
         if (command === 'opening_settlement' && (payment.financial_account_id !== input.financialAccountId ||
@@ -1185,7 +1212,7 @@ export class ProductionAdapter implements SyncDelivery {
           wireAllocations.push({document_id:cloudDoc,amount_minor:allocation.amount_minor});
         }
         bind('payment','payment',payment.id,paymentOperation);
-        add('payment',{kind:command === 'refund' || openingPayment ? command : payment.direction === 'in' ? 'receipt' : 'supplier_payment',party_type:party ? payment.party_type : null,
+        add('payment',{...method,kind:command === 'refund' || openingPayment ? command : payment.direction === 'in' ? 'receipt' : 'supplier_payment',party_type:party ? payment.party_type : null,
           party_id:party,financial_account_id:account,opening_id:openingPayment ? payload.opening_id : null,transaction_date:payment.transaction_date,amount_minor:payment.amount_minor});
         if (command !== 'cash_sale') payload = {...payload,party_type:payment.party_type,party_id:party,...(account === null ? {} : { financial_account_id: account }),
           amount_minor:payment.amount_minor,allocations:wireAllocations,...(command === 'refund' ? {opening_id:null} : {})};

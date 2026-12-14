@@ -447,5 +447,14 @@ test('PKR 16,000 walk-in sale retries once without doubling revenue, payment or 
   await store.awaiting(opening);
   await store.confirm(opening,receipt(opening),Date.now());
   const cash = await store.claim(Date.now(),uuid(),[s.businessId]);
-  expect((await adapter.prepare(cash)).command).toBe('cash_sale');
+  const legacy = await adapter.prepare(cash);
+  expect(legacy.command).toBe('cash_sale');
+  expect(legacy.payload).not.toHaveProperty('payment_method');
+  const options = { ...require('../productionPersistence').createProductionPersistence(), scope, assertCurrent() {},
+    device:async()=>device, resolve:async(_row,_type,id)=>id, financialTermsV1:true };
+  expect(await createProductionAdapter({...options, loadPrepared:async()=>legacy}).prepare(cash)).toEqual(legacy);
+  const enriched = await createProductionAdapter(options).prepare(cash);
+  expect(enriched.payload).toMatchObject({ due_date:s.transactionDate, payment_method:'cash' });
+  expect(enriched.expectedEffects.find(e=>e.role==='payment').values.payment_method).toBe('cash');
+  expect(await adapter.prepare(cash)).toEqual(enriched);
 });
