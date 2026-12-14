@@ -2,7 +2,11 @@
 'use strict';
 
 // This opt-in integration test uses the app's actual local posting services and
-// ProductionAdapter. Only Expo's SQLite/crypto host bindings are adapted to Node.
+// ProductionAdapter. SQLite, crypto and secure storage use Node test bindings.
+jest.mock('expo-secure-store', () => {
+  const keys = new Map();
+  return { getItemAsync: async key => keys.get(key) ?? null, setItemAsync: async (key,value) => keys.set(key,value) };
+});
 jest.mock('expo-sqlite', () => {
   const { DatabaseSync } = jest.requireActual('node:sqlite');
   const fs = jest.requireActual('node:fs'); const path = jest.requireActual('node:path'); const os = jest.requireActual('node:os');
@@ -130,6 +134,17 @@ test('financial terms roundtrip',async()=>{
  now=Date.now()+1000; await worker().run();
  if(rpcFailure) throw rpcFailure;
  expect(await read(tx=>tx.getAllAsync("select command_type,status,last_error_code from sync_outbox where status!='confirmed'"))).toEqual([]);
+ if(replacement){
+   expect(query(`SELECT has_any_column_privilege('tradebase_runtime_api','public.journal_entries','SELECT'),
+     has_function_privilege('tradebase_runtime_api','app_private.financial_journal_complete()','EXECUTE')`)).toBe('f|f');
+   // Synthetic dangling draft: commit under the same restricted role as the RPC.
+   expect(()=>query(`BEGIN;
+     INSERT INTO public.journal_entries(business_id,operation_id,transaction_date,source_type,actor_user_id)
+     SELECT o.business_id,o.id,current_date,'invoice','${accountId}' FROM public.operations o
+     WHERE o.business_id='${businessId}' AND NOT EXISTS (SELECT 1 FROM public.journal_entries j
+       WHERE j.business_id=o.business_id AND j.operation_id=o.id) LIMIT 1;
+     SET LOCAL ROLE tradebase_runtime_api; COMMIT`)).toThrow('Draft journal cannot commit');
+ }
  const sale=receipts.get(base.operationId);
  await localDb.detachAccountDatabase();require('expo-sqlite').__installation(1);await localDb.openAccountDatabase(projectUrl,accountId);
  const scope={...accountScope,businessId,deviceId:device.deviceId,generation:1};
@@ -166,18 +181,43 @@ test('financial terms roundtrip',async()=>{
    const proof={...scope,snapshotId:page.snapshotId,frontier:page.frontier};
    await read(tx=>require('../src/sync/recoveryReadiness').assertRecoveredProjectionReady(tx,proof));
    const operationId=randomUUID();
-   const replace=()=>runtime(`tradebase_api.replace_recovered_billing_device_v2(${reader},'${operationId}','${businessId}',
-     '${scope.deviceId}','${page.snapshotId}',1,${sqlLiteral(page.frontier)},'${device.deviceId}')`);
-   const lost=replace();
-   const envelope=replace();
-   expect(envelope).toEqual(lost);
-   expect(envelope).toMatchObject({schemaVersion:2,operationId,accountId,previousDeviceId:device.deviceId,
-     previousGeneration:'1',snapshotId:page.snapshotId});
-   const request={businessId,deviceId:scope.deviceId,snapshotId:page.snapshotId,confirmedPreviousDevice:device.deviceId,
-     expectedGeneration:scope.generation,expectedFrontier:page.frontier,operationId};
-   require('../src/sync/billingRecoveryReceipt').validateBillingRecoveryReceipt(request,envelope.receipt);
-   // Only the production activation path may install local authority and ranges.
    activeToken=reader;
+   const account={userId:accountId,url:projectUrl,revision:1};
+   const input={accountId,businessId,deviceId:scope.deviceId,snapshotId:page.snapshotId,
+     confirmedPreviousDevice:device.deviceId,expectedGeneration:1,expectedFrontier:page.frontier,operationId};
+   const reply=value=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
+   let lost;
+   const auth={
+     assertAccount(value){expect(value).toEqual(account);},
+     async preparePilotSession(value){this.assertAccount(value);return 1;},
+     assertBillingSession(value,revision){this.assertAccount(value);expect(revision).toBe(1);},
+     async requestBillingReplacement(value,r,signal,revision){
+       this.assertBillingSession(value,revision);
+       const result=runtime(`tradebase_api.replace_recovered_billing_device_v2(${reader},${sqlLiteral(r.operationId)},
+         ${sqlLiteral(r.businessId)},${sqlLiteral(r.deviceId)},${sqlLiteral(r.snapshotId)},${sqlLiteral(r.expectedGeneration)},
+         ${sqlLiteral(r.expectedFrontier)},${sqlLiteral(r.confirmedPreviousDevice)})`);
+       if(!lost){lost=result;throw Error('replacement response lost');}
+       return reply(result);
+     },
+     async requestSyncRpc(value,rpc,args){
+       this.assertAccount(value);
+       expect(rpc).toBe('sync_pilot_enroll_device_proof_v1');
+       return reply(await callRpc(rpc,args));
+     },
+   };
+   const {activateRecoveredBilling,resumeRecoveredBilling}=require('../src/sync/billingActivation');
+   const signal=new AbortController().signal;
+   await expect(activateRecoveredBilling(auth,account,input,signal)).rejects.toThrow('replacement response lost');
+   await localDb.detachAccountDatabase();
+   await localDb.openAccountDatabase(projectUrl,accountId);
+   const envelope=await resumeRecoveredBilling(auth,account,businessId,signal);
+   expect(envelope).toEqual(lost);
+   const counters=()=>read(tx=>tx.getAllAsync(`SELECT document_type,prefix,next_number FROM document_sequences
+     WHERE business_id=? AND document_type IN ('payment','journal','invoice','purchase') ORDER BY document_type`,businessId));
+   expect(await counters()).toEqual([
+     {document_type:'journal',prefix:'JE-G2',next_number:1},
+     {document_type:'payment',prefix:'PAY-G2',next_number:1},
+   ]);
    const nextPayment=randomUUID(),nextInvoice=randomUUID();
    const item=await get('SELECT id FROM catalog_items WHERE business_id=? AND name=\'Service\'',businessId);
    await postPayment({...payment,operationId:nextPayment,partyId:recovered.customer_id,financialAccountId:card.financial_account_id,
@@ -192,6 +232,11 @@ test('financial terms roundtrip',async()=>{
    }
    expect(query(`SELECT document_id FROM public.payment_allocations WHERE payment_id='${receipts.get(nextPayment).result.id}'`)).toBe(recovered.id);
    expect(receipts.get(nextInvoice).numberClaim.reservationId).toBe(envelope.receipt.invoiceRange.reservationId);
+   const afterPosting=await counters();
+   expect(afterPosting.find(x=>x.document_type==='payment')).toEqual({document_type:'payment',prefix:'PAY-G2',next_number:2});
+   expect(afterPosting.find(x=>x.document_type==='journal').next_number).toBeGreaterThan(1);
+   expect(await resumeRecoveredBilling(auth,account,businessId,signal)).toEqual(envelope);
+   expect(await counters()).toEqual(afterPosting);
    return;
  }
  // Never unlock a reader. Carry the recovered server IDs back to the authorized

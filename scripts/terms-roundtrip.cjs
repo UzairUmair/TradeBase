@@ -27,7 +27,7 @@ try {
   const migrations=fs.readdirSync('supabase/migrations').filter(f=>f.endsWith('.sql')&&(replacement||f<'202612100043')).sort();
   if(!migrations.at(-1).startsWith(replacement?'202612100046':'202612090042')) throw Error('Expected pre-pilot migrations');
   const overlays = replacement ? ['session','rpc','enrollment','business-lifecycle','recovery','recovery-reader-lifetime',
-    'billing-recovery','billing-recovery-receipts','billing-recovery-api','billing-recovery-v2','invoice-cancellation','invoice-template-default','files'] : [];
+    'billing-recovery','billing-recovery-receipts','billing-recovery-api','billing-recovery-v2','invoice-cancellation','invoice-template-default','files','journal-completion'] : [];
   run('psql',['-Xwq','-h','127.0.0.1','-p',port,'-U','postgres','-d','tradebase_test_terms','-v','ON_ERROR_STOP=1',
     ...[replacement?'cloud/neon/bootstrap.sql':'supabase/tests/bootstrap-native.sql',...migrations.map(f=>'supabase/migrations/'+f),
       ...overlays.map(name=>`cloud/neon/${name}.sql`),'cloud/neon/financial-terms.sql'].flatMap(f=>['-f',f])],true);
