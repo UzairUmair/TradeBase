@@ -41,6 +41,17 @@ export function createProductionPersistence(): Pick<ProductionAdapterOptions,
       const saved = await tx.getFirstAsync<{ cloud_entity_id: string }>(
         `SELECT cloud_entity_id FROM sync_entity_mappings WHERE project_url=? AND account_id=? AND business_id=? AND entity_type=? AND local_entity_id=?`,
         row.projectUrl, row.accountId, row.businessId, entityType, localId);
+      const recovered = await tx.getFirstAsync<{ entity_id: string; alias: string | null }>(
+        `SELECT r.entity_id, m.local_entity_id AS alias FROM sync_recovered_identities r
+         LEFT JOIN sync_entity_mappings m ON m.project_url=r.project_url AND m.account_id=r.account_id
+           AND m.business_id=r.business_id AND m.entity_type=r.entity_type AND m.cloud_entity_id=r.entity_id
+         WHERE r.project_url=? AND r.account_id=? AND r.business_id=? AND r.entity_type=? AND r.entity_id IN (?,?)`,
+        row.projectUrl, row.accountId, row.businessId, entityType, localId, saved?.cloud_entity_id ?? localId);
+      if (recovered) {
+        if (recovered.entity_id !== localId || (recovered.alias !== null && recovered.alias !== localId) ||
+          (saved && saved.cloud_entity_id !== recovered.entity_id)) throw new SyncFailure('integrity');
+        return recovered.entity_id;
+      }
       if (!saved?.cloud_entity_id) throw new SyncFailure('unsupported', 0, { missingMapping: { entityType, localId } });
       return saved.cloud_entity_id;
     }),

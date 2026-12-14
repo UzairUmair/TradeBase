@@ -151,28 +151,25 @@ test('migration row tampering is rejected even when the maximum version matches'
   expect(await listBusinesses()).toEqual(before);
 });
 
-test('schema 11 backup opens through the additive numbering upgrade', async () => {
-  const sqlite = require('expo-sqlite');
-  const source = await sqlite.deserializeDatabaseAsync(await createBackup());
-  await source.execAsync(`
-    DROP TABLE sync_document_number_claims;
-    DROP TABLE sync_document_number_reservations;
-    DROP TABLE sync_document_number_authority;
-    DROP TABLE invoice_template_defaults;
-    DELETE FROM schema_migrations WHERE version>=12;
-  `);
-  const bytes = await source.serializeAsync();
-  await source.closeAsync();
+async function legacyBackup(archive, version) {
+  const source = await require('expo-sqlite').deserializeDatabaseAsync(archive);
+  try {
+    if (version < 14) await source.execAsync('DROP TABLE sync_recovered_identities;');
+    if (version < 13) await source.execAsync('DROP TABLE invoice_template_defaults;');
+    if (version < 12) await source.execAsync(`
+      DROP TABLE sync_document_number_claims;
+      DROP TABLE sync_document_number_reservations;
+      DROP TABLE sync_document_number_authority;
+    `);
+    await source.runAsync('DELETE FROM schema_migrations WHERE version > ?', version);
+    return await source.serializeAsync();
+  } finally { await source.closeAsync(); }
+}
+
+test.each([11, 12, 13])('schema %i backup upgrades on preview and restore', async version => {
+  const bytes = await legacyBackup(await createBackup(), version);
   expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
   expect((await restoreBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
-});
-
-test('schema 12 backup is upgraded with the cloud invoice template cache', async () => {
-  const source = await require('expo-sqlite').deserializeDatabaseAsync(await createBackup());
-  await source.execAsync('DROP TABLE invoice_template_defaults; DELETE FROM schema_migrations WHERE version=13;');
-  const bytes = await source.serializeAsync();
-  await source.closeAsync();
-  expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
 });
 
 test('portable backup cannot introduce or rewind document-number authority', async () => {
@@ -422,18 +419,7 @@ test('legacy local-only billing resumes on its original installation and stays g
     const invoiceIntent = await inReadTransaction(tx => tx.getFirstAsync('SELECT * FROM sync_outbox WHERE operation_id=?', invoiceOperation));
     expect(invoiceIntent.status).toBe('pending');
     const currentArchive = await createBackup();
-    const source = await sqlite.deserializeDatabaseAsync(currentArchive);
-    let legacy;
-    try {
-      await source.execAsync(`
-        DROP TABLE sync_document_number_claims;
-        DROP TABLE sync_document_number_reservations;
-        DROP TABLE sync_document_number_authority;
-        DROP TABLE invoice_template_defaults;
-        DELETE FROM schema_migrations WHERE version>=12;
-      `);
-      legacy = await source.serializeAsync();
-    } finally { await source.closeAsync(); }
+    const legacy = await legacyBackup(currentArchive, 11);
     expect(await previewBackup(legacy)).toMatchObject({ billingReviewIds: [] });
     const renumbered = await sqlite.deserializeDatabaseAsync(currentArchive);
     try {

@@ -259,11 +259,21 @@ test.each([
       rows.push(['journal_lines', { id: uuid(), business_id, journal_entry_id: journalId, account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id }]);
     }
   }
+  const store = createDownloadStore(scope);
+  const recovery = createBusinessRecovery(scope);
+  const payment = rows.find(([table]) => table === 'payments')[1];
+  for (const method of [undefined, 'invalid']) {
+    if (method !== undefined) payment.payment_method = method;
+    await store.applyPage(page(rows));
+    expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, writable: false, blockers: ['missing_or_invalid_payment_method'] });
+    expect(await read(tx => tx.getAllAsync('SELECT * FROM payments'))).toEqual([]);
+    await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
+  }
+  payment.payment_method = 'card';
+  purchaseHeader.due_date = '2027-01-31';
   const bad = structuredClone(rows);
   bad.find(([table, row]) => table === 'journal_lines' && row.account_key === 'accounts_receivable')[1].party_id = uuid();
-  const store = createDownloadStore(scope);
   await store.applyPage(page(bad));
-  const recovery = createBusinessRecovery(scope);
   expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, blockers: ['invoice_journal_mismatch'] });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM invoices'))).toEqual([]);
   await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
@@ -284,14 +294,14 @@ test.each([
   await db.detachAccountDatabase();
   await db.openAccountDatabase(scope.projectUrl, scope.accountId);
   expect(await createBusinessRecovery(scope).verifyReady()).toMatchObject({ writable: false, projected: true });
-  expect(await read(tx => tx.getAllAsync('SELECT id, invoice_number, total_minor, customer_id FROM invoices')))
-    .toEqual([{ id: document, invoice_number: 'INV-000065', total_minor: 1050, customer_id: walkIn ? null : customer }]);
+  expect(await read(tx => tx.getAllAsync('SELECT id, invoice_number, total_minor, due_date, customer_id FROM invoices')))
+    .toEqual([{ id: document, invoice_number: 'INV-000065', total_minor: 1050, due_date: '2027-01-31', customer_id: walkIn ? null : customer }]);
   expect(await read(tx => tx.getFirstAsync('SELECT description_snapshot, sku_snapshot FROM invoice_items WHERE invoice_id=?', document)))
     .toEqual({ description_snapshot: 'Original Service', sku_snapshot: 'OLD' });
   expect(await read(tx => tx.getFirstAsync('SELECT SUM(debit_minor-credit_minor) AS balance FROM journal_lines WHERE party_type=? AND party_id=?', 'customer', customer)))
     .toEqual({ balance: walkIn ? null : 600 });
-  expect(await read(tx => tx.getFirstAsync('SELECT payment_number, amount_minor, party_type, party_id FROM payments WHERE id=?', receipt)))
-    .toEqual({ payment_number: 'REC-000001', amount_minor: received, party_type: walkIn ? 'other' : 'customer', party_id: walkIn ? null : customer });
+  expect(await read(tx => tx.getFirstAsync('SELECT payment_number, payment_method, amount_minor, party_type, party_id FROM payments WHERE id=?', receipt)))
+    .toEqual({ payment_number: 'REC-000001', payment_method: 'card', amount_minor: received, party_type: walkIn ? 'other' : 'customer', party_id: walkIn ? null : customer });
   expect(await read(tx => tx.getFirstAsync('SELECT invoice_id, amount_minor FROM payment_allocations WHERE payment_id=?', receipt)))
     .toEqual({ invoice_id: document, amount_minor: received });
   if (walkIn) {
@@ -299,8 +309,8 @@ test.each([
     expect(await read(tx => tx.getFirstAsync("SELECT SUM(l.debit_minor-l.credit_minor) AS balance FROM journal_lines l JOIN chart_of_accounts a ON a.id=l.account_id WHERE a.system_key='accounts_receivable' AND l.party_id IS NULL")))
       .toEqual({ balance: 0 });
   }
-  expect(await read(tx => tx.getFirstAsync('SELECT purchase_number, total_minor FROM purchases WHERE id=?', purchase)))
-    .toEqual({ purchase_number: 'PUR-000129', total_minor: 1500 });
+  expect(await read(tx => tx.getFirstAsync('SELECT purchase_number, due_date, total_minor FROM purchases WHERE id=?', purchase)))
+    .toEqual({ purchase_number: 'PUR-000129', due_date: null, total_minor: 1500 });
   expect(await read(tx => tx.getFirstAsync('SELECT quantity_milli, inventory_value_minor FROM stock_balances WHERE catalog_item_id=?', product)))
     .toEqual({ quantity_milli: 3000, inventory_value_minor: 1500 });
   if (untracked) expect(await read(tx => tx.getFirstAsync('SELECT id FROM stock_movements WHERE catalog_item_id=?', service))).toBeNull();
@@ -492,6 +502,53 @@ test('fresh account SQLite opens recovered customers, products and original invo
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_device_authority'))).toEqual([]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: uuid() }, businesses: [] });
   await expect(readRecoveredBusiness(businessId, 'customers')).rejects.toThrow('recovery_membership_unavailable');
+});
+
+test('authenticated identities persist across restart and retry without receipts or write authority', async () => {
+  const fixture = capitalSnapshot();
+  const delivery = snapshotTransport(nativeRecords(fixture.changes)).deliver();
+  const recover = () => delivery.recoverBusinessSnapshot(scope, new AbortController().signal);
+  await recover();
+  await db.detachAccountDatabase();
+  await db.openAccountDatabase(scope.projectUrl, scope.accountId);
+  const { resolve } = require('../productionPersistence').createProductionPersistence();
+  await expect(resolve(scope, 'financial_account', fixture.accountId)).resolves.toBe(fixture.accountId);
+  await expect(resolve(scope, 'journal', fixture.journalId)).resolves.toBe(fixture.journalId);
+  await expect(resolve({ ...scope, businessId: uuid() }, 'journal', fixture.journalId)).rejects.toMatchObject({ code: 'unsupported' });
+  await expect(resolve(scope, 'customer', fixture.accountId)).rejects.toMatchObject({ code: 'unsupported' });
+  await recover();
+  expect(await read(tx => tx.getAllAsync('SELECT frontier FROM sync_recovered_identities'))).toEqual(
+    Array(3).fill({ frontier: '9007199254740993' }));
+  for (const table of ['sync_outbox', 'sync_entity_mappings', 'sync_device_authority']) {
+    expect(await read(tx => tx.getAllAsync(`SELECT * FROM ${table}`))).toEqual([]);
+  }
+});
+
+test.each(['local', 'cloud'])('receipt cannot alias a recovered %s identity', async side => {
+  const fixture = capitalSnapshot();
+  await snapshotTransport(nativeRecords(fixture.changes)).deliver().recoverBusinessSnapshot(scope, new AbortController().signal);
+  const { persistEntityMappings } = require('../identity');
+  const mapping = { entityType: 'journal', operationId: uuid(), role: 'journal',
+    localId: side === 'local' ? fixture.journalId : uuid(), cloudId: side === 'cloud' ? fixture.journalId : uuid() };
+  await expect(db.inWriteTransaction(tx => persistEntityMappings({
+    getFirstAsync: (sql, ...args) => sql.includes('FROM sync_outbox')
+      ? Promise.resolve({ business_id: scope.businessId, account_id: scope.accountId, project_url: scope.projectUrl })
+      : tx.getFirstAsync(sql, ...args),
+    runAsync: () => { throw new Error('unexpected mapping insert'); },
+  }, scope, [mapping], new Date().toISOString()))).rejects.toMatchObject({ code: 'integrity' });
+});
+
+test('identity insertion failure rolls back the batch and projection stays gated for retry', async () => {
+  const delivery = snapshotTransport(nativeRecords(capitalSnapshot().changes)).deliver();
+  const recover = () => delivery.recoverBusinessSnapshot(scope, new AbortController().signal);
+  await db.inWriteTransaction(tx => tx.execAsync(`CREATE TRIGGER fail_identity BEFORE INSERT ON sync_recovered_identities
+    WHEN EXISTS(SELECT 1 FROM sync_recovered_identities) BEGIN SELECT RAISE(ABORT,'identity failure'); END;`));
+  await expect(recover()).rejects.toThrow('identity failure');
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_recovered_identities'))).toEqual([]);
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_business_state'))).toEqual({ state: 'gated' });
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER fail_identity'));
+  await recover();
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_recovered_identities'))).toHaveLength(3);
 });
 
 test('authenticated snapshot delivery resumes the same server request after response loss and SQLite restart', async () => {

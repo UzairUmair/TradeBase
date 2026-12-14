@@ -6,6 +6,7 @@ import { verifyPilotEligibility, type PilotDevice } from './pilotEligibility';
 import { createPilotDeviceProof, type PilotProofRpc } from './pilotDeviceProof';
 import { MAX_DOWNLOAD_PAGE_BYTES, type DownloadScope } from './download';
 import { recoverSnapshot } from './snapshotRecovery';
+import { recordRecoveredIdentities } from './recoveredIdentities';
 import { SyncFailure, type SyncScope } from './types';
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
@@ -108,8 +109,17 @@ export function createProductionDelivery(input: {
       const { businessId, deviceId, generation } = device;
       const assertCurrent = () => assertReservationScope(businessId);
       assertCurrent();
-      return recoverSnapshot({ ...scope, businessId, deviceId, generation },
-        (args, requestSignal) => request('sync_snapshot', args, requestSignal), assertCurrent, signal);
+      const recoveryScope = { ...scope, businessId, deviceId, generation };
+      return recoverSnapshot(recoveryScope,
+        (args, requestSignal) => request('sync_snapshot', args, requestSignal), assertCurrent, signal).then(async result => {
+        if (result.state === 'projection_checked' && result.recovery.projected) {
+          await recordRecoveredIdentities(recoveryScope, () => {
+            assertCurrent();
+            if (signal.aborted) throw new SyncFailure('network');
+          });
+        }
+        return result;
+      });
     },
     async verifyDeviceProof(device: Pick<PilotDevice, 'businessId' | 'deviceId' | 'generation'>, enroll: boolean, signal: AbortSignal) {
       assertReservationScope(device.businessId);

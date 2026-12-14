@@ -1,5 +1,6 @@
 import type { DatabaseTransaction } from '@/database/client';
 import { roundRatio } from '@/domain/money';
+import { storedPaymentMethods } from '@/services/paymentPreferences';
 import { canonicalJson } from './canonical';
 import { assertDownloadDevice, decimalCursor, DownloadIntegrityError, scopedDownloadWrite, type DownloadScope, type RecoveryManifest } from './download';
 
@@ -103,7 +104,7 @@ function planTradeDocuments(
     }
     add('operations', { id: operation, business_id: scope.businessId, operation_type: `server.${kind}_import`, entity_type: kind, entity_id: document, state: 'completed', result_json: null, created_at: capturedAt, completed_at: null });
     const header = { id: document, business_id: scope.businessId, warehouse_id: warehouse, operation_id: operation, currency_code: currency,
-      transaction_date: transactionDate, due_date: transactionDate, state: 'finalized', subtotal_minor: gross, tax_minor: tax, shipping_minor: 0,
+      transaction_date: transactionDate, due_date: row.due_date == null ? null : date(row, 'due_date'), state: 'finalized', subtotal_minor: gross, tax_minor: tax, shipping_minor: 0,
       charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: capturedAt };
     if (purchase) add('purchases', { ...header, purchase_number: number, supplier_id: party, discount_minor: discount });
     else add('invoices', { ...header, invoice_number: number, customer_id: walkIn ? null : party, item_discount_minor: discount, document_discount_minor: 0, archived_at: null });
@@ -233,10 +234,11 @@ function projectPayments(
     const journal = journalDates.get(operation) ?? unsupported('missing_payment_journal');
     const created = timestamp(journal, 'created_at');
     add('operations', { id: operation, business_id: business, operation_type: 'server.payment_import', entity_type: 'payment', entity_id: payment, state: 'completed', result_json: null, created_at: created, completed_at: null });
-    // PostgreSQL does not retain the tender method for these commands.
+    // Legacy snapshots omit tender. SQLite requires a real method; 'other' is not an unknown sentinel.
+    const method = storedPaymentMethods.find(value => value === row.payment_method) ?? unsupported('missing_or_invalid_payment_method');
     add('payments', { id: payment, business_id: business, payment_number: text(row, 'document_number', false), operation_id: operation,
       direction: partyType === 'customer' ? 'in' : 'out', party_type: walkIn ? 'other' : partyType, party_id: walkIn ? null : party, financial_account_id: account,
-      currency_code: currency, payment_method: 'other', transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
+      currency_code: currency, payment_method: method, transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
     let allocated = 0n;
     const linkedDocuments = new Set<string>();
     for (const allocation of allocations.get(payment) ?? []) {

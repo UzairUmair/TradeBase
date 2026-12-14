@@ -946,4 +946,19 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 14,
+    name: 'authenticated_snapshot_identities',
+    sql: `
+      CREATE TABLE sync_recovered_identities (
+        project_url TEXT NOT NULL, account_id TEXT NOT NULL, business_id TEXT NOT NULL REFERENCES businesses(id),
+        entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL, frontier TEXT NOT NULL, request_id TEXT NOT NULL,
+        device_id TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>0),
+        table_name TEXT NOT NULL, record_key TEXT NOT NULL,
+        PRIMARY KEY(project_url,account_id,business_id,entity_type,entity_id),
+        UNIQUE(project_url,account_id,business_id,table_name,record_key)
+      );
+    `,
+  },
 ];

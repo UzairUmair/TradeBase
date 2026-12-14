@@ -12,6 +12,10 @@ export async function persistEntityMappings(tx: DatabaseTransaction, row: Outbox
     const origin = await tx.getFirstAsync<{ business_id: string; account_id: string; project_url: string }>('SELECT business_id,account_id,project_url FROM sync_outbox WHERE operation_id=?', mapping.operationId);
     if (!origin || origin.business_id !== row.businessId || origin.account_id !== row.accountId || origin.project_url !== row.projectUrl) throw new SyncFailure('integrity');
     const saved = await tx.getFirstAsync<{ cloudId: string }>('SELECT cloud_entity_id AS cloudId FROM sync_entity_mappings WHERE project_url=? AND account_id=? AND business_id=? AND entity_type=? AND local_entity_id=?', row.projectUrl, row.accountId, row.businessId, mapping.entityType, mapping.localId);
+    if (mapping.localId !== mapping.cloudId && await tx.getFirstAsync(
+      `SELECT 1 FROM sync_recovered_identities WHERE project_url=? AND account_id=? AND business_id=?
+       AND entity_type=? AND entity_id IN (?,?)`, row.projectUrl, row.accountId, row.businessId,
+      mapping.entityType, mapping.localId, mapping.cloudId)) throw new SyncFailure('integrity');
     if (saved) {
       if (saved.cloudId !== mapping.cloudId) throw new SyncFailure('integrity');
       continue;

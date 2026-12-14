@@ -52,7 +52,7 @@ export async function assertSyncHistoryPreserved(current: Database, source: Data
       ) LIMIT 1`)) throw new Error('This backup is missing the write restriction for a recovered business.');
   // A portable archive cannot transfer billing authority or rewind its
   // cursor. Compare both ways, including when restoring to an empty device.
-  for (const table of ['sync_device_authority', 'sync_document_number_authority', 'sync_document_number_reservations', 'sync_document_number_claims']) {
+  for (const table of ['sync_recovered_identities', 'sync_device_authority', 'sync_document_number_authority', 'sync_document_number_reservations', 'sync_document_number_claims']) {
     const currentRows = new Set((await current.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${table}`)).map(canonicalJson));
     const sourceRows = new Set((await source.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${table}`)).map(canonicalJson));
     if (currentRows.size !== sourceRows.size || [...currentRows].some(row => !sourceRows.has(row))) {
