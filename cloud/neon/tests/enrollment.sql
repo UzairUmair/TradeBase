@@ -296,6 +296,31 @@ begin
         or (purchase_range->>'nextUnreserved')::bigint is distinct from expected_next_number + 128 then
         raise exception 'Replacement device received the wrong initial ranges';
       end if;
+      if to_regprocedure('app_private.guard_billing_recovery_receipt()') is not null then
+        if has_function_privilege('tradebase_runtime_api',
+          'app_private.guard_billing_recovery_receipt()', 'EXECUTE') then
+          raise exception 'Runtime can execute recovery receipt guard';
+        end if;
+        begin
+          update app_private.sync_device_transfers t set recovery_receipt = '{}'::jsonb
+            where t.business_id=business and t.generation=2;
+          raise exception 'Recovery response was editable';
+        exception when check_violation then null;
+        end;
+        begin
+          delete from app_private.sync_device_transfers t where t.business_id=business and t.generation=2;
+          raise exception 'Recovery response was removable';
+        exception when check_violation then null;
+        end;
+        begin
+          insert into app_private.sync_device_transfers
+            select (jsonb_populate_record(null::app_private.sync_device_transfers,
+              to_jsonb(t) || jsonb_build_object('recovery_receipt',response #- '{invoiceRange,prefix}'))).*
+            from app_private.sync_device_transfers t where t.business_id=business and t.generation=2;
+          raise exception 'Incomplete receipt passed validation';
+        exception when check_violation then null;
+        end;
+      end if;
       delete from app_private.sync_snapshots s where s.id=recovery_snapshot;
       if response is distinct from app_private.replace_recovered_billing_device(business,recovery_device,recovery_snapshot,1,frontier,device) then
         raise exception 'Lost transfer response could not be retried after snapshot cleanup';
