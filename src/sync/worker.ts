@@ -25,6 +25,8 @@ export class SyncWorker {
   private numberRetryAttempts = 0;
   private numberRetryAt: number | null = null;
   private hasFullBatch = false;
+  // Worker-local scheduling history only; never a source of authorization.
+  private served = new Set<string>();
   constructor(private store: OutboxStore, private delivery: SyncDelivery, private options: {
     now: () => number; random: () => number; leaseId: () => string;
     timeoutMs?: number; maxOperations?: number; maxPayloadBytes?: number;
@@ -51,10 +53,27 @@ export class SyncWorker {
       for (let count = 0; count < limit; count++) {
         check();
         const remainingBytes = Math.min(256 * 1024, this.options.maxPayloadBytes ?? 256 * 1024) - bytes;
-        if (remainingBytes <= 0) break;
-        const row = await this.store.claim(this.options.now(), this.options.leaseId(), eligible.filter(id => !paused.has(id)), remainingBytes);
+        if (remainingBytes <= 0) { this.hasFullBatch = true; break; }
+        // SQLite chooses the oldest due head, independent of input order. Give
+        // every ready business one turn before admitting repeats (even across batches).
+        const available = eligible.filter(id => !paused.has(id));
+        if (!available.length) break;
+        const fresh = available.filter(id => !this.served.has(id));
+        const claim = (ids: string[]) => this.store.claim(this.options.now(), this.options.leaseId(), ids, remainingBytes);
+        let row = fresh.length ? await claim(fresh) : null;
+        // A null claim with a partial budget may be a large due head.
+        // Preserve its priority until a full budget is available.
+        if (!row && fresh.length && bytes > 0) { this.hasFullBatch = true; break; }
+        if (!row && fresh.length < available.length) {
+          check();
+          this.served.clear();
+          row = await claim(available);
+        }
         if (!row) break;
-        check(); bytes += utf8Bytes(row.payloadJson);
+        check();
+        if (!available.includes(row.businessId)) throw new SyncFailure('authorization');
+        this.served.add(row.businessId);
+        bytes += utf8Bytes(row.payloadJson);
         try {
           // Race the whole refresh/upload/reconciliation, including response-body reads.
           // Late completions never write SQLite; the controller aborts their HTTP work.

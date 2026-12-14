@@ -60,6 +60,33 @@ test('repeated triggers share one flight and upload at most twenty commands per 
   expect(f.worker.needsAnotherBatch()).toBe(true);
 });
 
+test('oldest backlog cannot monopolize short batches and revoked businesses lose their turn', async () => {
+  const f = fixture();
+  const ids = ['old', 'inactive', 'revoked'];
+  f.delivery.eligibleBusinesses.mockResolvedValue(ids);
+  f.store.claim.mockReset().mockImplementation(async (_, leaseId, allowed) => {
+    const businessId = ids.find(id => allowed.includes(id));
+    return businessId ? { ...f.row, businessId, leaseId } : null;
+  });
+  const worker = new SyncWorker(f.store, f.delivery, { now: Date.now, random: () => 0, leaseId: () => 'lease', maxOperations: 1 });
+  await worker.run();
+  await worker.run();
+  f.delivery.eligibleBusinesses.mockResolvedValue(['old', 'inactive']);
+  await worker.run();
+  expect(f.delivery.upload.mock.calls.map(([row]) => row.businessId)).toEqual(['old', 'inactive', 'old']);
+});
+
+test('stop during an empty priority claim prevents fallback into another session', async () => {
+  const f = fixture();
+  f.delivery.eligibleBusinesses.mockResolvedValue(['business', 'inactive']);
+  const worker = new SyncWorker(f.store, f.delivery, { now: Date.now, random: () => 0, leaseId: () => 'lease', maxOperations: 1 });
+  await worker.run();
+  f.store.claim.mockImplementationOnce(async () => { worker.stop(); return null; });
+  await expect(worker.run()).rejects.toThrow('stopped');
+  expect(f.store.claim).toHaveBeenCalledTimes(2);
+  expect(f.delivery.upload).toHaveBeenCalledTimes(1);
+});
+
 test('a transient reservation failure schedules a retry without polling full ranges', async () => {
   const f = fixture();
   let now = 1000;
