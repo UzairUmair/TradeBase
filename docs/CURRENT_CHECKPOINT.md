@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## 14 December — feature/sync-foundation through f569988 (NO-GO)
+
+5d1e7fe: native disposable PostgreSQL 17 through 042 + terms, synthetic auth. Run node scripts/terms-roundtrip.cjs with the absolute PostgreSQL bin directory. Real posting, receipt replay and clean SQLite projection passed after accepting server-derived child and walk-in IDs. Only the original writer posted the next payment. Reader returned WORKSPACE_RECOVERY_REQUIRED. 91e9338 gives eligible businesses turns across batches. f569988 adds disabled Worker route, session-scoped SQL wrapper and receipt validation, not activation. Local PGlite replay/rollback passed. Jest 704 passed; 28 recovery tests rerun after fixture changes. Worker 14, SQLite 6, TypeScript, lint and web export passed; export scan found no privileged key markers. Build 15 remains unchanged. See QA_REPORT.md for read-only production checks. No deployment. Existing untracked tools and evidence preserved.
+
+Next: bind replacement outcome to the authenticated account, prior device and snapshot, including lost-response replay. Verify complete projection and persist authority, evidence and both ranges atomically before opening for billing. Historical tender, corrections and attachment evidence remain unresolved. No Device B billing acceptance.
+
 ## 14 December 2026 — feature/sync-foundation
 
 Financial terms 3d0c09b: opt-in defaults off. Disposable PostgreSQL 17 exercised legacy receipts and new terms at migration 042 followed by 043–046. No hosted rollout. Check against the complete installed Neon definitions before opt-in; unknown historical tender remains unresolved. Next: compare a freshly issued command against its actual snapshot and recovered SQLite rows, including cash-sale child IDs.
