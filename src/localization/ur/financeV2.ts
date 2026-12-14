@@ -1,4 +1,10 @@
 export default {
+  paid: 'ادائیگی',
+  reversed: 'اندراج منسوخ کر دیا گیا',
+  customerReturn: 'گاہک سے واپس لیا گیا مال',
+  supplierReturn: 'سپلائر کو واپس کیا گیا مال',
+  recordSummary: 'دکھائے گئے ریکارڈ: {{count}}',
+  originalInvoice: 'اصل انوائس',
   received:'وصولی',
   areas: { payments: 'ادائیگیاں', expenses: 'اخراجات', accounts: 'مالی کھاتے', returns: 'واپسی' },
   recordCount: '{{count}} ریکارڈ · {{amount}}', activeExpenses: 'واپس کیے گئے اخراجات اس مجموعے میں شامل نہیں ہیں۔',

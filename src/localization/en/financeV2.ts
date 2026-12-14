@@ -1,4 +1,10 @@
 export default {
+  paid: 'Paid',
+  reversed: 'Reversed',
+  customerReturn: 'Customer return',
+  supplierReturn: 'Supplier return',
+  recordSummary: 'Records shown: {{count}}',
+  originalInvoice: 'Original invoice',
   received:'Received',
   workspace: 'Your daily business records',
   areas: { payments: 'Payments', expenses: 'Expenses', accounts: 'Money accounts', returns: 'Returns' },

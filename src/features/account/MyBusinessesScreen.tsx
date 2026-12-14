@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Building2, Plus } from 'lucide-react-native';
@@ -13,6 +13,27 @@ import { AccountFrame } from './AccountFrame';
 import { useAccountAction } from './useAccountAction';
 import { AccountRetryScreen } from './AccountRetryScreen';
 
+type Recovery = 'restoringCloudHistory' | 'cloudHistoryUnavailable' | 'cloudHistoryReadOnly';
+
+export function needsMembershipRefresh(phase: string, online: boolean, count: number) {
+  return online && count === 0 && (phase === 'business_selection' || phase === 'no_businesses');
+}
+
+export async function prepareHistory(
+  ids: string[], current: () => boolean, report: (id: string, state: Recovery) => void,
+) {
+  for (const id of ids) {
+    if (!current()) return;
+    report(id, 'restoringCloudHistory');
+    try {
+      await recoverCloudBusiness(id);
+      if (current()) report(id, 'cloudHistoryReadOnly');
+    } catch {
+      if (current()) report(id, 'cloudHistoryUnavailable');
+    }
+  }
+}
+
 export function MyBusinessesScreen() {
   const { t } = useTranslation('account');
   const businesses = useAccountSessionStore((s) => s.businesses);
@@ -24,17 +45,26 @@ export function MyBusinessesScreen() {
   const [reason, setReason] = useState('');
   const { pending, busy, error, setError, run } = useAccountAction();
   const canRecover = cloudConfig.enabled && Boolean(cloudConfig.workerUrl);
+  const refreshed = useRef<string | null>(null);
+  const [history, setHistory] = useState<{ userId: string; states: Record<string, Recovery> }>();
+  useEffect(() => {
+    if (!user || !needsMembershipRefresh(phase, online, businesses.length)) {
+      refreshed.current = null;
+      return;
+    }
+    if (busy || refreshed.current === user.id) return;
+    refreshed.current = user.id;
+    void run(refreshBusinesses, 'refresh');
+  }, [businesses.length, busy, online, phase, run, user]);
   useEffect(() => {
     if (!canRecover || !online || !user || phase !== 'business_selection') return;
     let cancelled = false;
-    void (async () => {
-      for (const business of businesses) {
-        if (cancelled) return;
-        if (!business.archivedAt && !business.localAvailable) {
-          try { await recoverCloudBusiness(business.id); } catch { /* Opening history can retry. */ }
-        }
-      }
-    })();
+    const ids = businesses.filter(b => !b.archivedAt && !b.localAvailable).map(b => b.id);
+    const states: Record<string, Recovery> = {};
+    void prepareHistory(ids, () => !cancelled, (id, state) => {
+      states[id] = state;
+      setHistory({ userId: user.id, states: { ...states } });
+    });
     return () => { cancelled = true; };
   }, [businesses, canRecover, online, phase, user]);
   const disabled = busy || phase === 'opening_business';
@@ -46,23 +76,29 @@ export function MyBusinessesScreen() {
   return <AccountFrame title={t('businessesTitle')} subtitle={t('businessesSubtitle')}>
     {user?.fullName ? <AppText variant="bodyMedium">{t('greeting', { name: user.fullName })}</AppText> : null}
     {!online ? <AppText color="textSecondary">{t('offlineBusinesses')}</AppText> : null}
-    {!businesses.length ? <Card tone="mint" style={{ gap: 10 }}><Building2 color={colors.primary} size={32} /><AppText variant="h2">{t('emptyTitle')}</AppText><AppText color="textSecondary">{t('emptySubtitle')}</AppText></Card> : null}
-    {businesses.map((business) => <Card key={business.id} style={{ gap: 12 }}>
+    {!businesses.length && pending !== 'refresh' && !error ? <Card tone="mint" style={{ gap: 10 }}><Building2 color={colors.primary} size={32} /><AppText variant="h2">{t('emptyTitle')}</AppText><AppText color="textSecondary">{t('emptySubtitle')}</AppText></Card> : null}
+    {[...businesses].sort((a, b) => Number(!!a.archivedAt) - Number(!!b.archivedAt)).map((business) => {
+      const status = online && phase === 'business_selection' && history && history.userId === user?.id ? history.states[business.id] : undefined;
+      const lifecycle = t(business.archivedAt ? 'restoreBusiness' : 'archiveBusiness');
+      return <Card key={business.id} style={{ gap: 12 }}>
       <Building2 color={colors.primary} size={24} />
       <AppText variant="h2">{business.name}</AppText>
       <AppText color="textSecondary">{t('businessMetadata', { currency: business.currencyCode, role: t(`roles.${business.role}`, { defaultValue: t('roles.member') }) })}</AppText>
       <AppText variant="caption" color={business.archivedAt ? 'warning' : business.localAvailable ? 'primary' : 'textMuted'}>{t(business.archivedAt ? 'archived' : business.localAvailable ? 'availableLocally' : 'cloudOnly')}</AppText>
-      {business.localAvailable || business.archivedAt ? <AppButton label={t('openBusiness')} disabled={disabled || !!business.archivedAt} loading={pending === 'open:' + business.id} onPress={() => void run(async () => { await openBusiness(business.id); router.replace('/(tabs)'); }, 'open:' + business.id)} /> : <>
-        <AppText variant="caption" color="textSecondary">{t(canRecover ? 'cloudHistoryReadOnly' : 'noSync')}</AppText>
-        {canRecover ? <AppButton label={t('cloudHistory')} disabled={disabled}
+      {business.archivedAt ? null : business.localAvailable ? <AppButton label={t('openBusiness')} accessibilityLabel={`${t('openBusiness')}, ${business.name}`} disabled={disabled} loading={pending === 'open:' + business.id} onPress={() => void run(async () => { await openBusiness(business.id); router.replace('/(tabs)'); }, 'open:' + business.id)} /> : <>
+        <AppText variant="caption" accessibilityLiveRegion="polite" color={status === 'cloudHistoryUnavailable' ? 'warning' : 'textSecondary'}>
+          {t(canRecover ? status ?? 'cloudHistoryReadOnly' : 'noSync')}
+        </AppText>
+        {canRecover ? <AppButton label={t('cloudHistory')} accessibilityLabel={`${t('cloudHistory')}, ${business.name}`} disabled={disabled}
           onPress={() => router.push({ pathname: '/account/cloud-history', params: { id: business.id } })} /> : null}
         <AppButton variant="secondary" label={t('restoreWorkspace')} disabled={disabled} onPress={() => router.push('/account/workspace-restore')} />
       </>}
       {mayManage(business.role) ? <>
         {business.id === activeBusinessId && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('archiveActiveBlocked')}</AppText> : null}
-        <AppButton label={t(business.archivedAt ? 'restoreBusiness' : 'archiveBusiness')} variant={business.archivedAt ? 'secondary' : 'dangerOutline'} disabled={disabled || !online || (!business.archivedAt && business.id === activeBusinessId)} onPress={() => { setError(''); setReason(''); setChange({ id: business.id, archived: !business.archivedAt }); }} />
+        <AppButton label={lifecycle} accessibilityLabel={`${lifecycle}, ${business.name}`} variant="ghost" disabled={disabled || !online || (!business.archivedAt && business.id === activeBusinessId)} onPress={() => { setError(''); setReason(''); setChange({ id: business.id, archived: !business.archivedAt }); }} />
       </> : null}
-    </Card>)}
+    </Card>;
+    })}
     {error ? <AppText accessibilityRole="alert" color="danger">{error}</AppText> : null}
     <AppButton icon={Plus} label={t('createBusiness')} disabled={disabled || !online} onPress={() => router.push('/business-create')} />
     <AppButton label={t('refresh')} variant="secondary" loading={pending === 'refresh'} disabled={disabled || !online} onPress={() => void run(refreshBusinesses, 'refresh')} />
