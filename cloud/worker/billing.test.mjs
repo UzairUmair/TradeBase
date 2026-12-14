@@ -17,8 +17,8 @@ function withAccess({ accessFor }) {
 }
 // Tests deliberately supply malformed JSON and incomplete runtime bindings.
 /** @param {unknown} [body] @param {object} [env] */
-function post(worker, body = input, env = enabled, bearer = token, query = '') {
-  return worker.fetch(new Request('https://worker.invalid/recovery/v1/replace-billing' + query, {
+function post(worker, body = input, env = enabled, bearer = token, query = '', version = 'v1') {
+  return worker.fetch(new Request(`https://worker.invalid/recovery/${version}/replace-billing` + query, {
     method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
   }), env);
 }
@@ -65,5 +65,26 @@ test('replacement rejects mismatched receipts and missing, malformed or disconti
     { invoiceRange: { ...receipt.invoiceRange, prefix: '' } }, { purchaseRange: { ...receipt.purchaseRange, nextUnreserved: '130' } }]) {
     const worker = withAccess({ accessFor: () => ({ replaceRecoveredBillingDevice: () => ({ ...receipt, ...patch }) }) });
     assert.equal((await post(worker)).status, 503);
+  }
+});
+
+test('V2 binds operation, prior authority and snapshot around a validated V1 receipt', async () => {
+  const body = { ...input, operationId: crypto.randomUUID() };
+  const envelope = { schemaVersion: 2, operationId: body.operationId, accountId: crypto.randomUUID(),
+    previousDeviceId: input.confirmedPreviousDevice, previousGeneration: '2', snapshotId: input.snapshotId, receipt };
+  let result = envelope;
+  const worker = withAccess({ accessFor: () => ({ replaceRecoveredBillingDeviceV2(value) {
+    assert.deepEqual(value, body); return result;
+  } }) });
+  const send = (value = body, env = { BILLING_DEVICE_REPLACEMENT_V2: 'true' }) => post(worker, value, env, token, '', 'v2');
+  assert.equal((await send(body, enabled)).status, 404);
+  for (const value of [input, { ...body, operationId: null }, { ...body, accountId: envelope.accountId }]) {
+    assert.equal((await send(value)).status, 400);
+  }
+  assert.deepEqual(await (await send()).json(), envelope);
+  for (const patch of [{ operationId: crypto.randomUUID() }, { snapshotId: input.deviceId }, { accountId: null },
+    { previousGeneration: 2 }, { previousDeviceId: body.deviceId }, { extra: true }, { receipt: { ...receipt, invoiceRange: null } }]) {
+    result = { ...envelope, ...patch };
+    assert.equal((await send()).status, 503);
   }
 });

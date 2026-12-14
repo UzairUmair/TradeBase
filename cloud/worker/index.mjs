@@ -83,6 +83,16 @@ function makeAccess(env, hash) {
         ${expectedFrontier}::bigint, ${confirmedPreviousDevice}::uuid) as result`;
       return row.result;
     },
+    async replaceRecoveredBillingDeviceV2({ operationId, businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice }) {
+      // Only a session-checking runtime wrapper may verify snapshot delivery and
+      // the live frontier atomically. Never fall back to owner credentials.
+      if (!env.RUNTIME_DATABASE_URL) throw new RequestError(503, 'service_unavailable');
+      const sql = database(env, 'RUNTIME_DATABASE_URL');
+      const [row] = await sql`select tradebase_api.replace_recovered_billing_device_v2(decode(${hash}, 'hex'), ${operationId}::uuid,
+        ${businessId}::uuid, ${deviceId}::uuid, ${snapshotId}::uuid, ${expectedGeneration}::bigint,
+        ${expectedFrontier}::bigint, ${confirmedPreviousDevice}::uuid) as result`;
+      return row.result;
+    },
     async attachmentUploadGrant(path, scope) {
       const sql = database(env, 'FILES_DATABASE_URL');
       const [row] = await sql`select * from tradebase_api.attachment_upload_grant(decode(${hash}, 'hex'), ${path},
@@ -136,15 +146,22 @@ const isId = value => typeof value === 'string' && uuid.test(value);
 const positiveCounter = value => typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value)
   && Number.isSafeInteger(Number(value));
 
-async function replaceBilling(request, access) {
+async function replaceBilling(request, access, v2 = false) {
   const body = await readObject(request, 1024);
   const { businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice } = body;
-  if (Object.keys(body).length !== 6 || ![businessId, deviceId, snapshotId, confirmedPreviousDevice].every(isId)
+  if (Object.keys(body).length !== (v2 ? 7 : 6) || (v2 && !isId(body.operationId))
+      || ![businessId, deviceId, snapshotId, confirmedPreviousDevice].every(isId)
       || deviceId.toLowerCase() === confirmedPreviousDevice.toLowerCase()
       || !positiveCounter(expectedGeneration) || Number(expectedGeneration) >= Number.MAX_SAFE_INTEGER
       || !positiveCounter(expectedFrontier)) throw new RequestError(400, 'invalid_request');
 
-  const receipt = await access.replaceRecoveredBillingDevice(body);
+  const result = v2 ? await access.replaceRecoveredBillingDeviceV2(body) : await access.replaceRecoveredBillingDevice(body);
+  if (v2 && (result?.schemaVersion !== 2 || Object.keys(result).length !== 7 || !isId(result.accountId)
+      || result.operationId !== body.operationId.toLowerCase() || result.snapshotId !== snapshotId.toLowerCase()
+      || result.previousDeviceId !== confirmedPreviousDevice.toLowerCase() || result.previousGeneration !== expectedGeneration)) {
+    throw new RequestError(503, 'service_unavailable');
+  }
+  const receipt = v2 ? result.receipt : result;
   const matches = value => value?.schemaVersion === 1 && value.businessId === businessId.toLowerCase()
     && value.deviceId === deviceId.toLowerCase() && value.generation === String(Number(expectedGeneration) + 1);
   const range = (value, kind) => matches(value) && Object.keys(value).length === 10
@@ -158,7 +175,7 @@ async function replaceBilling(request, access) {
       || receipt.invoiceRange.reservationId.toLowerCase() === receipt.purchaseRange.reservationId.toLowerCase()) {
     throw new RequestError(503, 'service_unavailable');
   }
-  return receipt;
+  return result;
 }
 
 function safeError(error) {
@@ -233,6 +250,12 @@ export function createWorker({ verify = verifyFirebaseIdentity, issue = issueSes
             || (snapshotId === null && cursor !== '0')
             || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new RequestError(400, 'invalid_request');
           return json(200, await access.recoverySnapshot({ businessId, registrationId, requestId, snapshotId, cursor, limit }));
+        }
+        if (url.pathname === '/recovery/v2/replace-billing') {
+          if (env.BILLING_DEVICE_REPLACEMENT_V2 !== 'true' || request.method !== 'POST' || url.search) {
+            throw new RequestError(404, 'operation_not_supported');
+          }
+          return json(200, await replaceBilling(request, access, true));
         }
         if (url.pathname === '/recovery/v1/replace-billing') {
           if (env.BILLING_DEVICE_REPLACEMENT !== 'true' || request.method !== 'POST' || url.search) {

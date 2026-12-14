@@ -57,11 +57,20 @@ test('the Worker receives the Firebase exchange and opaque authenticated request
   const scope = client.captureAccount();
   expect(scope).toMatchObject({ userId: canonical, url: config.supabaseUrl });
   await client.requestSyncRpc(scope, 'sync_command_receipt', {}, new AbortController().signal);
+  const revision = await client.preparePilotSession(scope);
+  const input = { operationId: 'op', businessId: 'business', deviceId: 'reader', snapshotId: 'snap',
+    expectedGeneration: '2', expectedFrontier: '8', confirmedPreviousDevice: 'writer' };
+  const signal = new AbortController().signal;
+  await expect(client.requestBillingReplacement(scope, input, signal, revision + 1)).rejects.toThrow('session changed');
+  await expect(client.requestBillingReplacement({ ...scope, userId: 'other' }, input, signal, revision)).rejects.toThrow('account changed');
+  transport.mockResolvedValueOnce(reply({}, 204));
+  await client.requestBillingReplacement(scope, input, signal, revision);
+  expect(JSON.parse(String(transport.mock.calls[2][1]?.body))).toEqual(input);
   await client.signOut();
   expect(firebaseTransport.mock.calls.map(([url]) => url)).toContain(`${workerUrl}/functions/v1/firebase-session`);
   expect(transport.mock.calls.map(([url]) => url)).toEqual([
     `${workerUrl}/auth/v1/user`, `${workerUrl}/rest/v1/rpc/sync_command_receipt`,
-    `${workerUrl}/auth/v1/logout?scope=local`,
+    `${workerUrl}/recovery/v2/replace-billing`, `${workerUrl}/auth/v1/logout?scope=local`,
   ]);
   expect(transport.mock.calls[1][1]?.headers).toMatchObject({ Authorization: `Bearer ${data.access_token}` });
   expect(parseAccountCloudConfig({ workerUrl: `${workerUrl}/wrong-path`, url: config.supabaseUrl, key: 'sb_publishable_fixture' }).enabled).toBe(false);

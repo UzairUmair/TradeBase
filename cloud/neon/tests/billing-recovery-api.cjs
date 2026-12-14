@@ -9,7 +9,7 @@ const read = file => fs.readFileSync(file, 'utf8');
 
 // Exercise the existing synthetic enrollment fixture under the runtime role,
 // retaining its numbering, failed allocation, immutable receipt and posting checks.
-function fixture() {
+function fixture(v2 = false) {
   let sql = read(path.join(__dirname, 'enrollment.sql'));
   const call = 'tradebase_api.replace_recovered_billing_device(recovery_token,business,recovery_device,recovery_snapshot,1,frontier,device)';
   function inject(anchor, before, after = '') {
@@ -50,6 +50,33 @@ function fixture() {
     ${reject(call.replace(',device)', ',gen_random_uuid())'), 'changed confirmation')}
     ${reject(call.replace(',frontier,', ',frontier+1,'), 'changed frontier')}`);
   inject('if (select count(*) from app_private.sync_document_number_reservations r where r.business_id=business', 'reset role;');
+  if (v2) {
+    sql = sql.replace('actor uuid;', 'actor uuid; replacement_id uuid := gen_random_uuid(); envelope jsonb;');
+    inject("if has_function_privilege('tradebase_session_api',", 'replacement_id := gen_random_uuid();');
+    inject(`response := ${call};`, '', `
+      envelope := response;
+      response := envelope->'receipt';
+      if envelope is distinct from jsonb_build_object('schemaVersion',2,'operationId',replacement_id,
+        'accountId',actor,'previousDeviceId',device,'previousGeneration','1','snapshotId',recovery_snapshot,
+        'receipt',response) then raise exception 'Wrong V2 binding'; end if;
+      ${reject(call.replace('recovery_token', 'token'), 'wrong session replay')}
+      ${reject(call.replace('replace_recovered_billing_device(',
+        'replace_recovered_billing_device_v2(').replace('recovery_token,','recovery_token,gen_random_uuid(),'), 'competing operation')}
+    `);
+    inject('delete from app_private.sync_snapshots s where s.id=recovery_snapshot;', `
+      begin
+        update app_private.billing_recovery_operations set operation_id=gen_random_uuid() where operation_id=replacement_id;
+        raise exception 'Mutable operation';
+      exception when check_violation then null; end;
+      if has_function_privilege('tradebase_runtime_api',
+        'tradebase_api.replace_recovered_billing_device(bytea,uuid,uuid,uuid,bigint,bigint,uuid)','execute') then
+        raise exception 'V1 bypass'; end if;`);
+    sql = sql.replace(`if response is distinct from ${call}`, `if envelope is distinct from ${call}`)
+      .replace(/tradebase_api\.replace_recovered_billing_device\((recovery_token|token|null),/g,
+        'tradebase_api.replace_recovered_billing_device_v2($1,replacement_id,')
+      .replace('replace_recovered_billing_device(bytea,uuid,uuid,uuid,bigint,bigint,uuid)',
+        'replace_recovered_billing_device_v2(bytea,uuid,uuid,uuid,uuid,bigint,bigint,uuid)');
+  }
   // PGlite's fresh in-memory database is named postgres; never connect externally.
   return sql.replace('tradebase_test_%', 'postgres');
 }
@@ -66,6 +93,8 @@ function fixture() {
       await db.exec(read(path.join(neon, `${name}.sql`)));
     }
     await db.exec(fixture());
-    console.log('PASS isolated billing recovery API');
+    await db.exec(read(path.join(neon, 'billing-recovery-v2.sql')));
+    await db.exec(fixture(true));
+    console.log('PASS isolated billing recovery API V1 and V2');
   } finally { await db.close(); }
 })().catch(e => { console.error(e.code, e.message, e.where); process.exitCode = 1; });

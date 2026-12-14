@@ -609,6 +609,15 @@ export class CloudAuthClient {
     if (!this.requireConfig().workerUrl) throw new Error('Invoice template sync requires the TradeBase Worker.');
     return this.requestSyncPost(scope, '/settings/v1/invoice-template', input, signal);
   }
+  async requestBillingReplacement(scope: CloudAccountScope, input: {
+    operationId: string; businessId: string; deviceId: string; snapshotId: string;
+    expectedGeneration: string; expectedFrontier: string; confirmedPreviousDevice: string;
+  }, signal: AbortSignal, sessionRevision: number): Promise<Response> {
+    if (!this.requireConfig().workerUrl || !Number.isSafeInteger(sessionRevision) || sessionRevision < 1) {
+      throw new Error('Billing transfer requires a verified Worker session.');
+    }
+    return this.requestSyncPost(scope, '/recovery/v2/replace-billing', input, signal, sessionRevision);
+  }
   requestRecoverySnapshot(scope: CloudAccountScope, input: Record<string, unknown>, signal: AbortSignal, sessionRevision: number): Promise<Response> {
     if (!this.requireConfig().workerUrl) throw new Error('Cloud recovery requires the TradeBase Worker.');
     return this.requestSyncPost(scope, '/recovery/v1/snapshot', input, signal, sessionRevision);
