@@ -1,1 +1,21 @@
-export default {};
+export default {
+  products: 'Products', addProduct: 'Add product', searchProducts: 'Search products by name or code',
+  stockStatus: 'Stock status', allProducts: 'All products', inStock: 'In stock', lowStock: 'Low stock', outOfStock: 'Out of stock',
+  catalogCount: '{{count}} products', noMatches: 'No matching products', noProducts: 'Add your first product',
+  searchHelp: 'Try another name or change the stock filter.', addProductHelp: 'Save a product to use it in invoices and track its stock.',
+  stockValueLabel: 'Stock value', stockValueHelp: 'Based on current purchase cost, not your selling prices.',
+  stock: 'Stock', categories: 'Categories', units: 'Units', unit: 'Unit', skuOptional: 'Product code / SKU (optional)',
+  saveProduct: 'Save product', saveService: 'Save service', saveNeedsAttention: 'Could not finish saving',
+  editProduct: 'Edit product', sellingPrice: 'Selling price', purchaseCost: 'Purchase cost', productName: 'Product name',
+  category: 'Category', moreDetails: 'More details', hideDetails: 'Hide more details', lowStockThreshold: 'Low-stock alert quantity',
+  inventoryHistoryHint: 'Use a purchase or stock adjustment to change stock. Units cannot change once this product has a stock or document history.',
+  optionalDetails: 'Optional details', quantity: 'Quantity', unitCost: 'Unit cost', purchaseTotal: 'Purchase total',
+  supplier: 'Supplier', receivingWarehouse: 'Receiving warehouse', product: 'Product', newPurchase: 'New purchase',
+  savePurchase: 'Save purchase', reloadPurchase: 'Open saved purchase', addItem: 'Add item', items: 'Items',
+  purchaseEffect: 'Saving adds these items to stock and records what you owe the supplier. Record any payment separately.',
+  noPurchaseItems: 'No items added', noPurchaseItemsHelp: 'Choose a product, quantity and unit cost, then tap Add item.',
+  purchaseDate: 'Purchase date', dueDate: 'Due date', supplierBillNumber: 'Supplier bill number (optional)', notes: 'Notes (optional)',
+  newSupplier: 'Add supplier', editSupplier: 'Edit supplier', supplierName: 'Supplier name', saveSupplier: 'Save supplier',
+  phone: 'Phone', contactPerson: 'Contact person (optional)', email: 'Email (optional)', city: 'City (optional)', address: 'Address (optional)',
+  contactDetails: 'More contact details', hideContactDetails: 'Hide contact details',
+};

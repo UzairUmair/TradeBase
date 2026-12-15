@@ -88,6 +88,8 @@ export interface Discount {
 
 export interface PricedLineInput {
   id: string;
+  /** Stable tie breaker that preserves catalog order while distinguishing duplicate lines. */
+  allocationKey?: string;
   quantityMilli: number;
   unitPriceMinor: number;
   discount?: Discount;
@@ -133,7 +135,7 @@ export interface InvoiceTotals {
 }
 
 /** Deterministic largest-remainder allocation; ID breaks exact ties. */
-export function allocateProportionally(total: number, weights: readonly { id: string; weight: number }[]): Map<string, number> {
+export function allocateProportionally(total: number, weights: readonly { id: string; weight: number; allocationKey?: string }[]): Map<string, number> {
   checkedInteger(total, 'Allocated amount');
   if (new Set(weights.map((part) => part.id)).size !== weights.length) {
     throw new DomainError('INVALID_ALLOCATION', 'Allocation line identifiers must be unique.');
@@ -149,10 +151,10 @@ export function allocateProportionally(total: number, weights: readonly { id: st
   const requested = BigInt(total);
   const rows = eligible.map((part) => {
     const numerator = requested * BigInt(part.weight);
-    return { id: part.id, amount: numerator / denominator, remainder: numerator % denominator };
+    return { id: part.id, allocationKey: part.allocationKey ?? part.id, amount: numerator / denominator, remainder: numerator % denominator };
   });
   let remaining = requested - rows.reduce((sum, row) => sum + row.amount, 0n);
-  rows.sort((a, b) => (a.remainder === b.remainder ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.remainder > b.remainder ? -1 : 1));
+  rows.sort((a, b) => (a.remainder === b.remainder ? (a.allocationKey < b.allocationKey ? -1 : a.allocationKey > b.allocationKey ? 1 : 0) : a.remainder > b.remainder ? -1 : 1));
   for (const row of rows) {
     if (remaining === 0n) break;
     row.amount += 1n;
@@ -211,6 +213,7 @@ export function calculateInvoice(input: InvoiceCalculationInput): InvoiceTotals 
   const allocations = allocateProportionally(invoiceDiscountMinor, lineBase.map((line) => ({
     id: line.line.id,
     weight: line.eligibleAmount,
+    allocationKey: line.line.allocationKey,
   })));
   const lines = lineBase.map(({ line, grossMinor, itemDiscountMinor, eligibleAmount }): CalculatedLine => {
     const documentPart = allocations.get(line.id) ?? 0;

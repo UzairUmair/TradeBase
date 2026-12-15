@@ -14,7 +14,7 @@ jest.mock('@/database/client', () => {
   };
   return { inReadTransaction: async work => work(db), __native: native, __statements: statements };
 });
-jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID(), CryptoDigestAlgorithm: { SHA256: 'sha256' }, digestStringAsync: async (_, text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex') }));
 
 const { performance } = require('node:perf_hooks');
 const { migrations } = require('@/database/migrations');

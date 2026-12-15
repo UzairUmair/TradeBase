@@ -1,5 +1,33 @@
 # Production release blockers
 
+## Current Android and hosted acceptance
+
+| User-visible workflow | Reproduction and change | Acceptance |
+| --- | --- | --- |
+| Sign-in appeared to close the app once | The reported phone and failing binary are unavailable. The coordinator regressions exercise interrupted startup, membership failures, retry, and late logout. | **Blocked** on a physical-device reproduction or genuine provider acceptance. |
+| Cold startup after connectivity drops during membership verification | Simulated a restored Firebase session followed by a failed membership request. Startup now offers the same account's valid offline grant and waits for the configured PIN or biometrics before opening SQLite. | **Passed** in the Android coordinator regression. Physical cold-start unlock remains unexercised. |
+| Online business opening when secure storage fails | Simulated SecureStore rejecting the offline grant write. The verified online business list now remains available. Offline access depends on a valid saved grant. | **Passed** in the coordinator regression. |
+| Uzair Fashion opens after clearing app data | Membership can still be visible without the accounting workspace. The app can restore a matching backup. Cloud history completeness for this business still requires evidence. | **Blocked** on an authoritative source for the financial history. |
+| Live Supabase posting and recovery | The hosted catalog matched the legacy migration reference and exposed no versioned sync RPCs. The disposable 045 upgrade preserved existing financial rows and closed registration outside a nominated business. | **Pending** the exact synthetic pilot identity, deployment and hosted app acceptance. |
+| Business logo survives local backup and restore | File-backed backup regression rejects cross-business logo references and oversized encoded dimensions while preserving the current logo. | **Passed** locally. Hosted logo transfer and retrieval remain unexercised. |
+
+## December 10 release engineering update
+
+| Gate | Local evidence | Remaining release acceptance |
+| --- | --- | --- |
+| Remembered native sign-in | Account-scoped secure receipt, PIN or biometric unlock, and in-place reconnect | Signed-in Android and iOS cold-start, airplane-mode posting, logout and revoked-session tests with synthetic data |
+| Native Google | Android package registered in Firebase with SHA-1 and SHA-256 from the internal signer. Android Credential Manager exchanges a Google credential through the existing Firebase identity bridge. | Real Google account selection and sign-in on installed Android, same UUID for existing account, and separate production certificate acceptance |
+| Hosted financial sync | SQLite-to-PostgreSQL pilot through migration 045 verifies approved initial device enrollment, automatic reconnect, document numbers, and financial parity | Finish the exact synthetic scope, deploy the reviewed SQL and bridge, and exercise the scenario on the hosted pilot and installed APK. |
+| Attachments and fresh-device recovery | Existing local attachment and backup flows remain available | Private attachment delivery and revocation acceptance, verified financial hydration, and number authority for writable recovery |
+| Public distribution | Internal Android signer and version code used for local testing | Production signing ownership, signed release artifacts, native permissions review and installed verification, distribution owner approval |
+
+> December 8 Phase 4 update: the user has authorized local foundation engineering.
+> A SQLite outbox, bounded worker and durable status are now implemented; see
+> [A–O status](PHASE4_COMPLETION_REPORT.md). The older Phase 4A PowerSync owner gate
+> below does not block that local work. Hosted activation remains gated, with zero
+> eligible businesses. Command mappings, server device authorization, incremental
+> downloads and fresh-device hydration remain unfinished engineering.
+
 Status: 2026-12-04, Phase 3B implementation and development acceptance in progress. Production cloud, sync, migration, recovery and native release acceptance remain **NOT ACCEPTED**. See the [A–N report](PHASE3B_ACCEPTANCE.md) for the integrated implementation status. Existing local/SQL checks do not establish actual service or native results.
 
 | Gate | Evidence required to close | Current disposition |

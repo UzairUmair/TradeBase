@@ -1,0 +1,257 @@
+/* global jest, expect, afterAll, test */
+'use strict';
+
+// This opt-in integration test uses the app's actual local posting services and
+// ProductionAdapter. SQLite, crypto and secure storage use Node test bindings.
+jest.mock('expo-secure-store', () => {
+  const keys = new Map();
+  return { getItemAsync: async key => keys.get(key) ?? null, setItemAsync: async (key,value) => keys.set(key,value) };
+});
+jest.mock('expo-sqlite', () => {
+  const { DatabaseSync } = jest.requireActual('node:sqlite');
+  const fs = jest.requireActual('node:fs'); const path = jest.requireActual('node:path'); const os = jest.requireActual('node:os');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tradebase-production-sync-')); const handles = [];
+  let installation = 0;
+  return { openDatabaseAsync: async name => {
+    const native = new DatabaseSync(path.join(directory, `${installation}-${name}`)); handles.push(native);
+    return { execAsync: async sql => native.exec(sql), runAsync: async (sql,...params) => native.prepare(sql).run(...params),
+      getFirstAsync: async (sql,...params) => native.prepare(sql).get(...params) ?? null, getAllAsync: async (sql,...params) => native.prepare(sql).all(...params),
+      closeAsync: async () => { if (native.isOpen) native.close(); }, withTransactionAsync: async work => { native.exec('BEGIN'); try { await work(); native.exec('COMMIT'); } catch (e) { native.exec('ROLLBACK'); throw e; } } };
+  }, __installation: value => { installation=value; },
+  __cleanup: () => { handles.forEach(db => { if (db.isOpen) db.close(); }); fs.rmSync(directory,{recursive:true,force:true}); } };
+});
+jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID(), CryptoDigestAlgorithm: { SHA256:'sha256' },
+  digestStringAsync: async (_,text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex'),
+  digest: async (_,bytes) => Uint8Array.from(jest.requireActual('node:crypto').createHash('sha256').update(bytes).digest()).buffer,
+  getRandomBytesAsync: async length => jest.requireActual('node:crypto').randomBytes(length) }));
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { createProductionAdapter } = require('../src/sync/productionAdapter');
+const { SyncWorker } = require('../src/sync/worker');
+const { createOutboxStore } = require('../src/sync/store');
+const localDb = require('../src/database/client');
+const { createBusiness } = require('../src/services/businessService');
+const { createOrUpdateParty, createOrUpdateCatalogItem } = require('../src/services/masterDataService');
+const { postInvoice } = require('../src/services/invoiceService');
+const { postPayment } = require('../src/services/paymentService');
+const { createProductionPersistence } = require('../src/sync/productionPersistence');
+const projectUrl = 'https://sync-harness.invalid';
+let accountId = randomUUID(); const sessionId = randomUUID(); const registrationId = randomUUID();
+const read = work => localDb.inReadTransaction(work);
+
+const sqlLiteral = value => `'${String(value).replaceAll("'","''")}'`;
+const jsonArg = value => `${sqlLiteral(JSON.stringify(value))}::jsonb`;
+function query(sql) {
+  const result = spawnSync(psql,['-X','-w','-h','127.0.0.1','-p',String(pgPort),'-U','postgres','-d',database,'-At','-v','ON_ERROR_STOP=1','-c',sql],
+    { encoding:'utf8',windowsHide:true,env:{...process.env,PGPASSWORD:password,PGCONNECT_TIMEOUT:'5',PGOPTIONS:'-c statement_timeout=30000 -c lock_timeout=10000'} });
+  if (result.status !== 0) throw new Error(`PostgreSQL fixture/query failed: ${result.stderr || result.stdout}`);
+  return result.stdout.trim();
+}
+function rpcSql(rpc,args) {
+  if (rpc === 'sync_post_command') return `public.sync_post_command(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.operation_id)}::uuid,${sqlLiteral(args.command)},${jsonArg(args.payload)},${jsonArg(args.envelope)})`;
+  if (rpc === 'sync_command_receipt') return `public.sync_command_receipt(${sqlLiteral(args.business_id)}::uuid,${sqlLiteral(args.operation_id)}::uuid,${sqlLiteral(args.device_id)}::uuid,${Number(args.device_generation)})`;
+  if (rpc === 'register_sync_device') return `public.register_sync_device(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_registration_id)}::uuid,${sqlLiteral(args.p_label)})`;
+  if (rpc === 'sync_snapshot') return `public.sync_snapshot(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_device_id)}::uuid,${Number(args.p_generation)},${sqlLiteral(args.p_request_id)}::uuid,${args.p_snapshot_id ? sqlLiteral(args.p_snapshot_id) : 'null'}::uuid,${sqlLiteral(args.p_from_cursor)},${Number(args.p_limit)})`;
+  if (rpc === 'approve_sync_device_transfer') return `public.approve_sync_device_transfer(${sqlLiteral(args.p_business_id)}::uuid,${sqlLiteral(args.p_target_device_id)}::uuid,${Number(args.p_expected_generation)},${Number(args.p_expected_frontier)},${args.p_lost_confirmation ? sqlLiteral(args.p_lost_confirmation) : 'null'})`;
+  throw new Error(`RPC is not exposed by this harness: ${rpc}`);
+}
+const psql=path.join(process.env.TERMS_BIN,'psql'),pgPort=process.env.TERMS_PORT,database='tradebase_test_terms',password=process.env.PGPASSWORD;
+let device,businessId;
+const replacement=process.env.TERMS_REPLACEMENT==='1';
+const subject=`fixture-${randomUUID()}`;
+const token=()=>`decode('${require('node:crypto').randomBytes(32).toString('hex')}','hex')`;
+const writer=token(), reader=token();
+let activeToken=writer;
+function issue(hash, initial) {
+  return query(`SET ROLE tradebase_session_api; SELECT account_id FROM tradebase_api.issue_enrollment_session(
+    '${subject}',${hash},clock_timestamp()+interval '10 minutes',${initial},null)`).split('\n').at(-1);
+}
+function runtime(expression){
+  return JSON.parse(query(`SET ROLE tradebase_runtime_api; SELECT coalesce(to_jsonb(${expression}),'null'::jsonb)`).split('\n').at(-1));
+}
+let rpcFailure;
+const receipts=new Map();
+async function callRpc(rpc,args){
+ const claims={sub:accountId,role:'authenticated',session_id:sessionId,is_anonymous:false};
+ const send=()=>replacement ? runtime(`tradebase_api.invoke_worker_rpc(${activeToken},${sqlLiteral('rpc/'+rpc)},${jsonArg(args)})`) : JSON.parse(query(`SET request.jwt.claim.sub='${accountId}'; SET request.jwt.claim.role='authenticated'; SET request.jwt.claims=${sqlLiteral(JSON.stringify(claims))}; SET ROLE authenticated; SELECT coalesce((${rpcSql(rpc,args)})::text,'null')`).split('\n').at(-1));
+ const result=send();
+ if(rpc==='sync_post_command'||rpc==='sync_post_reserved_document_v1') {expect(send()).toEqual(result); receipts.set(args.operation_id,result);}
+ return result;
+}
+afterAll(async()=>{await localDb.detachAccountDatabase();require('expo-sqlite').__cleanup();});
+test('financial terms roundtrip',async()=>{
+  if(replacement){
+    query('INSERT INTO app_private.worker_enrollment_readiness DEFAULT VALUES');
+    accountId=issue(writer,true);
+  }
+  await localDb.detachAccountDatabase(); await localDb.openAccountDatabase(projectUrl,accountId);
+  if(replacement){
+    const operationId=randomUUID(),name='Loopback production slice';
+    businessId=await callRpc('create_business',{p_operation_id:operationId,p_name:name,p_currency_code:'PKR'});
+    await createBusiness({id:businessId,operationId,name});
+    expect(await callRpc('sync_pilot_enrollment_status_v1',{p_business_id:businessId,p_registration_id:registrationId,
+      p_initialization_operation_id:operationId})).toMatchObject({registrationAllowed:true});
+  } else {
+  const s=await createBusiness({name:'Loopback production slice'}); businessId=s.id;
+  // Synthetic native Auth/business entitlement fixture; no hosted project or credentials.
+  query(`create table if not exists auth.sessions(id uuid primary key,user_id uuid not null references auth.users);
+    insert into auth.users(id,email) values(${sqlLiteral(accountId)}::uuid,'sync-harness@example.invalid');
+    insert into auth.sessions(id,user_id) values(${sqlLiteral(sessionId)}::uuid,${sqlLiteral(accountId)}::uuid);
+    insert into app_private.firebase_identities(project_id,subject,user_id) values('tradebase-5a52c','sync-harness-${accountId}',${sqlLiteral(accountId)}::uuid);
+    insert into public.businesses(id,name,owner_user_id) values(${sqlLiteral(businessId)}::uuid,'Loopback production slice',${sqlLiteral(accountId)}::uuid);
+    insert into public.business_members(business_id,user_id,role,active) values(${sqlLiteral(businessId)}::uuid,${sqlLiteral(accountId)}::uuid,'owner',true);`);
+  }
+  const registered=await callRpc('register_sync_device',{p_business_id:businessId,p_registration_id:registrationId,p_label:'TradeBase financial pilot'},new AbortController().signal);
+  device={deviceId:registered.deviceId,deviceGeneration:1};
+  if(!replacement) await callRpc('approve_sync_device_transfer',{p_business_id:businessId,p_target_device_id:device.deviceId,p_expected_generation:Number(registered.generation),p_expected_frontier:Number(registered.frontier)},new AbortController().signal);
+  await localDb.inWriteTransaction(tx=>tx.runAsync(`INSERT INTO sync_device_authority(business_id,account_id,project_url,device_id,generation,state,verified_at)
+    VALUES(?,?,?,?,?,'active',?)`,businessId,accountId,projectUrl,device.deviceId,device.deviceGeneration,new Date().toISOString()));
+
+  const accountScope={accountId,projectUrl}; const store=createOutboxStore(accountScope);
+  const adapter=createProductionAdapter({financialTermsV1:true,scope:accountScope,assertCurrent(){},eligibleBusinesses:async()=>[businessId],...createProductionPersistence(),request:(...args)=>callRpc(...args).catch(e=>{rpcFailure??=e;throw e})});
+  let now=Date.now(); const worker=()=>new SyncWorker(store,adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20});
+
+  if(replacement){
+    now=Date.now()+1000; await worker().run();
+ if(rpcFailure) throw rpcFailure;
+    expect(await read(tx=>tx.getAllAsync("select status,last_error_code from sync_outbox where status!='confirmed'"))).toEqual([]);
+    const ranges=require('../src/sync/documentNumberReservations').createDocumentNumberReservations(accountScope,callRpc);
+    await ranges.beginCutover(businessId);
+    await ranges.replenish(businessId,new AbortController().signal);
+  }
+  const cash=await read(tx=>tx.getFirstAsync('SELECT id FROM financial_accounts WHERE business_id=? AND is_default=1',businessId));
+  const unit=await read(tx=>tx.getFirstAsync('SELECT id FROM units WHERE business_id=? LIMIT 1',businessId));
+ const service=await createOrUpdateCatalogItem(businessId,{itemType:'service',name:'Service',unitId:unit.id,tracksInventory:false,retailPriceMinor:200});
+ const base={businessId,transactionDate:'2026-12-08',operationId:randomUUID(),dueDate:'2027-01-20',items:[{catalogItemId:service,quantityMilli:1000,unitPriceMinor:200}]};
+ await postInvoice({...base,customerId:null,cashAccountId:cash.id});
+ const customerId=await createOrUpdateParty(businessId,'customer',{name:'Synthetic buyer'});
+ const creditId=randomUUID();
+ const invoice=await postInvoice({...base,operationId:creditId,customerId,dueDate:'2027-02-01'});
+ const payment={businessId,transactionDate:base.transactionDate,direction:'in',partyId:customerId,financialAccountId:cash.id,amountMinor:50,method:'card',allocations:[{documentId:invoice.id,amountMinor:50}]};
+ const cardId=randomUUID();
+ await postPayment({...payment,operationId:cardId});
+ now=Date.now()+1000; await worker().run();
+ if(rpcFailure) throw rpcFailure;
+ expect(await read(tx=>tx.getAllAsync("select command_type,status,last_error_code from sync_outbox where status!='confirmed'"))).toEqual([]);
+ if(replacement){
+   expect(query(`SELECT has_any_column_privilege('tradebase_runtime_api','public.journal_entries','SELECT'),
+     has_function_privilege('tradebase_runtime_api','app_private.financial_journal_complete()','EXECUTE')`)).toBe('f|f');
+   // Synthetic dangling draft: commit under the same restricted role as the RPC.
+   expect(()=>query(`BEGIN;
+     INSERT INTO public.journal_entries(business_id,operation_id,transaction_date,source_type,actor_user_id)
+     SELECT o.business_id,o.id,current_date,'invoice','${accountId}' FROM public.operations o
+     WHERE o.business_id='${businessId}' AND NOT EXISTS (SELECT 1 FROM public.journal_entries j
+       WHERE j.business_id=o.business_id AND j.operation_id=o.id) LIMIT 1;
+     SET LOCAL ROLE tradebase_runtime_api; COMMIT`)).toThrow('Draft journal cannot commit');
+ }
+ const sale=receipts.get(base.operationId);
+ await localDb.detachAccountDatabase();require('expo-sqlite').__installation(1);await localDb.openAccountDatabase(projectUrl,accountId);
+ const scope={...accountScope,businessId,deviceId:device.deviceId,generation:1};
+ const registration=randomUUID();
+ const snapshot=(request,id,cursor,limit)=>runtime(`tradebase_api.read_recovery_snapshot(${reader},'${businessId}','${registration}',
+   '${request}',${id?sqlLiteral(id):'null'},${sqlLiteral(cursor)},${limit})`);
+ let page;
+ if(replacement){
+   expect(issue(reader,false)).toBe(accountId);
+   const first=snapshot(randomUUID(),null,'0',1);
+   scope.deviceId=first.deviceId;
+   expect(scope.deviceId).not.toBe(device.deviceId);
+ }
+ const result=await require('../src/sync/snapshotRecovery').recoverSnapshot(scope,async args=>{
+   if(!replacement)return callRpc('sync_snapshot',args);
+   page=snapshot(args.p_request_id,args.p_snapshot_id,args.p_from_cursor,args.p_limit);
+   return page;
+ },()=>{},new AbortController().signal);
+ if(!result.recovery?.projected) throw Error(JSON.stringify(result));
+ expect(result.recovery.writable).toBe(false);
+ await require('../src/sync/recoveredIdentities').recordRecoveredIdentities(scope,()=>{});
+ const get=(sql,id)=>read(tx=>tx.getFirstAsync(sql,id));
+ expect(await get('SELECT operation_id,due_date FROM invoices WHERE id=?',sale.result.id)).toEqual({operation_id:sale.result.invoice_operation_id,due_date:base.dueDate});
+ expect(await get('SELECT operation_id,payment_method FROM payments WHERE id=?',sale.result.payment_id)).toEqual({operation_id:sale.result.receipt_operation_id,payment_method:'cash'});
+ const recovered=await get('SELECT id,due_date,customer_id FROM invoices WHERE operation_id=?',creditId);
+ expect(recovered).toMatchObject({id:receipts.get(creditId).result.id,due_date:'2027-02-01'});
+ const card=await get('SELECT id,payment_method,financial_account_id FROM payments WHERE operation_id=?',cardId);
+ expect(card).toMatchObject({id:receipts.get(cardId).result.id,payment_method:'card'});
+ const resolve=(type,id)=>createProductionPersistence().resolve(scope,type,id);
+ const references=[['invoice',recovered.id],['customer',recovered.customer_id],['financial_account',card.financial_account_id]];
+ for(const [type,id] of references) expect(await resolve(type,id)).toBe(id);
+ await expect(postPayment({...payment,operationId:randomUUID(),partyId:recovered.customer_id,financialAccountId:card.financial_account_id,allocations:[{documentId:recovered.id,amountMinor:50}]})).rejects.toMatchObject({code:'WORKSPACE_RECOVERY_REQUIRED'});
+ if(replacement){
+   const proof={...scope,snapshotId:page.snapshotId,frontier:page.frontier};
+   await read(tx=>require('../src/sync/recoveryReadiness').assertRecoveredProjectionReady(tx,proof));
+   const operationId=randomUUID();
+   activeToken=reader;
+   const account={userId:accountId,url:projectUrl,revision:1};
+   const input={accountId,businessId,deviceId:scope.deviceId,snapshotId:page.snapshotId,
+     confirmedPreviousDevice:device.deviceId,expectedGeneration:1,expectedFrontier:page.frontier,operationId};
+   const reply=value=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
+   let lost;
+   const auth={
+     assertAccount(value){expect(value).toEqual(account);},
+     async preparePilotSession(value){this.assertAccount(value);return 1;},
+     assertBillingSession(value,revision){this.assertAccount(value);expect(revision).toBe(1);},
+     async requestBillingReplacement(value,r,signal,revision){
+       this.assertBillingSession(value,revision);
+       const result=runtime(`tradebase_api.replace_recovered_billing_device_v2(${reader},${sqlLiteral(r.operationId)},
+         ${sqlLiteral(r.businessId)},${sqlLiteral(r.deviceId)},${sqlLiteral(r.snapshotId)},${sqlLiteral(r.expectedGeneration)},
+         ${sqlLiteral(r.expectedFrontier)},${sqlLiteral(r.confirmedPreviousDevice)})`);
+       if(!lost){lost=result;throw Error('replacement response lost');}
+       return reply(result);
+     },
+     async requestSyncRpc(value,rpc,args){
+       this.assertAccount(value);
+       expect(rpc).toBe('sync_pilot_enroll_device_proof_v1');
+       return reply(await callRpc(rpc,args));
+     },
+   };
+   const {activateRecoveredBilling,resumeRecoveredBilling}=require('../src/sync/billingActivation');
+   const signal=new AbortController().signal;
+   await expect(activateRecoveredBilling(auth,account,input,signal)).rejects.toThrow('replacement response lost');
+   await localDb.detachAccountDatabase();
+   await localDb.openAccountDatabase(projectUrl,accountId);
+   const envelope=await resumeRecoveredBilling(auth,account,businessId,signal);
+   expect(envelope).toEqual(lost);
+   const counters=()=>read(tx=>tx.getAllAsync(`SELECT document_type,prefix,next_number FROM document_sequences
+     WHERE business_id=? AND document_type IN ('payment','journal','invoice','purchase') ORDER BY document_type`,businessId));
+   expect(await counters()).toEqual([
+     {document_type:'journal',prefix:'JE-G2',next_number:1},
+     {document_type:'payment',prefix:'PAY-G2',next_number:1},
+   ]);
+   const nextPayment=randomUUID(),nextInvoice=randomUUID();
+   const item=await get('SELECT id FROM catalog_items WHERE business_id=? AND name=\'Service\'',businessId);
+   await postPayment({...payment,operationId:nextPayment,partyId:recovered.customer_id,financialAccountId:card.financial_account_id,
+     allocations:[{documentId:recovered.id,amountMinor:50}]});
+   await postInvoice({...base,operationId:nextInvoice,customerId:recovered.customer_id,
+     items:[{...base.items[0],catalogItemId:item.id}]});
+   now=Date.now()+1000;
+   await new SyncWorker(createOutboxStore(accountScope),adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20}).run();
+   if(rpcFailure) throw rpcFailure;
+   for(const id of [nextPayment,nextInvoice]){
+     expect(await get('SELECT status FROM sync_outbox WHERE operation_id=?',id)).toEqual({status:'confirmed'});
+   }
+   expect(query(`SELECT document_id FROM public.payment_allocations WHERE payment_id='${receipts.get(nextPayment).result.id}'`)).toBe(recovered.id);
+   expect(receipts.get(nextInvoice).numberClaim.reservationId).toBe(envelope.receipt.invoiceRange.reservationId);
+   const afterPosting=await counters();
+   expect(afterPosting.find(x=>x.document_type==='payment')).toEqual({document_type:'payment',prefix:'PAY-G2',next_number:2});
+   expect(afterPosting.find(x=>x.document_type==='journal').next_number).toBeGreaterThan(1);
+   expect(await resumeRecoveredBilling(auth,account,businessId,signal)).toEqual(envelope);
+   expect(await counters()).toEqual(afterPosting);
+   return;
+ }
+ // Never unlock a reader. Carry the recovered server IDs back to the authorized
+ // original writer, whose local IDs differ, using only confirmed mappings.
+ await localDb.detachAccountDatabase();require('expo-sqlite').__installation(0);await localDb.openAccountDatabase(projectUrl,accountId);
+ const local=[];
+ for(const [type,id] of references){
+   const mapping=await read(tx=>tx.getFirstAsync(`SELECT local_entity_id FROM sync_entity_mappings WHERE business_id=? AND account_id=? AND project_url=? AND entity_type=? AND cloud_entity_id=?`,businessId,accountId,projectUrl,type,id));
+   local.push(mapping.local_entity_id);
+ }
+ const followup=randomUUID();
+ await postPayment({...payment,operationId:followup,partyId:local[1],financialAccountId:local[2],allocations:[{documentId:local[0],amountMinor:50}]});
+ now=Date.now()+1000;
+ await new SyncWorker(createOutboxStore(accountScope),adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20}).run();
+   if(rpcFailure) throw rpcFailure;
+ expect(await get('SELECT status FROM sync_outbox WHERE operation_id=?',followup)).toEqual({status:'confirmed'});
+ expect(query(`SELECT document_id FROM public.payment_allocations WHERE payment_id='${receipts.get(followup).result.id}'`)).toBe(recovered.id);
+},60000);

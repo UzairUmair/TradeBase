@@ -11,8 +11,32 @@ import {
   parseMinorUnits,
   percentageOf,
 } from '../money';
+import { mergeCatalogSelection } from '../money/catalogSelection';
 
 describe('integer money engine', () => {
+  test('merges compatible repeated catalog selections and preserves distinct variants', () => {
+    const first = { catalogItemId: 'item', variantId: 'red', quantityMilli: 1_000, unitPriceMinor: 125, taxRateBps: 1_500 };
+    expect(mergeCatalogSelection([first], { ...first, quantityMilli: 2_000 })).toEqual([{ ...first, quantityMilli: 3_000 }]);
+    expect(mergeCatalogSelection([first], { ...first, variantId: 'blue' })).toHaveLength(2);
+    expect(first.quantityMilli).toBe(1_000);
+  });
+
+  test('rejects repeated selections with incompatible price, tax, discount or warehouse', () => {
+    const first = { catalogItemId: 'item', quantityMilli: 1_000, unitPriceMinor: 125, taxRateBps: 0, warehouseId: 'main' };
+    for (const change of [{ unitPriceMinor: 126 }, { taxRateBps: 500 }, { warehouseId: 'other' }, { discount: { kind: 'percentage' as const, value: 100 } }]) {
+      expect(() => mergeCatalogSelection([first], { ...first, ...change })).toThrow(/different pricing/);
+    }
+    expect(() => mergeCatalogSelection([first], { ...first, quantityMilli: Number.MAX_SAFE_INTEGER })).toThrow(/combined quantity/);
+  });
+
+  test('requires review for a fixed line discount instead of changing its total when merging quantities', () => {
+    const first = { catalogItemId: 'item', quantityMilli: 1_000, unitPriceMinor: 125, discount: { kind: 'fixed' as const, value: 25 } };
+    expect(() => mergeCatalogSelection([first], { ...first })).toThrow(/discount/);
+    expect(first.discount.value).toBe(25);
+    const zero = { ...first, discount: { kind: 'fixed' as const, value: 0 } };
+    expect(mergeCatalogSelection([zero], { ...zero })[0].quantityMilli).toBe(2_000);
+  });
+
   test('parses and formats PKR minor units without floating point', () => {
     expect(parseMinorUnits('100.50')).toBe(10_050);
     expect(formatMinorUnits(10_050)).toBe('100.50');

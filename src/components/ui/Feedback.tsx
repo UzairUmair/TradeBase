@@ -17,22 +17,17 @@ import {
   TriangleAlert,
   Undo2,
 } from 'lucide-react-native';
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { StyleSheet, View, type DimensionValue, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { SpotIllustration } from '@/components/brand/Illustrations';
-import { colors, motion, radius, spacing, type ColorToken } from '@/theme';
+import { colors, radius, spacing, type ColorToken } from '@/theme';
 import { formatPercent } from '@/utils/format';
 
 import { AppText } from './AppText';
+import { useLoadingPulse } from './Loading';
 import { AppButton } from './Pressables';
 
 export type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 'brand';
@@ -280,13 +275,7 @@ export function Skeleton({
   corner?: number;
   style?: StyleProp<ViewStyle>;
 }) {
-  const reduced = useReducedMotion();
-  const o = useSharedValue(1);
-  useEffect(() => {
-    if (!reduced) o.value = withRepeat(withTiming(0.45, { duration: 760, easing: motion.easing }), -1, true);
-  }, [o, reduced]);
-  const animated = useAnimatedStyle(() => ({ opacity: o.value }));
-  return <Animated.View style={[{ width, height, borderRadius: corner, backgroundColor: colors.border }, animated, style]} />;
+  return <View accessible={false} style={[{ width, height, borderRadius: corner, backgroundColor: colors.border }, style]} />;
 }
 
 export type SkeletonLayout = 'list' | 'cards' | 'detail' | 'dashboard' | 'form';
@@ -294,6 +283,8 @@ export type SkeletonLayout = 'list' | 'cards' | 'detail' | 'dashboard' | 'form';
 /** Whole-screen loading placeholder shaped like the content that replaces it. */
 export function LoadingSkeleton({ layout = 'list', rows = 6 }: { layout?: SkeletonLayout; rows?: number }) {
   const { t } = useTranslation();
+  const { phase, still } = useLoadingPulse();
+  const animated = useAnimatedStyle(() => ({ opacity: still ? 1 : 0.72 + 0.28 * (0.5 + 0.5 * Math.cos(phase.value * Math.PI * 2)) }));
   const row = (i: number) => (
     <View key={i} style={styles.skelRow}>
       <Skeleton width={40} height={40} corner={12} />
@@ -305,7 +296,7 @@ export function LoadingSkeleton({ layout = 'list', rows = 6 }: { layout?: Skelet
     </View>
   );
   return (
-    <View accessibilityRole="progressbar" accessibilityLabel={t('states.loading')} style={{ gap: spacing.lg }}>
+    <Animated.View accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel={t('states.loading')} style={[{ gap: spacing.lg }, animated]}>
       {layout === 'dashboard' && (
         <>
           <Skeleton height={148} corner={radius.xl} />
@@ -343,7 +334,7 @@ export function LoadingSkeleton({ layout = 'list', rows = 6 }: { layout?: Skelet
       {(layout === 'list' || layout === 'detail' || layout === 'dashboard') && (
         <View style={styles.skelList}>{Array.from({ length: layout === 'list' ? rows : 3 }, (_, i) => row(i))}</View>
       )}
-    </View>
+    </Animated.View>
   );
 }
 

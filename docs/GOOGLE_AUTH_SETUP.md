@@ -58,7 +58,43 @@ real Firebase host, without intercepting its response. That new check failed wit
 the old embedder policy and passed with `unsafe-none`. This establishes synthetic browser
 integration; real Google selection/consent and native acceptance remain outstanding.
 
-## Legacy Supabase and native builds
+## Firebase Android
+
+Android opens Google's native account-selection flow through Credential
+Manager. The Android-only local Expo module is autolinked during native
+builds. The module checks that the returned Google token carries the
+request nonce and expected audience. Firebase Identity Toolkit verifies
+the Google credential and issues the Firebase session. The existing
+provider verifies that session, persists its Firebase refresh token in
+SecureStore and uses the canonical Supabase UUID bridge. The app never
+persists the Google token. Sign-out clears TradeBase's Firebase session
+and asks Credential Manager to clear the active credential state.
+
+1. In Firebase project `tradebase-5a52c`, verify that the Google provider
+   is enabled and has a support email. Confirm the Android app is
+   registered as `app.tradebase.mobile`.
+2. Run `apksigner verify --print-certs` on the exact APK you will test.
+   Add that signing certificate's SHA-1 and SHA-256 to the Android
+   registration. Use the actual release or Play App Signing certificate
+   for their respective builds.
+3. Set `EXPO_PUBLIC_FIREBASE_GOOGLE_WEB_CLIENT_ID` in the build environment
+   to the existing project's **Web** OAuth client ID. The Android OAuth
+   client registration binds the package and signing certificate, while
+   the Web client ID selects the Google ID-token audience. The native
+   module takes the ID explicitly. A Google OAuth client secret is never
+   needed in the app.
+4. Rebuild and install the Android APK. Verify chooser cancellation,
+   first-time and returning sign-in, logout, switching accounts, and
+   uninterrupted navigation through canonical business initialization.
+
+Android sign-in requires a configured build and a device with a
+working Google credential provider. The Android module has no iOS
+implementation. Web continues to use the Firebase SDK separately.
+[Android Credential Manager](https://developer.android.com/identity/sign-in/credential-manager-siwg-implementation) ·
+[Firebase Android Google setup](https://firebase.google.com/docs/auth/android/google-signin) ·
+[Firebase credential exchange](https://firebase.google.com/docs/reference/rest/auth#section-sign-in-with-oauth-credential)
+
+## Legacy Supabase
 
 Historical Supabase helpers (inactive in the application runtime) use Supabase's
 `/auth/v1/authorize` endpoint with S256 PKCE. Configure Google in Supabase and set
@@ -69,12 +105,9 @@ callback in `EXPO_PUBLIC_CLOUD_OAUTH_CALLBACK_URL` and its comma-separated
 loopback origins. Web completion uses a same-origin BroadcastChannel under the
 isolated document policy. Reloading the original page loses its in-memory proof.
 
-Native authentication remains platform-specific; browser popup APIs are confined
-to `firebaseProvider.web.ts`. Native Supabase uses Expo SDK 58
+The legacy native Supabase helper uses Expo SDK 58
 `WebBrowser.openAuthSessionAsync` with a registered callback such as
-`tradebase:///auth-callback`. Native Firebase Google still requires separate
-platform configuration and device acceptance and is not claimed complete.
-Use a development/production build for native authentication acceptance.
+`tradebase:///auth-callback`.
 
 Never ship Google client secrets or Supabase service-role credentials. The
 Firebase-to-UUID bridge preserves the existing Supabase RLS/ownership contract.

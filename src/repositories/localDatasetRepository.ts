@@ -12,6 +12,7 @@ export function toLegacyBusiness(stored: StoredBusiness): Business {
     currency: (stored.currencyCode as Business['currency']) || 'PKR', invoicePrefix: stored.invoicePrefix,
     defaultTaxRate: stored.defaultTaxRateBps / 100, registrationNo: '', ntn: '', strn: '',
     financialYearStart: stored.fiscalYearStart, defaultNotes: stored.invoiceNotes, terms: stored.terms, initials,
+    logoUri: stored.logoUri, logoAttachmentId: stored.logoAttachmentId,
   };
 }
 

@@ -18,7 +18,7 @@ export async function recordOwnerContribution(input: {
   }
   return inWriteTransaction(async (tx) => {
     const now = new Date().toISOString();
-    const completed = await beginOperation(tx, { ...input, operationType: 'capital.contribute', now });
+    const completed = await beginOperation(tx, { ...input, operationType: 'capital.contribute', now, payload: input });
     if (completed) return JSON.parse(completed.resultJson!) as { id: string; entryNumber: string };
     await assertPostingDateOpen(tx, input);
     const account = await tx.getFirstAsync<{ accountKey: string }>(

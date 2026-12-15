@@ -67,11 +67,11 @@ export function ListRow({ title, subtitle, caption, leading, icon, iconTone = 'n
     <>
       {leading ?? (icon ? <IconTile icon={icon} tone={iconTone} /> : null)}
       <View style={styles.rowBody}>
-        <AppText variant="title" numberOfLines={1}>
+        <AppText variant="title" numberOfLines={2}>
           {title}
         </AppText>
         {subtitle ? (
-          <AppText variant="label" weight="regular" color="textSecondary" numberOfLines={1}>
+          <AppText variant="label" weight="regular" color="textSecondary" numberOfLines={2}>
             {subtitle}
           </AppText>
         ) : null}
@@ -174,7 +174,7 @@ export function InvoiceCard({ number, partyName, date, total, balance, status, b
         <AppText variant="title" tabular numberOfLines={1}>
           {number}
         </AppText>
-        <AppText variant="label" weight="regular" color="textSecondary" numberOfLines={1}>
+        <AppText variant="label" weight="regular" color="textSecondary" numberOfLines={2}>
           {partyName}
         </AppText>
         <AppText variant="caption" color="textMuted" tabular>
@@ -259,7 +259,7 @@ export function ProductCard({ name, sku, price, stock, threshold, unit, image, l
     <PressableScale onPress={onPress ?? onAdd} pressedScale={0.99} accessibilityLabel={name} style={[styles.row, inactive && { opacity: 0.6 }]}>
       <ProductThumb image={image} size={48} />
       <View style={styles.rowBody}>
-        <AppText variant="title" numberOfLines={1}>
+        <AppText variant="title" numberOfLines={2}>
           {name}
         </AppText>
         <AppText variant="caption" color="textMuted" tabular numberOfLines={1}>
@@ -296,7 +296,7 @@ function PartyCard({ name, code, balance, advance = 0, overdue, meta, balanceLab
     <PressableScale onPress={onPress} pressedScale={0.99} accessibilityLabel={`${name}, ${balanceLabel}`} style={styles.row}>
       <Avatar name={name} shape={shape} />
       <View style={styles.rowBody}>
-        <AppText variant="title" numberOfLines={1}>
+        <AppText variant="title" numberOfLines={2}>
           {name}
         </AppText>
         <AppText variant="caption" color="textMuted" tabular numberOfLines={1}>

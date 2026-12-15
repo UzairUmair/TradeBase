@@ -3,6 +3,7 @@ export * from './Feedback';
 export * from './Financial';
 export * from './Inputs';
 export * from './Layout';
+export * from './Loading';
 export * from './Overlays';
 export * from './Pressables';
 export * from './Rows';

@@ -1,4 +1,5 @@
 import { router } from 'expo-router';
+import { Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { AppButton, AppText } from '@/components/ui';
 import { revalidateAccount, signOut } from '@/services/accountCoordinator';
@@ -14,7 +15,7 @@ export function AccountRetryScreen() {
     {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
     <AppButton label={t('retry')} loading={busy} disabled={busy} onPress={() => void run(async () => {
       await revalidateAccount();
-      if (useAccountSessionStore.getState().phase !== 'authenticated_online') router.replace('/');
+      if (Platform.OS === 'web' && useAccountSessionStore.getState().phase !== 'authenticated_online') router.replace('/');
     })} />
     <AppButton label={t('backToLogin')} variant="ghost" disabled={busy} onPress={() => void run(signOut)} />
   </AccountFrame>;

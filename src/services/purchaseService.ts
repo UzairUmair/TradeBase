@@ -4,7 +4,7 @@ import { DomainError } from '@/domain/errors';
 import { multiplyPriceByQuantity, percentageOf } from '@/domain/money';
 import { receiveWeightedAverage } from '@/domain/inventory/costing';
 import { appendAudit, beginOperation, completeOperation } from '@/repositories/operationRepository';
-import { nextDocumentNumber } from '@/repositories/sequenceRepository';
+import { issueDocumentNumber } from '@/repositories/sequenceRepository';
 import { postJournal } from '@/repositories/journalRepository';
 import { assertPostingDateOpen, assertStockDate } from './postingSupport';
 
@@ -33,12 +33,11 @@ function validDate(value: string): boolean {
 
 export async function postPurchase(input: PurchaseInput): Promise<PostedPurchase> {
   if (!input.items.length) throw new DomainError('INVALID_ALLOCATION', 'A purchase needs at least one item.');
-  if (new Set(input.items.map((line) => line.catalogItemId)).size !== input.items.length) throw new Error('Combine duplicate catalog items before posting.');
   if (!validDate(input.transactionDate) || (input.dueDate && !validDate(input.dueDate))) throw new DomainError('INVALID_MONEY', 'Enter valid purchase and due dates.');
   if (input.dueDate && input.dueDate < input.transactionDate) throw new Error('Due date cannot precede the purchase date.');
   return inWriteTransaction(async (tx) => {
     const now = new Date().toISOString();
-    const completed = await beginOperation(tx, { businessId: input.businessId, operationId: input.operationId, operationType: 'purchase.post', now });
+    const completed = await beginOperation(tx, { businessId: input.businessId, operationId: input.operationId, operationType: 'purchase.post', now, payload: input });
     if (completed?.state === 'completed') return parseSaved<PostedPurchase>(completed.resultJson);
     await assertPostingDateOpen(tx, input);
     const business = await tx.getFirstAsync<{ currencyCode: string }>('SELECT currency_code AS currencyCode FROM businesses WHERE id=? AND archived_at IS NULL', input.businessId);
@@ -63,7 +62,7 @@ export async function postPurchase(input: PurchaseInput): Promise<PostedPurchase
     const totalMinor = lines.reduce((sum, line) => sum + line.total, 0);
     if (!Number.isSafeInteger(totalMinor) || totalMinor <= 0) throw new DomainError('INVALID_MONEY', 'Purchase total must be greater than zero.');
     const id = newUuid();
-    const number = await nextDocumentNumber(tx, input.businessId, 'purchase');
+    const number = await issueDocumentNumber(tx, input.businessId, 'purchase', input.operationId);
     await tx.runAsync(
       `INSERT INTO purchases (id,business_id,purchase_number,supplier_id,warehouse_id,operation_id,currency_code,transaction_date,due_date,supplier_bill_no,state,subtotal_minor,discount_minor,tax_minor,shipping_minor,charges_minor,total_minor,finalized_at,notes,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,'finalized',?,?,?,?,?, ?,?,?,?,?)`,

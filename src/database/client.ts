@@ -4,6 +4,7 @@ import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { migrations } from './migrations';
 import { AccountDatabaseManager, permitsLegacyTestDatabase, validatedAccountIdentity } from './accountScope';
+import { discardCommandChange, publishCommittedCommands } from '@/sync/events';
 
 export const DATABASE_NAME = 'tradebase.db';
 export const CURRENT_SCHEMA_VERSION = migrations.at(-1)?.version ?? 0;
@@ -112,10 +113,13 @@ export async function inReadTransaction<T>(work: (db: Database) => Promise<T>): 
 export async function inWriteTransaction<T>(work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
   return withQueuedConnection(async (db) => {
     let result!: T;
-    await db.withTransactionAsync(async () => {
-      result = await work(db);
-      await assertAuthorizedDatabase(db);
-    });
+    try {
+      await db.withTransactionAsync(async () => {
+        result = await work(db);
+        await assertAuthorizedDatabase(db);
+      });
+    } catch (error) { discardCommandChange(db); throw error; }
+    publishCommittedCommands(db);
     return result;
   });
 }

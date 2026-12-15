@@ -56,8 +56,10 @@ to `/businesses`, whose isolated document opens SQLite. Hosting must apply the
 path-specific headers in `app.config.ts` (the local server shares `web-headers.cjs`).
 Custom TradeBase callback URLs and pasted codes are not part of Firebase web login.
 Historical Supabase helpers remain for compatibility tests. Real Google account selection,
-consent and dashboard access have not completed live acceptance. Native Firebase
-Google sign-in remains unverified and requires separate platform configuration.
+consent and dashboard access have not completed live acceptance. Android now uses
+Credential Manager to request a Google ID token and exchanges it through the existing
+Firebase REST provider. Configure the Android registration, signing fingerprints and
+public Web OAuth client ID before installed acceptance. [Google setup](GOOGLE_AUTH_SETUP.md)
 
 Official references:
 

@@ -1,0 +1,25 @@
+{
+  "recordDate": "2026-12-08",
+  "repository": "https://github.com/UzairUmair/TradeBase",
+  "branch": "feature/sync-foundation",
+  "baseBranch": "feature/supabase-readiness",
+  "baseCheckpoint": "6dbf4ad",
+  "pullRequest": { "number": 6, "url": "https://github.com/UzairUmair/TradeBase/pull/6", "draft": true },
+  "implementationCommits": [
+    { "sha": "4a901d560fe700b5ee6e7ba7f9de284df59c7e92", "scope": "Atomic immutable command capture" },
+    { "sha": "2b0060bc167007665892baeeac4ec445007d41a0", "scope": "Bounded delivery leases, controlled transport and restore preservation" },
+    { "sha": "d6744467a23c4965b4bed783b1a014140b6b30ef", "scope": "Gated runtime, durable status UI and localization" }
+  ],
+  "reportCommit": "e627cb6dc6755f8224294f42b36319aaa4b45fd2",
+  "validation": { "testsPassed": 499, "suitesPassed": 41, "typescript": "passed", "lint": "passed", "webExport": "passed", "sqliteSchemaChecksPassed": 6 },
+  "sourceSecretScan": { "tool": "Gitleaks", "scope": "Prospective tracked and nonignored source files including this receipt", "files": 870, "findings": 0 },
+  "hostedFinancialDeliveryEnabled": false,
+  "eligibleHostedBusinesses": 0,
+  "hostedSyncAcceptance": "not accepted",
+  "androidSyncAcceptance": "unexecuted / not accepted",
+  "iosSyncAcceptance": "unexecuted / not accepted",
+  "priorDraftPullRequestsPreserved": [1,2,3,4,5],
+  "defaultBranchPushed": false,
+  "merged": false,
+  "destructiveCleanupPerformed": false
+}

@@ -61,9 +61,10 @@ export async function deliverFile(name: string, content: string | Uint8Array, mi
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-export async function pickLocalFile(maxBytes: number): Promise<{ name: string; bytes: Uint8Array } | null> {
+export async function pickLocalFile(maxBytes: number, mimeTypes?: string[]): Promise<{ name: string; bytes: Uint8Array } | null> {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input'); input.type = 'file';
+    if (mimeTypes) input.accept = mimeTypes.join(',');
     input.oncancel = () => { input.remove(); resolve(null); };
     input.onchange = async () => {
       try {

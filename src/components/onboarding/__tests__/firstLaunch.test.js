@@ -23,7 +23,7 @@ jest.mock('@/stores/experienceStore', () => ({
     dismissHint: jest.fn(async key => set(state => ({ dismissedHints: [...state.dismissedHints, key] }))),
   })),
 }));
-jest.mock('@/stores/appStore', () => ({ useAppStore: selector => selector(mockState) }));
+jest.mock('@/stores/appStore', () => ({ useAppStore: Object.assign(selector => selector(mockState), { getState: () => mockState }) }));
 jest.mock('@/stores/dataStore', () => ({ useDataStore: { getState: () => ({ replaceDataset: mockReplace }) } }));
 jest.mock('@/hooks/useData', () => ({
   useBusiness: () => ({ name: 'Existing business', currency: 'PKR', defaultTaxRate: 0, financialYearStart: '01-01', invoicePrefix: 'INV' }),
@@ -32,6 +32,7 @@ jest.mock('@/hooks/useData', () => ({
 jest.mock('@/services/businessService', () => ({ createBusiness: jest.fn(), updateBusiness: jest.fn(), listBusinesses: jest.fn() }));
 jest.mock('@/repositories/localDatasetRepository', () => ({ loadDataset: jest.fn() }));
 jest.mock('@/components/attachments/EntityAttachmentImages', () => ({ EntityAttachmentImages: () => null }));
+jest.mock('@/components/settings/BusinessLogoField', () => ({ BusinessLogoField: () => null }));
 jest.mock('@/components/ui', () => {
   const React = require('react');
   const wrapper = ({ children }) => React.createElement('section', null, children);
@@ -147,7 +148,7 @@ test('editing preserves currency, updates the existing business and returns afte
   expect(input('Phone')).not.toBeNull();
   await fill('Business name', 'Renamed business'); await click('Save business profile');
   expect(createBusiness).not.toHaveBeenCalled();
-  expect(updateBusiness).toHaveBeenCalledWith('existing', expect.objectContaining({ name: 'Renamed business' }));
+  expect(updateBusiness).toHaveBeenCalledWith('existing', expect.objectContaining({ name: 'Renamed business' }), undefined, undefined);
   expect(mockReplace).toHaveBeenCalledWith('existing', mockDataset);
   expect(router.back).toHaveBeenCalledTimes(1);
 });

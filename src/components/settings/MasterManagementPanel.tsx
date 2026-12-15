@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { router } from 'expo-router';
-import { AppButton, AppText, AppTextInput, Card, SelectField } from '@/components/ui';
+import { useCallback, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { router, useFocusEffect } from 'expo-router';
+import { AppButton, AppText, AppTextInput, Card, EmptyState, SelectField } from '@/components/ui';
 import { useDataActions } from '@/hooks/useData';
 import {
   archiveCatalogItem, restoreCatalogItem, archiveCategory, restoreCategory,
   createOrUpdateCategory, createOrUpdateUnit, listCatalogMasters,
 } from '@/services/masterDataService';
+import { readCatalog } from './catalogRead';
 import type { CategoryKind } from '@/repositories/masterDataRepository';
 
 type Section = 'product' | 'service' | 'category' | 'unit';
@@ -13,6 +15,7 @@ type Editor = { id?: string; name: string; kind: CategoryKind; shortName: string
 const emptyEditor = (): Editor => ({ name: '', kind: 'product', shortName: '' });
 
 export function MasterManagementPanel({ businessId }: { businessId: string }) {
+  const { t } = useTranslation('commerceV2');
   const actions = useDataActions();
   const [data, setData] = useState<Awaited<ReturnType<typeof listCatalogMasters>> | null>(null);
   const [section, setSection] = useState<Section>('product');
@@ -20,39 +23,52 @@ export function MasterManagementPanel({ businessId }: { businessId: string }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [needsReload, setNeedsReload] = useState(false);
+  const needsReload = useRef(false);
   const lock = useRef(false);
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
+    if (lock.current || needsReload.current) return;
     let active = true;
-    listCatalogMasters(businessId).then(value => { if (active) setData(value); }).catch(cause => { if (active) setError(String(cause)); });
+    setData(null);
+    setError('');
+    setConfirmId(null);
+    listCatalogMasters(businessId).then(value => {
+      if (active) setData(value);
+    }).catch(() => {
+      if (active) setError(t('common:states.errorTitle'));
+    });
     return () => { active = false; };
-  }, [businessId]);
+  }, [businessId, t]));
   const run = async (work?: () => Promise<unknown>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
-    let committed = false;
+    let committed = needsReload.current;
     try {
       if (work) {
         await work(); committed = true;
-        setEditor(emptyEditor()); setConfirmId(null); setNeedsReload(true);
+        setEditor(emptyEditor()); setConfirmId(null); needsReload.current = true; setData(null);
       }
-      setData(await listCatalogMasters(businessId));
-      await actions.refresh(); setNeedsReload(false);
-    } catch (cause) { setError(`${committed ? 'Saved locally. Reload records to continue. ' : ''}${cause instanceof Error ? cause.message : 'Could not load records.'}`); }
+      const next = await readCatalog(() => listCatalogMasters(businessId), committed ? actions.refresh : undefined);
+      setData(next);
+      needsReload.current = false;
+    } catch (cause) {
+      if (committed) setError('Saved locally. Reload records to continue.');
+      else if (work && cause instanceof Error) setError(cause.message);
+      else setError(t('common:states.errorTitle'));
+    }
     finally { lock.current = false; setBusy(false); }
   };
-  const disabled = busy || needsReload || !data;
+  const disabled = busy || !data;
   return <>
-    <AppText>Archive products and services to remove them from new document selections. Stock and inventory value must be zero in every warehouse. Resolve draft documents and active quotations first. Existing references and history are retained.</AppText>
-    <SelectField label="Manage" value={section} options={[
-      { value: 'product', label: 'Products' }, { value: 'service', label: 'Services' },
-      { value: 'category', label: 'Categories' }, { value: 'unit', label: 'Units' },
+
+    <SelectField label={t('manageLabel')} value={section} options={[
+      { value: 'product', label: t('productsLabel') }, { value: 'service', label: t('servicesLabel') },
+      { value: 'category', label: t('categoriesLabel') }, { value: 'unit', label: t('unitsLabel') },
     ]} onChange={value => { if (!lock.current) { setSection(value as Section); setEditor(emptyEditor()); setConfirmId(null); } }} />
     {!!error && <AppText color="danger">{error}</AppText>}
-    <AppButton label="Reload records" variant="secondary" disabled={busy} onPress={() => run()} />
-    {!data && !error && <AppText>Loading records…</AppText>}
-    {(section === 'product' || section === 'service') && <>
-      <AppText>Existing image references are retained.</AppText>
+    {!!error && !data && <AppButton label={t('retryLabel')} variant="secondary" loading={busy} onPress={() => run()} />}
+    {!data && !error && <AppText>{t('common:states.loading')}</AppText>}
+    {data && (section === 'product' || section === 'service') && <>
+
       {data?.items.filter(row => row.itemType === section).map(row => <Card key={row.id}>
         <AppText variant="h3">{row.name}</AppText>
         <AppText>{row.sku || 'No SKU'} · {row.archivedAt ? 'Archived' : 'Active'}</AppText>
@@ -63,9 +79,9 @@ export function MasterManagementPanel({ businessId }: { businessId: string }) {
           {confirmId === row.id && <AppButton label="Keep item" variant="secondary" disabled={busy} onPress={() => setConfirmId(null)} />}
         </>}
       </Card>)}
-      {data && !data.items.some(row => row.itemType === section) && <AppText>No {section === 'product' ? 'products' : 'services'} in this business.</AppText>}
+      {!data.items.some(row => row.itemType === section) && <EmptyState compact illustration="products" title={section === 'product' ? 'No products yet' : 'No services yet'} />}
     </>}
-    {(section === 'category' || section === 'unit') && <>
+    {data && (section === 'category' || section === 'unit') && <>
       <AppText>{section === 'category' ? 'Used categories cannot change kind. Reassign active references before archiving. Restore a category before restoring its items.' : 'Used units cannot change abbreviation. Unit archiving is not available; units are retained for existing records.'}</AppText>
       <Card>
         <AppText variant="h3">{editor.id ? 'Edit' : 'Create'} {section}</AppText>

@@ -26,15 +26,24 @@ export async function postPurchaseReturn(input: PurchaseReturnInput): Promise<Po
     const id = newUuid();
     const number = await nextDocumentNumber(tx, input.businessId, 'purchase_return');
     const lines = [];
+    const simulatedStock = new Map<string, { quantityMilli: number; inventoryValueMinor: number }>();
     let totalMinor = 0; let costMinor = 0;
-    for (const item of input.items) {
+    // Cloud lines retain this local ID as client_line_id; generated cloud IDs
+    // cannot define a shared moving-average rounding order.
+    const postingOrder = [...input.items].sort((a, b) => a.purchaseItemId < b.purchaseItemId ? -1 : a.purchaseItemId > b.purchaseItemId ? 1 : 0);
+    for (const item of postingOrder) {
       const original = await tx.getFirstAsync<{ itemId: string; quantity: number; total: number }>('SELECT catalog_item_id AS itemId,quantity_milli AS quantity,total_minor AS total FROM purchase_items WHERE business_id=? AND purchase_id=? AND id=?', input.businessId, input.purchaseId, item.purchaseItemId);
       if (!original) throw new Error('Return line does not belong to the selected purchase.');
       const previous = (await tx.getFirstAsync<{ quantity: number }>('SELECT COALESCE(SUM(quantity_milli),0) AS quantity FROM purchase_return_items WHERE business_id=? AND purchase_item_id=?', input.businessId, item.purchaseItemId))?.quantity ?? 0;
       const allocation = calculateReturnAllocation({ originalQuantityMilli: original.quantity, previouslyReturnedMilli: previous, requestedQuantityMilli: item.quantityMilli, originalSubtotalMinor: original.total, originalTaxMinor: 0 });
       await assertStockDate(tx, input, original.itemId, purchase.warehouseId);
-      const current = await tx.getFirstAsync<{ quantityMilli: number; inventoryValueMinor: number }>('SELECT quantity_milli AS quantityMilli,inventory_value_minor AS inventoryValueMinor FROM stock_balances WHERE business_id=? AND catalog_item_id=? AND warehouse_id=?', input.businessId, original.itemId, purchase.warehouseId);
-      const issue = issueAtMovingAverage(current ?? { quantityMilli: 0, inventoryValueMinor: 0 }, item.quantityMilli);
+      const key = original.itemId;
+      let current = simulatedStock.get(key);
+      if (!current) {
+        current = await tx.getFirstAsync<{ quantityMilli: number; inventoryValueMinor: number }>('SELECT quantity_milli AS quantityMilli,inventory_value_minor AS inventoryValueMinor FROM stock_balances WHERE business_id=? AND catalog_item_id=? AND warehouse_id=?', input.businessId, original.itemId, purchase.warehouseId) ?? { quantityMilli: 0, inventoryValueMinor: 0 };
+      }
+      const issue = issueAtMovingAverage(current, item.quantityMilli);
+      simulatedStock.set(key, issue.remaining);
       lines.push({ ...item, itemId: original.itemId, total: allocation.totalMinor, cost: issue.costMinor, remaining: issue.remaining });
       totalMinor += allocation.totalMinor; costMinor += issue.costMinor;
       if (!Number.isSafeInteger(totalMinor) || !Number.isSafeInteger(costMinor)) throw new Error('Return exceeds the safe integer range.');
@@ -45,9 +54,11 @@ export async function postPurchaseReturn(input: PurchaseReturnInput): Promise<Po
     const payableDebit = Math.min(totalMinor, Math.max(0, purchase.total - paid - returned));
     await tx.runAsync('INSERT INTO purchase_returns (id,business_id,return_number,operation_id,purchase_id,supplier_id,transaction_date,total_minor,created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, input.businessId, number, input.operationId, input.purchaseId, purchase.supplierId, input.transactionDate, totalMinor, now);
     for (const line of lines) {
-      await tx.runAsync('INSERT INTO purchase_return_items (id,business_id,return_id,purchase_item_id,quantity_milli,total_minor) VALUES (?,?,?,?,?,?)', newUuid(), input.businessId, id, line.purchaseItemId, line.quantityMilli, line.total);
-      await tx.runAsync('UPDATE stock_balances SET quantity_milli=?,inventory_value_minor=?,updated_at=? WHERE business_id=? AND catalog_item_id=? AND warehouse_id=?', line.remaining.quantityMilli, line.remaining.inventoryValueMinor, now, input.businessId, line.itemId, purchase.warehouseId);
+      await tx.runAsync('INSERT INTO purchase_return_items (id,business_id,return_id,purchase_item_id,quantity_milli,total_minor,cost_minor) VALUES (?,?,?,?,?,?,?)', newUuid(), input.businessId, id, line.purchaseItemId, line.quantityMilli, line.total, line.cost);
       await tx.runAsync(`INSERT INTO stock_movements (id,business_id,catalog_item_id,warehouse_id,operation_id,movement_type,quantity_delta_milli,value_delta_minor,unit_cost_snapshot_minor,source_type,source_id,transaction_date,created_at) VALUES (?,?,?,?,?,'purchase_return',?,?,?,'purchase_return',?,?,?)`, newUuid(), input.businessId, line.itemId, purchase.warehouseId, input.operationId, -line.quantityMilli, -line.cost, roundRatio(BigInt(line.cost) * 1000n, BigInt(line.quantityMilli)), id, input.transactionDate, now);
+    }
+    for (const [itemId, remaining] of simulatedStock) {
+      await tx.runAsync('UPDATE stock_balances SET quantity_milli=?,inventory_value_minor=?,updated_at=? WHERE business_id=? AND catalog_item_id=? AND warehouse_id=?', remaining.quantityMilli, remaining.inventoryValueMinor, now, input.businessId, itemId, purchase.warehouseId);
     }
     const journalLines: JournalLine[] = [];
     const party = { partyType: 'supplier' as const, partyId: purchase.supplierId };

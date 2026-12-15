@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppButton, AppText, AppTextInput, Card } from '@/components/ui';
 import { useDataActions } from '@/hooks/useData';
 import { newUuid } from '@/database/ids';
-import { archiveWarehouse, listManagedWarehouses, setDefaultWarehouse, updateWarehouse, type ManagedWarehouse } from '@/services/warehouseService';
+import { archiveWarehouse, listManagedWarehouses, restoreWarehouse, setDefaultWarehouse, updateWarehouse, type ManagedWarehouse } from '@/services/warehouseService';
 
 export function WarehouseManagementPanel({ businessId }: { businessId: string }) {
   const actions = useDataActions();
@@ -49,7 +49,8 @@ export function WarehouseManagementPanel({ businessId }: { businessId: string })
       <AppText variant="h3">{row.name}</AppText>
       <AppText>{row.archivedAt ? 'Archived' : row.isDefault ? 'Default warehouse' : 'Active'}</AppText>
       {!!row.address && <AppText>{row.address}</AppText>}{!!row.city && <AppText>{row.city}</AppText>}
-      {!row.archivedAt && <>
+      {row.archivedAt ? <AppButton label={`Restore ${row.name}`} variant="secondary" disabled={busy}
+        onPress={() => run(context => restoreWarehouse({ ...context, warehouseId: row.id }))} /> : <>
         <AppButton label={`Edit ${row.name}`} variant="secondary" disabled={busy} onPress={() => { setEditing({ ...row }); setConfirmId(null); }} />
         {!row.isDefault && <>
           <AppButton label={`Make ${row.name} default`} variant="secondary" disabled={busy} onPress={() => run(context => setDefaultWarehouse({ ...context, warehouseId: row.id }))} />

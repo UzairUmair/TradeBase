@@ -1,5 +1,13 @@
 # Device recovery acceptance contract
 
+The scoped application transport supports resuming a frozen snapshot using
+the same request ID and the last committed SQLite cursor. The existing
+download endpoint requires the active, session-bound reader device.
+Replacement-device reader enrollment and complete historical projection
+still need acceptance before automatic recovery can open a business on a
+fresh installation. The current business list offers the account-scoped
+portable backup workflow.
+
 Status: 2026-12-04; **cloud/sync recovery UNEXECUTED / NOT ACCEPTED**. No fresh-device hydration, key-loss drill or history migration was performed. Existing portable backup code is separate from native end-to-end recovery acceptance. [Release gates](PRODUCTION_RELEASE_BLOCKERS.md) apply.
 
 | Loss/failure | Required behavior and limitation |

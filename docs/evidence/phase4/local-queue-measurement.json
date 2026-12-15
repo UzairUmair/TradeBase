@@ -1,0 +1,13 @@
+{
+  "environment": "Windows Node real file-backed SQLite; synthetic tiny commands; injected delivery; no HTTP",
+  "measurementScope": "One observed run; incremental capture at 100, then 900, then 9000 commands. Includes one business setup envelope and seeded workspace in totals.",
+  "metrics": [
+    { "commands": 100, "incrementalInsertMs": 64, "summaryMs": 0.31, "payloadBytes": 5303, "databaseBytes": 937984 },
+    { "commands": 1000, "incrementalInsertMs": 566, "summaryMs": 0.99, "payloadBytes": 51203, "databaseBytes": 2080768 },
+    { "commands": 10000, "incrementalInsertMs": 7135, "summaryMs": 11.94, "payloadBytes": 519203, "databaseBytes": 13717504 }
+  ],
+  "boundedBatch": { "injectedDeliveryCalls": 20, "elapsedMs": 533, "pending": 9981 },
+  "actualCloudRequests": 0,
+  "networkBytesMeasured": false,
+  "nativeDevicePerformanceAccepted": false
+}

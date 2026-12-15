@@ -48,7 +48,7 @@ export default {
     reports: 'رپورٹس',
     notifications: 'اطلاعات',
     importExport: 'امپورٹ اور ایکسپورٹ',
-    backup: 'بیک اپ اور ہم آہنگی',
+    backup: 'ڈیٹا برآمد اور بحالی',
     activity: 'سرگرمی کی تاریخ',
     settings: 'ترتیبات',
     help: 'مدد',

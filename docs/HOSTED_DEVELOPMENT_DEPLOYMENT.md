@@ -15,7 +15,7 @@ The lead used Chrome's Supabase SQL editor to apply ordered repository migration
 | `202612040007_attachments.sql` | `c2a2ed2003e49a0a936b83445684bf50f4c4b629c86277e2610ce2aa2bde94bb` |
 | `202612040008_reporting.sql` | `db8a551ddf9515c53a3f6cfde1534ab2d22442df36c5eae2d9a99342005487ec` |
 
-These hashes identify source files; they are not a hash extracted from the hosted database. The test-only `supabase/tests/bootstrap-native.sql` was never sent to Supabase. No database password, service-role key, secret API key or management credential was copied into app configuration or this record.
+These hashes identify source files; they are not a hash extracted from the hosted database. The test-only `api/supabase/tests/bootstrap-native.sql` was never sent to Supabase. No database password, service-role key, secret API key or management credential was copied into app configuration or this record.
 
 All eight hashes were independently compared with the exact Git blob bytes at implementation checkpoint `525e3a7` and matched.
 
@@ -26,7 +26,7 @@ SQL editor execution does not register CLI migration history. The preflight foun
 Actual service results are maintained in [HTTP acceptance](CLOUD_HTTP_ACCEPTANCE.md); complete gate status is in [Phase 3B acceptance](PHASE3B_ACCEPTANCE.md). A successful migration statement is not proof of email recovery, HTTP authorization, byte transfer or sync readiness.
 # Phase 3C deployment status
 
-Migrations 009–012 and `supabase/functions/download-private-attachment` are reviewed local candidates. They have **not** been deployed to the authorized development project `rkwkthhdjbxkmypsvbic`. The authenticated dashboard connection was unavailable after the server restart. Real HTTP acceptance during Phase 3C therefore exercised deployed 001–008 only. The original eight files were compared byte-for-byte with `f5d7841` and remain unchanged.
+Migrations 009–012 and `api/supabase/functions/download-private-attachment` are reviewed local candidates. They have **not** been deployed to the authorized development project `rkwkthhdjbxkmypsvbic`. The authenticated dashboard connection was unavailable after the server restart. Real HTTP acceptance during Phase 3C therefore exercised deployed 001–008 only. The original eight files were compared byte-for-byte with `f5d7841` and remain unchanged.
 
 Before deploying candidates, verify the dashboard/project reference, inspect its actual schema and migration catalog, compare the eight recorded source hashes below, and explicitly reconcile the SQL-editor deployment with CLI migration history. Never issue a blind linked `db push`, mark unapplied candidate versions as applied, or deploy the native test bootstrap. A migration-history repair is only appropriate after proving those exact migrations are already represented in the hosted schema. Preserve an inventory of the history comparison and resulting entries.
 

@@ -8,7 +8,7 @@ export function SecurityPanel() {
   const config = useSecurityStore(s => s.config);
   const [currentPin, setCurrentPin] = useState(''); const [newPin, setNewPin] = useState(''); const [confirmPin, setConfirmPin] = useState('');
   const [biometric, setBiometric] = useState(config?.biometricEnabled ?? false); const [minutes, setMinutes] = useState(config?.autoLockMinutes ?? 5);
-  const [busy, setBusy] = useState(false); const lock = useRef(false);
+  const [task, setTask] = useState<string>(); const busy = !!task; const lock = useRef(false);
   const [error, setError] = useState(''); const [message, setMessage] = useState('');
   useEffect(() => {
     const clearPins = () => { setCurrentPin(''); setNewPin(''); setConfirmPin(''); };
@@ -21,7 +21,7 @@ export function SecurityPanel() {
     return () => { unsubscribe(); listener.remove(); };
   }, []);
   const run = async (disable: boolean) => {
-    if (lock.current) return; lock.current = true; setBusy(true); setError(''); setMessage('');
+    if (lock.current) return; lock.current = true; setTask(disable ? 'disable' : 'save'); setError(''); setMessage('');
     try {
       if (disable) { await disableLocalLock(currentPin); useSecurityStore.setState({ config: null, status: 'unlocked' }); }
       else {
@@ -31,7 +31,7 @@ export function SecurityPanel() {
       }
       setCurrentPin(''); setNewPin(''); setConfirmPin(''); setMessage(disable ? 'Local lock disabled.' : 'Local lock saved in secure device storage.');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not update local lock.'); }
-    finally { lock.current = false; setBusy(false); }
+    finally { lock.current = false; setTask(undefined); }
   };
   if (!LOCAL_LOCK_SUPPORTED) return <AppText>PIN and biometric unlock are available in the native mobile app. This browser workspace has no app lock.</AppText>;
   return <>
@@ -42,8 +42,8 @@ export function SecurityPanel() {
     <AppButton label={`Biometric unlock: ${biometric ? 'on' : 'off'}`} variant="secondary" onPress={() => setBiometric(value => !value)}/>
     <AppText>Auto-lock after inactivity or time in the background:</AppText>
     {[1, 5, 15].map(value => <AppButton key={value} label={`${value} minutes${minutes === value ? ' ✓' : ''}`} variant="secondary" onPress={() => setMinutes(value)}/>)}
-    <AppButton label="Save local lock" loading={busy} onPress={() => run(false)}/>
-    {config && <><AppButton label="Lock now" variant="secondary" onPress={() => useSecurityStore.setState({ status: 'locked' })}/><AppButton label="Disable local lock" variant="secondary" loading={busy} onPress={() => run(true)}/></>}
+    <AppButton label="Save local lock" disabled={busy} loading={task === 'save'} onPress={() => run(false)}/>
+    {config && <><AppButton label="Lock now" variant="secondary" onPress={() => useSecurityStore.setState({ status: 'locked' })}/><AppButton label="Disable local lock" variant="secondary" disabled={busy} loading={task === 'disable'} onPress={() => run(true)}/></>}
     {!!error && <AppText color="danger">{error}</AppText>}{!!message && <AppText>{message}</AppText>}
   </>;
 }

@@ -13,7 +13,6 @@ import {
   CircleHelp,
   CircleUserRound,
   ClipboardList,
-  CloudCog,
   FileInput,
   FilePlus2,
   FileText,
@@ -92,7 +91,6 @@ export const MENU_GROUPS: MenuGroup[] = [
     labelKey: 'groups.buy',
     items: [
       item('purchases', ShoppingCart, '/purchases'),
-      item('purchaseReturns', Undo2, { pathname: '/returns', params: { type: 'purchase' } }),
       item('expenses', Receipt, '/expenses'),
     ],
   },
@@ -113,7 +111,7 @@ export const MENU_GROUPS: MenuGroup[] = [
   {
     key: 'data',
     labelKey: 'groups.data',
-    items: [item('backup', CloudCog, '/backup'), item('importExport', FileInput, '/import-export')],
+    items: [item('importExport', FileInput, '/import-export')],
   },
   {
     key: 'app',
@@ -134,9 +132,10 @@ export function menuGroupsFor(experience: 'simple' | 'advanced'): MenuGroup[] {
   const daily = { key: 'daily', labelKey: 'beginner:daily', items: find('customers', 'suppliers', 'purchases', 'expenses', 'payments', 'salesReturns', 'quotations') };
   const insights = { key: 'understand', labelKey: 'beginner:understand', items: find('reports') };
   const manage = { key: 'manage', labelKey: 'beginner:manage', items: find('products', 'services', 'categories') };
-  const app = { key: 'app', labelKey: 'beginner:app', items: find('backup', 'settings', 'help') };
+  const app = { key: 'app', labelKey: 'beginner:app', items: find('settings', 'help') };
   if (experience === 'simple') return [daily, insights, manage, app];
-  return [...MENU_GROUPS, { key: 'professional', labelKey: 'beginner:advanced', items: [
+  return [...MENU_GROUPS, { key: 'professional', labelKey: 'financeV2:settings.advanced', items: [
+    item('backup', FileInput, '/backup'),
     item('journal', BookOpenText, '/reports/general-ledger'), item('trialBalance', ChartColumn, '/reports/trial-balance'),
     item('balanceSheet', ChartColumn, '/reports/balance-sheet'), item('periods', BookOpenText, '/accounts/closing'),
   ] }];

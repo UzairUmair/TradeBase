@@ -38,7 +38,7 @@ async function finish(tx: DatabaseTransaction, input: LocalAuthority, period: Ac
 export async function closeAccountingPeriod(input: LocalAuthority & { startDate: string; endDate: string }): Promise<AccountingPeriod> {
   return inWriteTransaction(async tx => {
     const now = new Date().toISOString();
-    const saved = await beginOperation(tx, { ...input, operationType: 'period.close', now });
+    const saved = await beginOperation(tx, { ...input, operationType: 'period.close', now, payload: input });
     if (saved) return JSON.parse(saved.resultJson!) as AccountingPeriod;
     assertDate(input.startDate); assertDate(input.endDate);
     if (input.endDate < input.startDate) throw new Error('Period end cannot precede its start.');
@@ -60,7 +60,7 @@ export async function closeAccountingPeriod(input: LocalAuthority & { startDate:
 export async function reopenAccountingPeriod(input: LocalAuthority & { periodId: string }): Promise<AccountingPeriod> {
   return inWriteTransaction(async tx => {
     const now = new Date().toISOString();
-    const saved = await beginOperation(tx, { ...input, operationType: `period.reopen:${input.periodId}`, now });
+    const saved = await beginOperation(tx, { ...input, operationType: `period.reopen:${input.periodId}`, now, payload: input });
     if (saved) return JSON.parse(saved.resultJson!) as AccountingPeriod;
     const period = await tx.getFirstAsync<AccountingPeriod>(`SELECT ${columns} FROM accounting_periods WHERE business_id=? AND id=?`, input.businessId, input.periodId);
     if (!period) throw new Error('Accounting period is unavailable in this business.');

@@ -1,0 +1,53 @@
+{
+  "kind": "native_postgresql_financial_sync_slice",
+  "hosted": false,
+  "tls": false,
+  "syntheticAuthFixture": true,
+  "retainedDatabase": "tradebase_test_sync_d99d40fec79e",
+  "confirmedOperationsAfterRestart": 14,
+  "retainedMappingsAfterRestart": 62,
+  "retainedReviewCases": 1,
+  "applicationRegression": {
+    "testSuites": 43,
+    "tests": 526,
+    "typecheck": "passed",
+    "expoLint": "passed"
+  },
+  "isolatedPostgreSqlRegression": {
+    "historicalSuites": 14,
+    "productionSyncSuites": 3,
+    "postUpgradeSuites": 13,
+    "result": "passed"
+  },
+  "refund": {
+    "party": "customer",
+    "source": "credit from a fully paid invoice return",
+    "amountMinor": 100000,
+    "receiptReconciled": true,
+    "localPostgreSqlReportParity": true,
+    "openingBalanceSource": "unsupported and rejected before delivery"
+  },
+  "reportParityFields": [
+    "closingCashMinor",
+    "inventoryValueMinor",
+    "revenueMinor",
+    "expenseMinor",
+    "profitMinor",
+    "assetsMinor",
+    "liabilitiesMinor",
+    "equityMinor"
+  ],
+  "loopbackTransport": {
+    "requests": 44,
+    "requestBodyBytes": 25862,
+    "requestHeaderBytes": 4222,
+    "responseBodyBytes": 198437,
+    "responseHeaderBytes": 7791,
+    "elapsedMs": 11110.9
+  },
+  "limitations": [
+    "isolated PostgreSQL and loopback HTTP only",
+    "no hosted database, TLS, or mobile network acceptance",
+    "refunds tied to opening balances remain unsupported"
+  ]
+}

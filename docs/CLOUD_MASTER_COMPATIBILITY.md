@@ -80,7 +80,7 @@ variants remain unsupported; 012 does not relax the constraint while posting
 still infers inventory movement from product kind. Local unit/category archive
 policies and automatic party-code generation are not claimed as exact parity.
 
-Run `supabase/tests/master-parity-completion.sql` with `psql -v ON_ERROR_STOP=1`
+Run `api/supabase/tests/master-parity-completion.sql` with `psql -v ON_ERROR_STOP=1`
 after all migrations. Its isolated fixtures roll back. The optional upgrade
 arguments `-v upgrade_business_id=UUID -v upgrade_account_id=UUID` additionally
 verify a pre-012 account with posted balance 321 retains that exact balance,
@@ -378,7 +378,7 @@ Official references:
 - https://supabase.com/docs/guides/database/postgres/row-level-security
 - https://supabase.com/docs/guides/database/functions
 
-Run `supabase/tests/master-parity.sql` with psql ON_ERROR_STOP after migrations.
+Run `api/supabase/tests/master-parity.sql` with psql ON_ERROR_STOP after migrations.
 It uses real authenticated/anon roles and JWT claims, checks values after denied
 writes, rolls its fixtures back, and requires no pgTAP extension. The existing
 ownership, financial, storage and security-catalog suites remain mandatory

@@ -25,7 +25,8 @@ export function validateOfflineAuthorization(value: unknown, project: string, no
     if (!business || !uuid.test(business.id) || ids.has(business.id) || !uuid.test(business.ownerUserId) ||
       typeof business.name !== 'string' || !business.name.trim() || business.name.length > 200 ||
       !/^[A-Z]{3}$/.test(business.currencyCode) || !['owner', 'admin', 'member'].includes(business.role) ||
-      business.archivedAt !== null || !Number.isSafeInteger(business.version)) throw new Error('Online account verification is required.');
+      (business.archivedAt !== null && (typeof business.archivedAt !== 'string' || !Number.isFinite(Date.parse(business.archivedAt)))) ||
+      !Number.isSafeInteger(business.version)) throw new Error('Online account verification is required.');
     ids.add(business.id);
   }
   return { ...record, user: { ...record.user }, businesses: record.businesses.map(business => ({ ...business })) };

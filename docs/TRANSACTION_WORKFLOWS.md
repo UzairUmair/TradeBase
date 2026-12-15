@@ -1,5 +1,11 @@
 # Transaction workflow contracts
 
+Initial-release creation scope (December 9): ordinary customer refunds, supplier
+purchase returns and opening-advance refunds are excluded from the UI. Supported
+sales returns can reduce outstanding balances or produce customer credit. The
+refund/purchase-return service contracts described below remain for historical
+records, pending commands, reports and compatibility tests.
+
 ## Atomic operation pattern
 
 Every consequential write should use a caller-generated UUID operation ID and `inWriteTransaction`:
@@ -25,7 +31,7 @@ Purchases and invoices currently post final documents directly; comprehensive fi
 
 Opening balances are once-only setup entries, not editable master fields or synthetic sales/purchases. Party/account history and item/warehouse stock history are checked before posting. Positive customer/supplier amounts create receivables/payables; negative amounts create customer/supplier advances. Financial-account openings must be non-negative, and inventory value must match quantity × unit cost. Nonzero openings balance against opening equity; zero-value opening inventory can still have stock effects. Schema v3 preserves existing v1/v2 journals and stock without inventing opening entries.
 
-Positive opening debt is settled directly against AR/AP by `settleOpeningBalance`, without invoice/purchase allocations. Negative opening advances can be applied to an eligible same-party document or refunded. Application creates a distinct payment/allocation record with method `other` and source `opening_advance_application`, but no cash journal line; reports must not count it as a cash receipt/payment. Availability checks include the application date and later history. Opening settlement corrections are handled through the guarded payment correction workflow.
+Positive opening debt is settled directly against AR/AP by `settleOpeningBalance`, without invoice/purchase allocations. Negative opening advances can be applied to an eligible same-party document in the initial-release UI; historical refund compatibility remains in the service. Application creates a distinct payment/allocation record with method `other` and source `opening_advance_application`, but no cash journal line; reports must not count it as a cash receipt/payment. Availability checks include the application date and later history. Opening settlement corrections are handled through the guarded payment correction workflow.
 
 ## Period locks and master records
 

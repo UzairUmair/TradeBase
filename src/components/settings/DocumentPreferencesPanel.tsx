@@ -45,10 +45,13 @@ export function DocumentPreferencesPanel({ businessId }: { businessId: string })
     <AppButton label="Reload preferences" variant="secondary" disabled={busy} onPress={() => saved ? save() : setAttempt(value => value + 1)} />
     <SelectField label="Default payment method" value={method} options={storedPaymentMethods.map(value => ({ value, label: value === 'easypaisa' ? 'Easypaisa' : value === 'jazzcash' ? 'JazzCash' : value.charAt(0).toUpperCase() + value.slice(1) }))} onChange={value => { if (editable) setMethod(value as StoredPaymentMethod); }} />
     <AppTextInput label="Default tax (%)" value={tax} editable={editable} onChangeText={setTax} keyboardType="decimal-pad" />
-    <AppText>Prefixes apply to future document numbers. Counters continue from their current values; existing document numbers stay the same.</AppText>
+    <AppText>Prefix changes apply to future numbers. Existing documents and reserved ranges keep their original prefixes.</AppText>
     {data?.sequences.map(row => <Card key={row.documentType}>
       <AppTextInput label={`${row.documentType.replace(/_/g, ' ')} prefix`} value={prefixes[row.documentType] ?? ''} editable={editable} onChangeText={value => setPrefixes(current => ({ ...current, [row.documentType]: value }))} />
-      <AppText>Next: {(prefixes[row.documentType] ?? row.prefix).trim().toUpperCase()}-{String(row.nextNumber).padStart(row.width, '0')}</AppText>
+      {row.documentType !== 'invoice' && row.documentType !== 'purchase' && <AppText>Saved on this device.</AppText>}
+      {data.usesNumberReservations && (row.documentType === 'invoice' || row.documentType === 'purchase')
+        ? <AppText>Applies to the next numbering range.</AppText>
+        : <AppText>Next: {(prefixes[row.documentType] ?? row.prefix).trim().toUpperCase()}-{String(row.nextNumber).padStart(row.width, '0')}</AppText>}
     </Card>)}
     <AppButton label={saved ? 'Reload saved preferences' : 'Save preferences'} disabled={!data} loading={busy} onPress={save} />
   </>;

@@ -37,7 +37,7 @@ jest.mock('expo-sqlite', () => {
     __cleanupForTest: () => { native.close(); fs.rmSync(directory, { recursive: true }); },
   };
 });
-jest.mock('expo-crypto', () => ({ randomUUID: () => jest.requireActual('node:crypto').randomUUID() }));
+jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => jest.requireActual('node:crypto').randomUUID()), CryptoDigestAlgorithm: { SHA256: 'sha256' }, digestStringAsync: async (_, text) => jest.requireActual('node:crypto').createHash('sha256').update(text).digest('hex') }));
 
 const { createBusiness, getActiveBusinessId, listBusinesses, switchBusiness, updateBusiness } = require('@/services/businessService');
 const { recordOwnerContribution } = require('@/services/capitalService');
@@ -52,12 +52,14 @@ const { allocatePayment, postPayment } = require('@/services/paymentService');
 const { postExpense } = require('@/services/expenseService');
 const { postSalesReturn } = require('@/services/salesReturnService');
 const { postPurchaseReturn } = require('@/services/purchaseReturnService');
+const { purchaseReturnLineCostMigration } = require('@/database/purchaseReturnLineCostMigration');
 const { postRefund } = require('@/services/refundService');
 const { getFinancialReport } = require('@/services/reportService');
-const { stockOf, purchaseTotals, customerSummary, accountBalance, invoiceTotals } = require('@/mock/selectors');
+const { stockOf, purchaseTotals, customerSummary, customerLedger, supplierLedger, accountBalance, invoiceTotals } = require('@/mock/selectors');
 const { saveQuotation, convertQuotation } = require('@/services/quotationService');
 const { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } = require('@/services/accountService');
 const { priceDocumentEntry } = require('@/domain/money/documentEntry');
+const { mergeCatalogSelection } = require('@/domain/money/catalogSelection');
 const { postStockChange } = require('@/services/stockService');
 const { createWarehouse } = require('@/services/warehouseService');
 const { markNotificationsRead } = require('@/services/notificationService');
@@ -66,6 +68,7 @@ const { dashboardSnapshot, periodMetrics, timeSeries } = require('@/mock/selecto
 const { commitImport, previewImport, exportRecords } = require('@/services/dataTransferService');
 const { parseCsv, writeCsv } = require('@/utils/csv');
 const { businessDocument, tableDocument } = require('@/services/documentBuilder');
+const { localInvoicePrintModel, readInvoiceTemplates, saveInvoiceTemplate } = require('@/services/invoiceExportData');
 const { postOpeningBalance } = require('@/services/openingBalanceService');
 
 async function scenario(name) {
@@ -93,6 +96,42 @@ describe('persistent accounting service integration', () => {
   });
   afterAll(() => require('expo-sqlite').__cleanupForTest());
 
+  test('initial release consolidates entry lines and retains sales-return credit without refunds', async () => {
+    const s = await scenario('Initial release essential scope');
+    const base = { businessId: s.businessId, transactionDate: s.transactionDate };
+    const buy = { catalogItemId: s.productId, quantityMilli: 10_000, unitPriceMinor: 8_000 };
+    const purchaseItems = mergeCatalogSelection([buy], { ...buy, quantityMilli: 5_000 });
+    const purchase = await postPurchase({ ...base, operationId: 'essential-purchase', supplierId: s.supplierId, items: purchaseItems.map(item => ({ ...item, unitCostMinor: item.unitPriceMinor })) });
+    const sell = { catalogItemId: s.productId, quantityMilli: 2_000, unitPriceMinor: 12_000 };
+    const saleItems = mergeCatalogSelection([sell], { ...sell, quantityMilli: 3_000 });
+    const invoice = await postInvoice({ ...base, operationId: 'essential-invoice', customerId: s.customerId, items: saleItems });
+    const rows = await inReadTransaction(async db => ({
+      purchase: await db.getAllAsync('SELECT id,quantity_milli AS quantity FROM purchase_items WHERE business_id=? AND purchase_id=?', s.businessId, purchase.id),
+      invoice: await db.getAllAsync('SELECT id,quantity_milli AS quantity FROM invoice_items WHERE business_id=? AND invoice_id=?', s.businessId, invoice.id),
+    }));
+    expect(rows.purchase).toHaveLength(1); expect(rows.purchase[0].quantity).toBe(15_000);
+    expect(rows.invoice).toHaveLength(1); expect(rows.invoice[0].quantity).toBe(5_000);
+    // The first return reduces the unpaid amount; the second creates customer credit.
+    await postSalesReturn({ ...base, operationId: 'essential-unpaid-return', invoiceId: invoice.id, items: [{ invoiceItemId: rows.invoice[0].id, quantityMilli: 1_000, restock: true }] });
+    await postPayment({ ...base, operationId: 'essential-receipt', direction: 'in', partyId: s.customerId, financialAccountId: s.cashId, amountMinor: 48_000, allocations: [{ documentId: invoice.id, amountMinor: 48_000 }] });
+    await postSalesReturn({ ...base, operationId: 'essential-paid-return', invoiceId: invoice.id, items: [{ invoiceItemId: rows.invoice[0].id, quantityMilli: 1_000, restock: true }] });
+    const verify = async () => {
+      const report = await getFinancialReport(s.businessId, '2026-12-01', '2026-12-31');
+      const balance = key => report.trialBalance.find(row => row.key === key).balanceMinor;
+      expect(balance('cash')).toBe(48_000); expect(balance('accounts_receivable')).toBe(0);
+      expect(balance('customer_advances')).toBe(-12_000); expect(balance('accounts_payable')).toBe(-120_000);
+      expect(report).toMatchObject({ revenueMinor: 36_000, profitMinor: 12_000, inventoryValueMinor: 96_000 });
+      expect(report.stocks[0].quantityMilli).toBe(12_000);
+      expect(report.debitMinor).toBe(report.creditMinor);
+      expect(report.assetsMinor).toBe(report.liabilitiesMinor + report.equityMinor);
+      const dataset = await loadDataset(s.business);
+      expect(dataset.payments.some(payment => payment.kind === 'refund')).toBe(false);
+      expect(dataset.returns.every(row => row.type === 'sale')).toBe(true);
+      return report;
+    };
+    const before = await verify(); require('expo-sqlite').__reopenForTest(); expect(await verify()).toEqual(before);
+  });
+
   test('required Phase 2C financial acceptance survives close and reopen', async () => {
     const s = await scenario('Phase 2C exact acceptance');
     const base = { businessId: s.businessId, transactionDate: s.transactionDate };
@@ -102,6 +141,23 @@ describe('persistent accounting service integration', () => {
     for (const [index, amountMinor] of [500_000, 700_000].entries()) await postPayment({ ...base, operationId: `2c-receipt-${index}`, direction: 'in', partyId: s.customerId, financialAccountId: s.cashId, amountMinor, allocations: [{ documentId: invoice.id, amountMinor }] });
     await postPayment({ ...base, operationId: '2c-supplier-payment', direction: 'out', partyId: s.supplierId, financialAccountId: s.cashId, amountMinor: 2_000_000, allocations: [{ documentId: purchase.id, amountMinor: 2_000_000 }] });
     await postExpense({ ...base, operationId: '2c-expense', title: 'Operating rent', expenseAccountKey: 'rent', financialAccountId: s.cashId, amountMinor: 150_000 });
+    const firstReport = await getFinancialReport(s.businessId, '2026-12-01', '2026-12-31');
+    expect(firstReport).toMatchObject({
+      revenueMinor: 1_200_000, expenseMinor: 950_000, profitMinor: 250_000,
+      closingCashMinor: 9_050_000, inventoryValueMinor: 7_200_000,
+      assetsMinor: 16_250_000, liabilitiesMinor: 6_000_000, equityMinor: 10_250_000,
+    });
+    expect(firstReport.debitMinor).toBe(firstReport.creditMinor);
+    const beforeReturn = await loadDataset(s.business);
+    const period = { from: '2026-12-01', to: '2026-12-31' };
+    const dashboard = dashboardSnapshot(beforeReturn, 'custom', period);
+    expect(dashboard.metrics.current).toMatchObject({
+      sales: 12_000, cogs: 8_000, grossProfit: 4_000, expenses: 1_500, netProfit: 2_500, cashReceived: 12_000,
+    });
+    expect(dashboard).toMatchObject({ receivables: 0, payables: 60_000 });
+    expect(stockOf(beforeReturn, s.productId)).toBe(90);
+    expect(customerLedger(beforeReturn, s.customerId).at(-1)?.balance).toBe(0);
+    expect(supplierLedger(beforeReturn, s.supplierId).at(-1)?.balance).toBe(60_000);
     const line = await inReadTransaction(db => db.getFirstAsync('SELECT id FROM invoice_items WHERE business_id=? AND invoice_id=?', s.businessId, invoice.id));
     await postSalesReturn({ ...base, operationId: '2c-return', invoiceId: invoice.id, items: [{ invoiceItemId: line.id, quantityMilli: 2_000, restock: true }] });
     await postRefund({ ...base, operationId: '2c-refund', partyType: 'customer', partyId: s.customerId, financialAccountId: s.cashId, amountMinor: 240_000 });
@@ -333,6 +389,23 @@ describe('persistent accounting service integration', () => {
     expect(exportedInvoice.name).toBe('INV-000001.pdf');
     expect(exportedInvoice.html).toContain('PKR 400.00');
     expect(exportedInvoice.html).toContain('PKR 50.00');
+    const invoiceForExport = exportedDataset.invoices.find(row => row.id === invoice.id);
+    const operationCount = () => inReadTransaction(db => db.getFirstAsync('SELECT COUNT(*) AS count FROM operations WHERE business_id=?', business.id));
+    const beforeExport = await operationCount();
+    const presentation = await localInvoicePrintModel(exportedDataset, invoiceForExport, 'en', value => value);
+    expect(presentation).toMatchObject({
+      number: 'INV-000001', currency: 'PKR', total: 400, paid: 250, balance: 50,
+      lines: [{ name: 'Scenario product', quantity: 4, price: 100, amount: 400 }],
+    });
+    const other = await createBusiness({ name: 'Separate design settings' });
+    await saveInvoiceTemplate(business.id, null, 'corporate_blue');
+    await saveInvoiceTemplate(business.id, invoice.id, 'urdu_english');
+    await saveInvoiceTemplate(other.id, null, 'olive_compact');
+    expect(await readInvoiceTemplates(business.id, invoice.id)).toMatchObject({ businessDefault: 'corporate_blue', override: 'urdu_english' });
+    expect(await readInvoiceTemplates(other.id, invoice.id)).toMatchObject({ businessDefault: 'olive_compact', override: null });
+    await saveInvoiceTemplate(business.id, invoice.id, null);
+    expect(await readInvoiceTemplates(business.id, invoice.id)).toMatchObject({ businessDefault: 'corporate_blue', override: null });
+    expect(await operationCount()).toEqual(beforeExport);
     await inReadTransaction(async (db) => {
       expect((await db.getFirstAsync("SELECT COUNT(*) AS n FROM journal_entries WHERE business_id=? AND state='posted'", business.id)).n).toBe(6);
       expect((await db.getFirstAsync('SELECT SUM(quantity_delta_milli) AS qty,SUM(value_delta_minor) AS value FROM stock_movements WHERE business_id=? AND catalog_item_id=?', business.id, productId))).toEqual({ qty: 7_000, value: 35_000 });
@@ -553,6 +626,27 @@ describe('persistent accounting service integration', () => {
     expect(periodMetrics(updated, full).netProfit).toBeCloseTo((await getFinancialReport(s.businessId, full.from, full.to)).profitMinor / 100);
   });
 
+  test('duplicate invoice lines allocate fractional moving-average costs by client line ID', async () => {
+    const s = await scenario('Invoice cost line identity');
+    await postPurchase({ ...s, operationId: 'line-cost-stock', items: [{ catalogItemId: s.productId, quantityMilli: 4, unitCostMinor: 750 }] });
+    const crypto = require('expo-crypto');
+    crypto.randomUUID
+      .mockImplementationOnce(() => '00000000-0000-4000-8000-000000000003')
+      .mockImplementationOnce(() => '00000000-0000-4000-8000-000000000001');
+    const invoice = await postInvoice({ ...s, operationId: 'line-cost-invoice', customerId: s.customerId, items: [
+      { catalogItemId: s.productId, quantityMilli: 2, unitPriceMinor: 1000 },
+      { catalogItemId: s.productId, quantityMilli: 1, unitPriceMinor: 1000 },
+    ] });
+    const lines = await inReadTransaction(tx => tx.getAllAsync(
+      'SELECT id,quantity_milli AS quantityMilli,cost_minor AS costMinor FROM invoice_items WHERE invoice_id=? ORDER BY id', invoice.id,
+    ));
+    expect(lines).toEqual([
+      { id: '00000000-0000-4000-8000-000000000001', quantityMilli: 1, costMinor: 1 },
+      { id: '00000000-0000-4000-8000-000000000003', quantityMilli: 2, costMinor: 1 },
+    ]);
+    expect(invoice.costMinor).toBe(2);
+  });
+
   test('supplier returns use current carrying cost, issue exact credit and conserve split rounding', async () => {
     const s = await scenario('Supplier return');
     const original = await postPurchase({ ...s, operationId: 'pr-original', items: [{ catalogItemId: s.productId, quantityMilli: 3000, unitCostMinor: 101, taxRateBps: 500 }] });
@@ -575,6 +669,41 @@ describe('persistent accounting service integration', () => {
     await expect(postPurchaseReturn({ ...input, operationId: 'pr-over' })).rejects.toThrow();
     await expect(postPurchaseReturn({ ...input, businessId: second.id, operationId: 'pr-foreign' })).rejects.toThrow('finalized purchase');
     await inReadTransaction(async db => expect((await db.getFirstAsync("SELECT COUNT(*) AS n FROM operations WHERE id IN ('pr-over','pr-foreign')")).n).toBe(0));
+  });
+
+  test('historical purchase-return costs backfill only unambiguous stock movements', async () => {
+    const s = await scenario('Historical return cost migration');
+    const singlePurchase = await postPurchase({ ...s, operationId: 'migration-single-purchase', items: [
+      { catalogItemId: s.productId, quantityMilli: 3000, unitCostMinor: 101 },
+    ] });
+    const singleLine = (await inReadTransaction(tx => tx.getFirstAsync(
+      'SELECT id FROM purchase_items WHERE purchase_id=?', singlePurchase.id,
+    ))).id;
+    const singleReturn = await postPurchaseReturn({ ...s, operationId: 'migration-single-return', purchaseId: singlePurchase.id, items: [
+      { purchaseItemId: singleLine, quantityMilli: 1000 },
+    ] });
+    const singleMovementCost = await inReadTransaction(tx => tx.getFirstAsync(
+      "SELECT -value_delta_minor AS costMinor FROM stock_movements WHERE source_type='purchase_return' AND source_id=?", singleReturn.id,
+    ));
+
+    const repeatedPurchase = await postPurchase({ ...s, operationId: 'migration-repeated-purchase', items: [
+      { catalogItemId: s.productId, quantityMilli: 1000, unitCostMinor: 200 },
+      { catalogItemId: s.productId, quantityMilli: 1000, unitCostMinor: 200 },
+    ] });
+    const repeatedLines = await inReadTransaction(tx => tx.getAllAsync(
+      'SELECT id FROM purchase_items WHERE purchase_id=? ORDER BY id', repeatedPurchase.id,
+    ));
+    const repeatedReturn = await postPurchaseReturn({ ...s, operationId: 'migration-repeated-return', purchaseId: repeatedPurchase.id, items: repeatedLines.map(line => ({ purchaseItemId: line.id, quantityMilli: 500 })) });
+
+    await inWriteTransaction(async tx => {
+      await tx.execAsync('ALTER TABLE purchase_return_items DROP COLUMN cost_minor');
+      await tx.execAsync(purchaseReturnLineCostMigration.sql);
+    });
+    const backfilled = await inReadTransaction(tx => tx.getAllAsync(
+      'SELECT return_id AS returnId,cost_minor AS costMinor FROM purchase_return_items WHERE return_id IN (?,?) ORDER BY return_id,cost_minor', singleReturn.id, repeatedReturn.id,
+    ));
+    expect(backfilled.find(line => line.returnId === singleReturn.id).costMinor).toBe(singleMovementCost.costMinor);
+    expect(backfilled.filter(line => line.returnId === repeatedReturn.id).map(line => line.costMinor)).toEqual([null, null]);
   });
 
   test('paid supplier return creates refundable credit without reopening the bill after refund', async () => {

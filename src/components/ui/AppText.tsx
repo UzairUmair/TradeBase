@@ -30,7 +30,7 @@ const URDU: Record<FontWeightToken, string> = {
 
 /**
  * The only text primitive. Applies the type scale, brand font, Urdu font
- * fallback and reading direction; honours OS font scaling up to 1.3×.
+ * fallback and reading direction; honours larger OS text settings up to 2×.
  */
 export function AppText({
   variant = 'body',
@@ -48,7 +48,7 @@ export function AppText({
   const numeric = tabular ?? variant.startsWith('amount');
   return (
     <Text
-      maxFontSizeMultiplier={1.3}
+      maxFontSizeMultiplier={2}
       {...rest}
       style={[
         {

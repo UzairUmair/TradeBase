@@ -1,7 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { router, useLocalSearchParams, type Href } from 'expo-router';
-import { AppText, AppTextInput, AppButton as Button, Card, EmptyState, ScreenContainer } from '@/components/ui';
+import { Redirect, router, useLocalSearchParams, type Href } from 'expo-router';
+import {
+    AppButton as Button,
+    SegmentedControl, AppHeader,
+    AppText,
+    AppTextInput,
+    Card,
+    EmptyState,
+    FilterChip,
+    ListRow,
+    LoadingState,
+    ScreenContainer,
+    SearchBar,
+    SelectField,
+} from '@/components/ui';
 import { BarChart } from '@/components/charts/BarChart';
 import { useData, useFormatters, useDataActions } from '@/hooks/useData';
 import { AccountCorrections, CorrectionPanel } from './CorrectionPanel';
@@ -13,8 +26,6 @@ import { parseMinorUnits } from '@/domain/money';
 import { allocatePayment, postPayment } from '@/services/paymentService';
 import { postExpense } from '@/services/expenseService';
 import { postSalesReturn } from '@/services/salesReturnService';
-import { postPurchaseReturn } from '@/services/purchaseReturnService';
-import { postRefund } from '@/services/refundService';
 import { ExportDocumentButton } from '@/components/documents/ExportDocumentButton';
 import { ExportTableButtons } from '@/components/documents/ExportTableButtons';
 import { createFinancialAccount, postAccountTransfer, postOwnerAdjustment } from '@/services/accountService';
@@ -26,22 +37,40 @@ import type { PeriodKey } from '@/types';
 type Area = 'payments' | 'expenses' | 'accounts' | 'returns' | 'reports';
 const title = (s: string) => s.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 const go = (path: string) => router.push(path as Href);
-function Choices({ values, value, onChange }: {
-    values: {
-        id: string;
-        name: string;
-    }[];
+type Choice = { id: string; name: string; detail?: string; amount?: string };
+
+/** Compact segmented choices are kept for short status/date filters. */
+function Choices({ values, value, onChange }: { values: Choice[]; value: string; onChange: (v: string) => void }) {
+    return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{values.map(v =>
+        <FilterChip key={v.id} label={v.name} selected={value === v.id} onPress={() => onChange(v.id)}/>,
+    )}</View>;
+}
+
+/** Long or financially meaningful choices use one labeled, searchable field. */
+function ChoiceField({ label, values, value, onChange, disabled, searchable = values.length > 6 }: {
+    label: string;
+    values: Choice[];
     value: string;
     onChange: (v: string) => void;
+    disabled?: boolean;
+    searchable?: boolean;
 }) {
-    return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{values.map(v => <Button key={v.id} label={v.name} variant={value === v.id ? 'primary' : 'secondary'} size="sm" onPress={() => onChange(v.id)}/>)}</View>;
+    return <SelectField
+        label={label}
+        value={value}
+        options={values.map(item => ({ value: item.id, label: item.name, description: item.detail, meta: item.amount }))}
+        onChange={onChange}
+        searchable={searchable}
+        disabled={disabled}
+        placeholder={label}
+    />;
 }
-function Shell({ heading, children }: {
+function Shell({ heading, children, subtitle }: {
     heading: string;
     children: React.ReactNode;
+    subtitle?: string;
 }) {
-    const { t } = useTranslation('financeV2');
-    return <ScreenContainer><View style={{ gap: 16, paddingBottom: 24 }}><AppText variant="h2">{heading}</AppText><AppText color="textSecondary">{t('workspace')}</AppText>{children}</View></ScreenContainer>;
+    return <ScreenContainer header={<AppHeader title={heading} subtitle={subtitle}/>}><View style={{ gap: 16, paddingBottom: 24 }}>{children}</View></ScreenContainer>;
 }
 function Line({ name, detail, amount, onPress }: {
     name: string;
@@ -49,7 +78,13 @@ function Line({ name, detail, amount, onPress }: {
     amount?: string;
     onPress?: () => void;
 }) {
-    return <Card onPress={onPress}><View style={{ gap: 6 }}><AppText variant="title">{name}</AppText>{detail ? <AppText color="textSecondary">{detail}</AppText> : null}{amount ? <AppText variant="amountMd">{amount}</AppText> : null}</View></Card>;
+    return <ListRow
+        title={name}
+        subtitle={detail}
+        onPress={onPress}
+        chevron={!!onPress}
+        trailing={amount ? <AppText variant="amountSm" tabular align="right">{amount}</AppText> : undefined}
+    />;
 }
 export function FinanceScreen({ area, mode = 'index' }: {
     area: Area;
@@ -58,17 +93,50 @@ export function FinanceScreen({ area, mode = 'index' }: {
     const { t } = useTranslation('financeV2');
     const db = useData();
     const f = useFormatters();
-    const { id } = useLocalSearchParams<{
+    const { id, type } = useLocalSearchParams<{
         id: string;
+        type?: string;
     }>();
     const [search, setSearch] = useState('');
-    const [filter, setFilter] = useState('all');
-    const create = ['new', 'receive', 'pay-supplier', 'refund', 'transfer', 'transaction', 'edit', 'allocate'].includes(mode);
+    const [month,setMonth]=useState(false);
+    const [filter, setFilter] = useState(area==='payments'?'in':'all');
+    if (area === 'payments' && mode === 'refund') return <Redirect href="/payments" />;
+    if (area === 'returns' && mode === 'new' && type && type !== 'sale') return <Redirect href="/returns" />;
+    const create = ['new', 'receive', 'pay-supplier', 'transfer', 'transaction', 'edit', 'allocate'].includes(mode);
     if (area === 'reports')
         return <Reports mode={mode}/>;
     if (create)
         return <FinanceForm key={`${db.business.id}-${area}-${mode}-${id}`} area={area} mode={mode} id={id}/>;
-    const rows = area === 'payments' ? db.payments.map(p => ({ id: p.id, name: p.number, detail: `${p.date} · ${p.direction === 'in' ? 'Received' : 'Paid'} · ${p.method} · ${p.status}`, amount: p.amount, kind: p.direction })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || (e.recurring && e.state !== 'reversed')).map(e => ({ id: e.id, name: e.title, detail: `${e.date} · ${db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? 'Other'} · ${e.payee} · ${e.state ?? 'posted'}`, amount: e.amount, kind: e.categoryId })) : area === 'accounts' ? db.accounts.map(a => ({ id: a.id, name: a.name, detail: `${a.type} · ${a.maskedNumber ?? a.provider ?? ''}`, amount: select.accountBalance(db, a.id), kind: a.type })) : db.returns.map(r => ({ id: r.id, name: r.number, detail: `${r.date} · ${r.type} return · ${r.reason.replace(/_/g, ' ')} · ${r.settlement}`, amount: returnValue(r), kind: r.type }));
+    const rows = area === 'payments' ? db.payments.map(p => ({
+        id: p.id,
+        name: p.number,
+        detail: [
+            (p.partyType === 'supplier' ? db.suppliers : db.customers).find(party => party.id === p.partyId)?.name,
+            f.date(p.date),
+            t(p.direction === 'in' ? 'received' : 'paid'),
+            t(`paymentStates.${p.status}`, { defaultValue: p.status }),
+        ].filter(Boolean).join(' · '),
+        amount: p.amount,
+        kind: p.direction,
+    })) : area === 'expenses' ? db.expenses.filter(e => mode !== 'recurring' || (e.recurring && e.state !== 'reversed')).map(e => ({
+        id: e.id,
+        name: e.title,
+        detail: [f.date(e.date), db.expenseCategories.find(c => c.id === e.categoryId)?.name ?? t('uncategorized'), e.payee, e.state === 'reversed' ? t('reversed') : null].filter(Boolean).join(' · '),
+        amount: e.amount,
+        kind: e.categoryId,
+    })) : area === 'accounts' ? db.accounts.map(a => ({
+        id: a.id,
+        name: a.name,
+        detail: [t(`accountKinds.${a.type}`, { defaultValue: a.type }), a.maskedNumber ?? a.provider].filter(Boolean).join(' · '),
+        amount: select.accountBalance(db, a.id),
+        kind: a.type,
+    })) : db.returns.map(r => ({
+        id: r.id,
+        name: r.number,
+        detail: [f.date(r.date), t(r.type === 'sale' ? 'customerReturn' : 'supplierReturn'), t(`returnReasons.${r.reason}`, { defaultValue: r.reason.replace(/_/g, ' ') })].join(' · '),
+        amount: returnValue(r),
+        kind: r.type,
+    }));
     const selected = id ? rows.find(r => r.id === id) : undefined;
     if (id && !selected)
         return <Shell heading="Record not found"><EmptyState title="This record is unavailable" message="Switch back to its business or choose another record."/></Shell>;
@@ -95,19 +163,24 @@ export function FinanceScreen({ area, mode = 'index' }: {
         return <Reports mode="receivables"/>;
     if (mode === 'closing')
         return <Shell heading="Account closing balances"><AppText>As of {f.date(todayLocal())}. Transfers move money between accounts.</AppText>{rows.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)}/>)}</Shell>;
-    const visible = rows.filter(r => (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
+    const periodIds = new Set(db.payments.filter(p=>p.date.slice(0,7)===todayLocal().slice(0,7)).map(p=>p.id));
+    const visible = rows.filter(r => (!month || periodIds.has(r.id)) && (filter === 'all' || r.kind === filter) && `${r.name} ${r.detail}`.toLowerCase().includes(search.toLowerCase()));
     const reversedExpenseIds = new Set(db.expenses.filter(e => e.state === 'reversed').map(e => e.id));
-    const activeTotal = visible.reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
+    const completed = new Set(db.payments.filter(p=>p.status==="completed").map(p=>p.id));
+    const activeTotal = visible.filter(r=>area!=="payments" || completed.has(r.id)).reduce((sum, row) => sum + (area === 'expenses' && reversedExpenseIds.has(row.id) ? 0 : row.amount), 0);
     const actionLabel = (action: string) => t(action === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : action, { defaultValue: title(action) });
-    const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding', 'refund'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
+    const actions = area === 'payments' ? ['receive', 'pay-supplier', 'outstanding'] : area === 'expenses' ? ['new', 'categories', 'recurring'] : area === 'accounts' ? ['new', 'transfer', 'transaction', 'closing'] : ['new'];
+    const primaryAction = area==='payments' && filter==='out' ? 'pay-supplier' : actions[0];
+    const secondaryActions = actions.filter(a=>a!==primaryAction);
     const emptyKey = area === 'payments' ? 'emptyPayments' : area === 'expenses' ? 'emptyExpenses' : area === 'accounts' ? 'emptyAccounts' : 'emptyReturns';
+    const filters = [{ id: 'all', name: t('all') }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: t(`filters.${k}`, { defaultValue: title(k) }) }))];
     return <Shell heading={mode === 'index' ? t(`areas.${area}`) : actionLabel(mode)}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{actions.map(a => <Button key={a} label={actionLabel(a)} size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View>
-        <AppTextInput label={t('search')} value={search} onChangeText={setSearch}/>
-        <Choices value={filter} onChange={setFilter} values={[{ id: 'all', name: t('all') }, ...Array.from(new Set(rows.map(r => r.kind))).map(k => ({ id: k, name: title(k) }))]}/>
-        <AppText>{t('recordCount', { count: visible.length, amount: f.money(activeTotal) })}</AppText>
-        {area === 'expenses' && <AppText color="textSecondary">{t('activeExpenses')}</AppText>}
-        {visible.length ? visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>) : <EmptyState title={t(rows.length ? 'noMatches' : 'noRecords')} message={t(rows.length ? 'searchHelp' : emptyKey)}/>}
+        <Button block label={actionLabel(primaryAction)} onPress={() => go(`/${area}/${primaryAction}`)}/>
+        {secondaryActions.length ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{secondaryActions.map(a => <Button key={a} label={actionLabel(a)} variant="secondary" size="sm" onPress={() => go(`/${area}/${a}`)}/>)}</View> : null}
+        <SearchBar placeholder={t('search')} value={search} onChangeText={setSearch}/>
+        {area==='payments' ? <><SegmentedControl value={filter} onChange={setFilter} options={[{value:'in',label:t('received')},{value:'out',label:t('paid')}]}/><FilterChip selected={month} label={t('common:daily.month')} onPress={()=>setMonth(!month)}/></> : filters.length > 2 ? <Choices value={filter} onChange={setFilter} values={filters}/> : null}
+        <Card tone="mint">{area==="payments" && <AppText>{t("common:daily.complete")}</AppText>}<AppText variant="amountMd">{f.money(activeTotal)}</AppText><AppText color="textSecondary">{t('recordSummary', { count: visible.length })}</AppText>{area === 'expenses' ? <AppText variant="caption" color="textMuted">{t('activeExpenses')}</AppText> : null}</Card>
+        {visible.length ? <Card padding="none">{visible.map(r => <Line key={r.id} {...r} amount={f.money(r.amount)} onPress={() => go(`/${area}/${r.id}`)}/>)}</Card> : <EmptyState title={t(rows.length ? 'noMatches' : 'noRecords')} message={t(rows.length ? 'searchHelp' : emptyKey)} actionLabel={!rows.length ? actionLabel(primaryAction) : undefined} onAction={!rows.length ? () => go(`/${area}/${primaryAction}`) : undefined}/>}
     </Shell>;
 }
 function FinanceForm({ area, mode, id }: {
@@ -126,13 +199,12 @@ function FinanceForm({ area, mode, id }: {
     const [target, setTarget] = useState(db.accounts[1]?.id ?? '');
     const [category, setCategory] = useState(existing?.categoryId ?? '');
     const outgoing = mode === 'pay-supplier';
-    const [refundPartyType, setRefundPartyType] = useState<'customer' | 'supplier'>('customer');
-    const parties = outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? db.suppliers : db.customers;
-    const [party, setParty] = useState(parties[0]?.id ?? '');
+    const parties = outgoing ? db.suppliers : db.customers;
+    const {customer}=useLocalSearchParams<{customer?:string}>();
+    const [party, setParty] = useState((!outgoing && parties.find(p=>p.id===customer)?.id) || parties[0]?.id || '');
     const [kind, setKind] = useState(mode === 'transaction' ? 'deposit' : 'cash');
     const invoices = db.invoices.filter(i => i.state === 'final' && i.customerId);
-    const [returnType, setReturnType] = useState<'sale' | 'purchase'>('sale');
-    const originalDocs = returnType === 'purchase' ? db.purchases.filter(p => p.state === 'final') : invoices;
+    const originalDocs = invoices;
     const [original, setOriginal] = useState(invoices[0]?.id ?? '');
     const [error, setError] = useState('');
     const [saved, setSaved] = useState(false);
@@ -163,16 +235,12 @@ function FinanceForm({ area, mode, id }: {
                     else if (mode === 'transfer') await postAccountTransfer({ ...base, fromAccountId: account, toAccountId: target, amountMinor, note: name });
                     else await postOwnerAdjustment({ ...base, financialAccountId: account, kind: kind === 'withdrawal' ? 'withdrawal' : 'deposit', amountMinor, note: name });
                 } else if (area === 'payments') {
-                    if (mode === 'refund') {
-                        await postRefund({ ...base, partyType: refundPartyType, partyId: party, financialAccountId: account, amountMinor, note: name });
-                    } else if (mode === 'allocate') {
+                    if (mode === 'allocate') {
                         if (!payment || payment.status !== 'completed' || !docId) throw new Error('Choose a completed payment and an outstanding document.');
                         await allocatePayment({ ...base, paymentId: payment.id, allocations: [{ documentId: docId, amountMinor }] });
                     } else await postPayment({ ...base, direction: outgoing ? 'out' : 'in', partyId: party, financialAccountId: account, amountMinor, note: name });
                 } else if (area === 'returns') {
-                    if (returnType === 'purchase') {
-                        await postPurchaseReturn({ ...base, purchaseId: original, items: returnable.map(item => ({ purchaseItemId: item.id, quantityMilli: parseMinorUnits(returnQuantities[item.id] ?? String(item.remainingMilli / 1000), 3) })).filter(item => item.quantityMilli !== 0) });
-                    } else await postSalesReturn({ ...base, invoiceId: original, items: returnable.map(item => ({ invoiceItemId: item.id, quantityMilli: parseMinorUnits(returnQuantities[item.id] ?? String(item.remainingMilli / 1000), 3), restock: item.kind === 'product' && (restock[item.id] ?? true) })).filter(item => item.quantityMilli !== 0) });
+                    await postSalesReturn({ ...base, invoiceId: original, items: returnable.map(item => ({ invoiceItemId: item.id, quantityMilli: parseMinorUnits(returnQuantities[item.id] ?? String(item.remainingMilli / 1000), 3), restock: item.kind === 'product' && (restock[item.id] ?? true) })).filter(item => item.quantityMilli !== 0) });
                 }
                 committed.current = true;
             }
@@ -181,37 +249,27 @@ function FinanceForm({ area, mode, id }: {
         finally { busy.current = false; setSaving(false); }
     }
     if (saved)
-        return <Shell heading={t('saved')}><AppText>{t('savedHelp')}</AppText>{area === 'payments' && !['allocate', 'refund'].includes(mode) && <AppText>{t('paymentHelp')}</AppText>}<Button label={t('viewRecords')} onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
+        return <Shell heading={t('saved')}><AppText>{t('savedHelp')}</AppText>{area === 'payments' && mode !== 'allocate' && <AppText>{t('paymentHelp')}</AppText>}<Button label={t('viewRecords')} onPress={() => router.replace(`/${area}` as Href)}/></Shell>;
     if (mode === 'edit') return <Shell heading="Correct posted expense">{existing ? <CorrectionPanel key={`${db.business.id}:${existing.id}`} originalType="expense" originalId={existing.id}/> : <AppText>Expense unavailable.</AppText>}<Button label="View expenses" onPress={() => router.replace('/expenses')}/></Shell>;
     return <Shell heading={t(mode === 'new' ? area === 'expenses' ? 'newExpense' : area === 'accounts' ? 'newAccount' : 'newReturn' : mode, { defaultValue: title(mode) })}>
         {(area === 'expenses' || (area === 'accounts' && mode === 'new')) && <AppTextInput label={t(area === 'expenses' ? 'expenseName' : 'name')} value={name} onChangeText={setName} editable={!saving}/>}
-        <AppText color="textSecondary">{t('recordDate', { date: transactionDate })}</AppText>
         <View pointerEvents={saving ? 'none' : 'auto'}>
             {area === 'returns' ? <>
-                <Choices value={returnType} onChange={value => {
-                    const type = value as 'sale' | 'purchase'; setReturnType(type);
-                    setOriginal((type === 'purchase' ? db.purchases.filter(p => p.state === 'final') : invoices)[0]?.id ?? '');
-                    setReturnQuantities({}); setRestock({});
-                }} values={[{ id: 'sale', name: 'Customer return' }, { id: 'purchase', name: 'Supplier return' }]}/>
-                <AppText>{returnType === 'sale' ? 'Return quantities from a posted invoice. Paid portions become customer credit.' : 'Return stock from the original purchase warehouse. Paid portions become supplier credit. Cash settlement is recorded separately under Refunds.'} Enter zero to skip a line.</AppText>
-                <Choices value={original} onChange={value => { setOriginal(value); setReturnQuantities({}); setRestock({}); }} values={originalDocs.map(i => ({ id: i.id, name: i.number }))}/>
+                <AppText>{t('salesReturnHelp')}</AppText>
+                <ChoiceField label={t('originalInvoice')} value={original} onChange={value => { setOriginal(value); setReturnQuantities({}); setRestock({}); }} values={originalDocs.map(i => ({ id: i.id, name: i.number, detail: f.date(i.date), amount: f.money(select.invoiceBalance(db, i)) }))} disabled={saving}/>
                 {!returnable.length && <AppText>No returnable lines in the selected document.</AppText>}
                 {returnable.map(item => <Card key={item.id}>
                     <AppText>{item.name} · available {item.remainingMilli / 1000}</AppText>
                     <AppTextInput label="Return quantity" keyboardType="decimal-pad" value={returnQuantities[item.id] ?? String(item.remainingMilli / 1000)} onChangeText={value => setReturnQuantities(old => ({ ...old, [item.id]: value }))}/>
-                    {returnType === 'sale' && item.kind === 'product' && <Button label={(restock[item.id] ?? true) ? 'Restock: yes' : 'Restock: no'} variant="secondary" onPress={() => setRestock(old => ({ ...old, [item.id]: !(old[item.id] ?? true) }))}/>}
+                    {item.kind === 'product' && <Button label={t((restock[item.id] ?? true) ? 'restockYes' : 'restockNo')} variant="secondary" onPress={() => setRestock(old => ({ ...old, [item.id]: !(old[item.id] ?? true) }))}/>}
                 </Card>)}
             </> : <>
                 {!(area === 'accounts' && mode === 'new') && <><AppTextInput label={t('amount')} keyboardType="decimal-pad" value={amount} onChangeText={setAmount}/>{mode !== 'allocate' && <><AppText>{t('account')}</AppText><AppText color="textSecondary">{t('accountHelp')}</AppText><Choices value={account} onChange={setAccount} values={db.accounts}/>{!db.accounts.length && <EmptyState title={t('noAccounts')} message={t('noAccountsHelp')} actionLabel={t('newAccount')} onAction={() => go('/accounts/new')}/>}</>}</>}
                 {area === 'payments' && mode !== 'allocate' && <>
-                    {mode === 'refund' && <>
-                        <Choices value={refundPartyType} onChange={value => { const type = value as 'customer' | 'supplier'; setRefundPartyType(type); setParty((type === 'customer' ? db.customers : db.suppliers)[0]?.id ?? ''); }} values={[{ id: 'customer', name: 'Refund customer' }, { id: 'supplier', name: 'Receive supplier refund' }]}/>
-                        <AppText>Settles existing party credit. Available credit now: {f.money((db.persistedPartyBalances ?? []).filter(row => row.partyType === refundPartyType && row.partyId === party && row.accountKey === (refundPartyType === 'customer' ? 'customer_advances' : 'supplier_advances')).reduce((sum, row) => sum + row.balanceMinor * (refundPartyType === 'customer' ? -1 : 1), 0) / 100)}. Dated credit and funds are checked when saving.</AppText>
-                    </>}
-                    <AppText>{t(outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? 'supplier' : 'customer')}</AppText>
-                    {mode !== 'refund' && <Card tone="info"><AppText>{t('paymentHelp')}</AppText></Card>}
+                    <AppText>{t(outgoing ? 'supplier' : 'customer')}</AppText>
+                    <Card tone="info"><AppText>{t('paymentHelp')}</AppText></Card>
                     <Choices value={party} onChange={setParty} values={parties}/>
-                    {!parties.length && <EmptyState title={t('noParties')} message={t('noPartiesHelp')} actionLabel={t(outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? 'addSupplier' : 'addCustomer')} onAction={() => go(outgoing || (mode === 'refund' && refundPartyType === 'supplier') ? '/suppliers/new' : '/customers/new')}/>}
+                    {!parties.length && <EmptyState title={t('noParties')} message={t('noPartiesHelp')} actionLabel={t(outgoing ? 'addSupplier' : 'addCustomer')} onAction={() => go(outgoing ? '/suppliers/new' : '/customers/new')}/>}
                 </>}
                 {mode === 'allocate' && <><Card tone="info"><AppText>{t('allocationHelp')}</AppText></Card><AppText>{t('available', { amount: f.money(payment && payment.kind !== 'refund' ? payment.amount - payment.allocations.reduce((s, a) => s + a.amount, 0) : 0) })}</AppText><AppText>{t('chooseBill')}</AppText><Choices value={docId} onChange={setDocId} values={allocateDocs.map(d => ({ id: d.id, name: t('billOption', { number: d.number, amount: f.money(d.balance) }) }))}/>{!allocateDocs.length && <EmptyState title={t('noBills')} message={t('noBillsHelp')}/>}</>}
                 {mode === 'transfer' && <><AppText>{t('destination')}</AppText><Choices value={target} onChange={setTarget} values={db.accounts}/></>}
@@ -298,7 +356,7 @@ function LocalReports({ mode }: { mode: string }) {
         {['profit-loss', 'margins', 'performance'].includes(mode) && <Card tone="warning"><AppText>{t('profitWarning')}</AppText></Card>}
         {mode === 'cash-flow' && <Card tone="info"><AppText>{t('cashHelp')}</AppText></Card>}
         {report && !closing && report.ledger.length === 0 && lines.length > 0 && empty}
-        {!current ? <AppText>{t('loading')}</AppText> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label={t('retry')} onPress={() => setAttempt(value => value + 1)}/></> : mode === 'trial-balance' ? <>
+        {!current ? <LoadingState compact label={t('loading')} /> : current.error ? <><AppText color="danger">{current.error}</AppText><Button label={t('retry')} onPress={() => setAttempt(value => value + 1)}/></> : mode === 'trial-balance' ? <>
             <AppText>{t('trialHelp', { date: f.date(range.to) })}</AppText>
             {trial.length ? trial.map(row => <Line key={row.id} name={row.name} detail={`${t('debit')}: ${f.money(row.debitMinor / 100)} · ${t('credit')}: ${f.money(row.creditMinor / 100)}`}/>) : empty}
             <Line name={t('total')} detail={`${t('debit')}: ${f.money(trialDebit / 100)} · ${t('credit')}: ${f.money(trialCredit / 100)}`}/>

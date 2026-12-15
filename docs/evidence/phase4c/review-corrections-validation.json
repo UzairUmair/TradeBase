@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-09",
+  "scope": "local-only review corrections; synthetic fixtures; no hosted database or real financial history",
+  "hosted": false,
+  "migrations": [
+    "202612080018_sync_legacy_write_fence.sql",
+    "202612080019_financial_document_line_identity.sql",
+    "202612090020_sync_review_corrections.sql"
+  ],
+  "isolatedPostgreSQL": {
+    "host": "127.0.0.1",
+    "port": 55434,
+    "database": "tradebase_test_sync_40ae1809acf6",
+    "historicalSuitesPassed": 14,
+    "productionSyncSuitesPassed": 3,
+    "postUpgradeSuitesPassed": 13,
+    "totalSuitesPassed": 30,
+    "result": "passed"
+  },
+  "application": {
+    "jestSuitesPassed": 43,
+    "jestTestsPassed": 538,
+    "typecheck": "passed",
+    "expoLint": "passed",
+    "webExport": "passed",
+    "localSQLiteSchemaChecksPassed": 6,
+    "gitDiffCheck": "passed"
+  },
+  "adapterToPostgreSQL": {
+    "hosted": false,
+    "tls": false,
+    "syntheticFixture": true,
+    "database": "tradebase_test_sync_c33a383c4f2a",
+    "confirmedOperations": 15,
+    "persistedMappings": 67,
+    "retainedIntegrityDiscrepancies": 1,
+    "responseLossRecoveredByReceipt": true,
+    "localAndServerReportsMatched": true,
+    "purchaseReturnLineCostParity": true,
+    "loopbackRequests": 47,
+    "requestBodyBytes": 27705,
+    "requestHeaderBytes": 4517,
+    "responseBodyBytes": 221944,
+    "responseHeaderBytes": 8336,
+    "elapsedMilliseconds": 7977,
+    "result": "passed"
+  },
+  "targetedRegressions": [
+    "pending registration remains compatible with legacy writes; owner-approved enrollment fences them",
+    "replayed duplicate-line purchase retains its original receipt and does not overwrite a newer catalog price",
+    "fractional invoice moving-average cost follows canonical client-line ordering",
+    "historical purchase-return costs backfill only unambiguous stock-movement matches; unknown values remain NULL"
+  ],
+  "notEstablished": [
+    "hosted migration or gateway acceptance",
+    "hosted traffic or synthetic pilot authorization",
+    "Android/iOS installed-app acceptance",
+    "writable full financial recovery or authoritative document numbering"
+  ]
+}

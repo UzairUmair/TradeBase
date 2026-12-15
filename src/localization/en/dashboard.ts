@@ -24,6 +24,8 @@ export default {
   cashFlow: 'Cash movement',
   netCash: 'Net cash flow',
   stockAlerts: 'Stock alerts',
+  refreshFailedTitle: 'Could not refresh your records',
+  refreshFailedBody: 'Your saved records are still shown. Try again when you are ready.',
   lowStock: 'Low stock',
   outOfStock: 'Out of stock',
   stockHealthy: 'Stock levels are healthy',

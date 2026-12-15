@@ -1,8 +1,19 @@
 # TradeBase
 
-TradeBase is an Expo / React Native mobile business-management application. The existing emerald-and-white interface is being retained while local-first functionality is added in `feature/local-functionality`.
+TradeBase is a local-first Expo and React Native business-management application. The app stores workspace data in SQLite and uses Firebase sign-in with a Cloudflare Worker, Neon and private R2 for configured cloud features. See the [current development checkpoint](docs/CURRENT_CHECKPOINT.md) for verified release scope.
 
-## Current implementation status
+## Repository layout
+
+| Folder | Contents |
+| --- | --- |
+| `app/` | Expo Router routes and layouts |
+| `src/` | Client UI, SQLite, business logic, and client-side authentication and sync |
+| [`api/`](api/README.md) | Worker API, Neon SQL, and legacy Supabase migrations and functions |
+| `modules/` | Local native Expo modules |
+| `assets/` · `design-references/` | App assets and design references |
+| `scripts/` · `docs/` | Repository tooling, documentation, and verification evidence |
+
+## Local application foundation
 
 - Expo SDK 58 / React Native 0.88.1 / TypeScript 6; npm is the package manager.
 - `expo-sqlite` is initialized on app startup as `tradebase.db`; schema version 2 is migrated transactionally. Web SQLite uses Metro/WebAssembly and cross-origin isolation headers. Browser checks have verified onboarding, catalog persistence, stock adjustment, and CSV customer import across full page loads.
@@ -12,8 +23,7 @@ TradeBase is an Expo / React Native mobile business-management application. The 
 - Purchases, credit invoices, cash POS sales, quotations/conversion, payments/allocations, expenses, sales/purchase returns, refunds, account transfers, owner adjustments, stock adjustments/reconciliation/transfers, journal-backed reports, reminders and audit history are connected to local records.
 - CSV import supports customers, suppliers, products and services with validation preview and atomic commit. CSV exports cover these records and financial listings. Documents, reports and party statements export as PDF on native and printable HTML on web.
 - Workspace backup/restore exports unencrypted SQLite snapshots and validates schema, integrity, journals and inventory before replacement. Restore replaces all businesses and preferences after typed confirmation. PIN/biometric lock uses native secure storage; web has no app lock. Neither the database nor backups are encrypted.
-- Jest passes 83 tests across six suites, including production services against Node SQLite; CPython's SQLite integration check covers six schema constraints. These checks do not verify native Expo bindings, biometric hardware, native sharing or airplane-mode execution.
-- No cloud service or authentication credentials are required or configured.
+- Jest covers the application and SQLite services, and the Python check covers schema constraints. See the development checkpoint for installed-device evidence.
 
 ## Run and verify
 
@@ -24,6 +34,8 @@ npm start
 npm run typecheck
 npx expo lint
 npm test -- --runInBand
+npm ci --prefix api/worker
+npm run test:api
 python scripts/check_local_schema.py
 npm run export:web
 ```

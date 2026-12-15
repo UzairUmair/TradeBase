@@ -1,0 +1,51 @@
+{
+  "kind": "native_postgresql_financial_sync_slice",
+  "hosted": false,
+  "tls": false,
+  "syntheticAuthFixture": true,
+  "retainedDatabase": "tradebase_test_sync_a7f21c5cf94e",
+  "confirmedOperationsAfterRestart": 15,
+  "retainedMappingsAfterRestart": 67,
+  "retainedReviewCases": 1,
+  "applicationRegression": {
+    "testSuites": 43,
+    "tests": 526,
+    "result": "passed",
+    "typecheck": "passed",
+    "expoLint": "passed",
+    "pythonSchemaChecks": 6
+  },
+  "isolatedPostgreSqlRegression": {
+    "historicalSuites": 14,
+    "productionSyncSuites": 3,
+    "postUpgradeSuites": 13,
+    "result": "passed"
+  },
+  "purchaseReturn": {
+    "source": "purchase with duplicate catalog item lines",
+    "returnedLines": 2,
+    "supplierCreditMinor": 160000,
+    "lineIdentitiesDistinct": true,
+    "lineCostSnapshots": true,
+    "sequentialStockValuation": true,
+    "receiptReconciled": true,
+    "localPostgreSqlReportParity": true
+  },
+  "salesReturn": {
+    "returnedLines": 1,
+    "restock": true,
+    "receiptReconciled": true
+  },
+  "transport": {
+    "requests": 47,
+    "requestBodyBytes": 27705,
+    "requestHeaderBytes": 4517,
+    "responseBodyBytes": 221957,
+    "responseHeaderBytes": 8336,
+    "elapsedMs": 8127.7
+  },
+  "limitations": [
+    "isolated PostgreSQL and loopback HTTP only",
+    "no hosted database, TLS, or mobile network acceptance"
+  ]
+}

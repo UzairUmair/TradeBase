@@ -5,6 +5,12 @@
  */
 import { attachmentMigration } from './attachmentMigration';
 import { catalogVariantsMigration } from './catalogVariantsSchema';
+import { syncMigration } from './syncMigration';
+import { syncIdentityMigration } from './syncIdentityMigration';
+import { attachmentSyncMigration } from './attachmentSyncMigration';
+import { stockMovementIdentityMigration } from './stockMovementIdentityMigration';
+import { purchaseReturnLineCostMigration } from './purchaseReturnLineCostMigration';
+import { documentNumberAuthorityMigration } from './documentNumberAuthorityMigration';
 
 export interface Migration {
   version: number;
@@ -915,4 +921,68 @@ export const migrations: readonly Migration[] = [
   },
   attachmentMigration,
   catalogVariantsMigration,
+  syncMigration,
+  syncIdentityMigration,
+  attachmentSyncMigration,
+  stockMovementIdentityMigration,
+  purchaseReturnLineCostMigration,
+  documentNumberAuthorityMigration,
+  {
+    version: 13,
+    name: 'invoice_template_defaults',
+    sql: `
+      CREATE TABLE invoice_template_defaults (
+        business_id TEXT PRIMARY KEY NOT NULL,
+        template_id TEXT,
+        revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+        pending_template_id TEXT,
+        operation_id TEXT,
+        queued_template_id TEXT,
+        queued_operation_id TEXT,
+        conflict INTEGER NOT NULL DEFAULT 0 CHECK(conflict IN (0,1)),
+        CHECK((pending_template_id IS NULL)=(operation_id IS NULL)),
+        CHECK((queued_template_id IS NULL)=(queued_operation_id IS NULL)),
+        CHECK(queued_operation_id IS NULL OR operation_id IS NOT NULL)
+      );
+    `,
+  },
+  {
+    version: 14,
+    name: 'authenticated_snapshot_identities',
+    sql: `
+      CREATE TABLE sync_recovered_identities (
+        project_url TEXT NOT NULL, account_id TEXT NOT NULL, business_id TEXT NOT NULL REFERENCES businesses(id),
+        entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL, frontier TEXT NOT NULL, request_id TEXT NOT NULL,
+        device_id TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>0),
+        table_name TEXT NOT NULL, record_key TEXT NOT NULL,
+        PRIMARY KEY(project_url,account_id,business_id,entity_type,entity_id),
+        UNIQUE(project_url,account_id,business_id,table_name,record_key)
+      );
+    `,
+  },
+  {
+    version: 15,
+    name: 'billing_activation_journal',
+    sql: `
+      CREATE TABLE sync_billing_activation (
+        business_id TEXT PRIMARY KEY NOT NULL REFERENCES businesses(id),
+        project_url TEXT NOT NULL, account_id TEXT NOT NULL, installation_id TEXT NOT NULL,
+        operation_id TEXT UNIQUE NOT NULL, request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+        receipt_json TEXT CHECK(receipt_json IS NULL OR json_valid(receipt_json))
+      );
+      CREATE TRIGGER billing_intent_locked BEFORE UPDATE ON sync_billing_activation
+        WHEN OLD.receipt_json IS NOT NULL OR NEW.receipt_json IS NULL OR
+          NEW.business_id<>OLD.business_id OR NEW.project_url<>OLD.project_url OR
+          NEW.account_id<>OLD.account_id OR NEW.installation_id<>OLD.installation_id OR
+          NEW.operation_id<>OLD.operation_id OR NEW.request_json<>OLD.request_json
+        BEGIN SELECT RAISE(ABORT,'Immutable billing activation'); END;
+      CREATE TRIGGER billing_intent_retained BEFORE DELETE ON sync_billing_activation
+        BEGIN SELECT RAISE(ABORT,'Retain billing activation'); END;
+      CREATE TRIGGER billing_intent_insert BEFORE INSERT ON sync_billing_activation
+        WHEN NEW.receipt_json IS NOT NULL OR EXISTS(SELECT 1 FROM sync_billing_activation
+          WHERE business_id=NEW.business_id OR operation_id=NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT,'Invalid billing intent'); END;
+    `,
+  },
 ];

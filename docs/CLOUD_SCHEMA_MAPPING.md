@@ -4,7 +4,7 @@ The table observations below record the Phase 3A baseline. Phase 3B's field-leve
 
 ## Scope and evidence
 
-Phase 3A starts on `feature/cloud-infrastructure` from accepted local commit `6320bf3`. The local acceptance work remains independently reviewable in draft PR #1. This document describes the local v6 persistence contract and compares it with the **provisional** cloud SQL under `supabase/migrations/20261204000{1,2,3}_*.sql`. Those files are being developed in parallel; table presence below is an observation, not complete column, workflow or authorization parity.
+Phase 3A starts on `feature/cloud-infrastructure` from accepted local commit `6320bf3`. The local acceptance work remains independently reviewable in draft PR #1. This document describes the local v6 persistence contract and compares it with the **provisional** cloud SQL under `api/supabase/migrations/20261204000{1,2,3}_*.sql`. Those files are being developed in parallel; table presence below is an observation, not complete column, workflow or authorization parity.
 
 Local sources are `src/database/migrations.ts`, `attachmentMigration.ts`, `catalogVariantsSchema.ts`, the repositories, and financial services. SQLite remains the application business engine. This document adds no importer, export format implementation, synchronization, migration SQL, or data transfer. No real workspace may be imported as part of this foundation. PostgreSQL migration dry runs are restricted to fresh disposable development databases with synthetic records.
 
