@@ -11,6 +11,7 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "test": "jest",
+    "test:api": "npm --prefix api/worker test",
     "export:web": "expo export --platform web",
     "shot": "node scripts/shot.mjs"
   },
@@ -77,7 +78,7 @@
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/.expo/",
-      "<rootDir>/cloud/worker/",
+      "<rootDir>/api/worker/",
       "/dist/"
     ]
   }

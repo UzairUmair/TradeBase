@@ -21,7 +21,7 @@ Local verification commands:
 
 ```powershell
 node --test scripts/tests/private-attachment-gateway.check.mjs
-npm exec --yes --package=deno -- deno check supabase/functions/download-private-attachment/index.ts
+npm exec --yes --package=deno -- deno check api/supabase/functions/download-private-attachment/index.ts
 & scripts/tests/check-private-attachment-gateway.ps1 -PgBin '<PostgreSQL 17 bin directory>'
 npm run lint
 npm run typecheck

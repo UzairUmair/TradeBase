@@ -67,12 +67,12 @@ try {
   if (!$env:PGPASSWORD) { throw 'Password file is empty.' }
   $env:PGOPTIONS = '-c statement_timeout=20000 -c lock_timeout=15000'
   $env:PGCONNECT_TIMEOUT = '5'
-  [void](Invoke-Check @('-f',(Join-Path $root 'supabase/tests/concurrency-setup.sql')) 'Synthetic fixture setup')
+  [void](Invoke-Check @('-f',(Join-Path $root 'api/supabase/tests/concurrency-setup.sql')) 'Synthetic fixture setup')
   foreach ($mode in @('inventory','retry')) {
     $firstName = "tb_race_${run}_${mode}_1"
     $secondName = "tb_race_${run}_${mode}_2"
     $inventory = if ($mode -eq 'inventory') { 'true' } else { 'false' }
-    $worker = Join-Path $root 'supabase/tests/concurrency-worker.sql'
+    $worker = Join-Path $root 'api/supabase/tests/concurrency-worker.sql'
     $first = Start-Psql @('-v',"inventory=$inventory",'-v',"operation=$sale1",'-v',"application=$firstName",'-v','hold=true','-f',$worker)
     Wait-Backend "application_name='$firstName' and wait_event='PgSleep'" "$mode first worker holding transaction"
     $second = Start-Psql @('-v',"inventory=$inventory",'-v',"operation=$sale2",'-v',"application=$secondName",'-v','hold=false','-f',$worker)
@@ -93,7 +93,7 @@ try {
       Write-Output 'PASS: overlapping identical-operation workers: exits 0/0 and equal JSON results.'
     }
   }
-  [void](Invoke-Check @('-f',(Join-Path $root 'supabase/tests/concurrency-verify.sql')) 'Committed race assertions')
+  [void](Invoke-Check @('-f',(Join-Path $root 'api/supabase/tests/concurrency-verify.sql')) 'Committed race assertions')
   Write-Output 'PASS: exact operation/journal/document counts, rejected-write rollback, stock reconciliation, actor identity and balanced journals.'
   Write-Output "Native PostgreSQL concurrency passed ($Database). Fresh synthetic fixtures retained; no database reset."
 } finally {

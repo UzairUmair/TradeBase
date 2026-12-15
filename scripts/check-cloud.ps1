@@ -20,11 +20,11 @@ if ($BaselineOnly) {
   $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
   $sqlRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('Temp/opencode/phase3b-baseline-' + [Guid]::NewGuid().ToString('N'))
   [void](New-Item -ItemType Directory -Path $sqlRoot)
-  $baselineFiles = @('supabase/tests/bootstrap-native.sql',
-    'supabase/migrations/202612040001_ownership.sql',
-    'supabase/migrations/202612040002_financial.sql',
-    'supabase/migrations/202612040003_storage.sql')
-  $baselineFiles += @($tests | ForEach-Object { "supabase/tests/$_" })
+  $baselineFiles = @('api/supabase/tests/bootstrap-native.sql',
+    'api/supabase/migrations/202612040001_ownership.sql',
+    'api/supabase/migrations/202612040002_financial.sql',
+    'api/supabase/migrations/202612040003_storage.sql')
+  $baselineFiles += @($tests | ForEach-Object { "api/supabase/tests/$_" })
   foreach ($relative in $baselineFiles) {
     $target = Join-Path $sqlRoot $relative
     [void](New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent))
@@ -33,7 +33,8 @@ if ($BaselineOnly) {
     $info.WorkingDirectory = $root
     # Both arguments contain only the pinned hash and fixed manifest paths.
     # No shell, checkout or redirection touches the user's workspace files.
-    $info.Arguments = "show ${baselineRef}:$relative"
+    $legacyPath = $relative.Substring("api/".Length)
+    $info.Arguments = "show ${baselineRef}:$legacyPath"
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -65,12 +66,12 @@ if (!$BaselineOnly) {
 # Validate the complete manifest before creating anything. A missing Phase 3B
 # suite is a failure, never a successful run with silently reduced coverage.
 foreach ($test in @('bootstrap-native.sql') + $tests) {
-  if (!(Test-Path -LiteralPath (Join-Path $sqlRoot "supabase/tests/$test") -PathType Leaf)) { throw "Required PostgreSQL suite missing: $test" }
+  if (!(Test-Path -LiteralPath (Join-Path $sqlRoot "api/supabase/tests/$test") -PathType Leaf)) { throw "Required PostgreSQL suite missing: $test" }
 }
 $lastMigration = if ($BaselineOnly) { 3 } else { 8 }
 $migrations = @(foreach ($number in 1..$lastMigration) {
   $prefix = '20261204{0:D4}_' -f $number
-  $matching = @(Get-ChildItem (Join-Path $sqlRoot "supabase/migrations/$prefix*.sql"))
+  $matching = @(Get-ChildItem (Join-Path $sqlRoot "api/supabase/migrations/$prefix*.sql"))
   if ($matching.Count -ne 1) { throw "Expected exactly one migration matching $prefix*.sql; found $($matching.Count)." }
   $matching[0]
 })
@@ -90,7 +91,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated test database.' }
     $databases += $database
     $connection = @('-X','-w','-h','127.0.0.1','-p',"$Port",'-U','postgres','-d',$database,'-v','ON_ERROR_STOP=1')
-    & $psql @connection -q -f (Join-Path $sqlRoot 'supabase/tests/bootstrap-native.sql')
+    & $psql @connection -q -f (Join-Path $sqlRoot 'api/supabase/tests/bootstrap-native.sql')
     if ($LASTEXITCODE -ne 0) { throw 'Native PostgreSQL harness failed.' }
     foreach ($migration in $migrations) {
       # Each migration owns its BEGIN/COMMIT boundary.
@@ -98,7 +99,7 @@ try {
       if ($LASTEXITCODE -ne 0) { throw "Migration failed: $($migration.Name)" }
     }
     foreach ($test in $tests) {
-      & $psql @connection -q -f (Join-Path $sqlRoot "supabase/tests/$test")
+      & $psql @connection -q -f (Join-Path $sqlRoot "api/supabase/tests/$test")
       if ($LASTEXITCODE -ne 0) { throw "PostgreSQL acceptance failed: $test" }
       Write-Output "PASS: PostgreSQL acceptance $test ($database)"
     }

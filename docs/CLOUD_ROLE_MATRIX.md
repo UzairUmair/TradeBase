@@ -75,7 +75,7 @@ Service bypass credentials and arbitrary privileged database tampering are not
 client entitlements. Existing issued URLs and downloaded copies are not revoked
 by these SQL changes.
 
-`supabase/tests/restricted-roles.sql` runs in a rollback-only native PostgreSQL
+`api/supabase/tests/restricted-roles.sql` runs in a rollback-only native PostgreSQL
 transaction. It first proves assignment/CHECK rejection, then temporarily drops
 only the role CHECK to simulate privileged insertion and exercises denial for
 all three roles without changing `is_member`. It tests table/column boundaries,
@@ -139,6 +139,6 @@ Migration 006 can attach `app_private.master_lifecycle_guard()` to additional ma
 
 ## Verification
 
-Run the native PostgreSQL harness, apply migrations in order, then run `supabase/tests/lifecycle.sql`, the existing financial/ownership suites, and `supabase/tests/security-catalog.sql` with `psql -X -v ON_ERROR_STOP=1`. Lifecycle fixtures execute API requests as `authenticated` using JWT subject settings, assert exact rejection SQLSTATEs, and roll back. No local SQLite behavior changes.
+Run the native PostgreSQL harness, apply migrations in order, then run `api/supabase/tests/lifecycle.sql`, the existing financial/ownership suites, and `api/supabase/tests/security-catalog.sql` with `psql -X -v ON_ERROR_STOP=1`. Lifecycle fixtures execute API requests as `authenticated` using JWT subject settings, assert exact rejection SQLSTATEs, and roll back. No local SQLite behavior changes.
 
 References: [Supabase database function security](https://supabase.com/docs/guides/database/functions#secure-a-database-function), [PostgreSQL 17 explicit row locks](https://www.postgresql.org/docs/17/explicit-locking.html).

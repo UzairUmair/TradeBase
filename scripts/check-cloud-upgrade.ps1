@@ -15,12 +15,12 @@ $tests = @('ownership.sql','financial.sql','storage.sql','security-catalog.sql',
   'lifecycle.sql','financial-expansion.sql','master-parity.sql','attachment-transfer.sql','reporting.sql')
 if ($Phase3C) { $tests += @('private-attachment-gateway.sql','restricted-roles.sql','financial-lifecycle.sql','master-parity-completion.sql') }
 foreach ($test in @('bootstrap-native.sql') + $tests) {
-  if (!(Test-Path -LiteralPath (Join-Path $root "supabase/tests/$test") -PathType Leaf)) { throw "Required PostgreSQL suite missing: $test" }
+  if (!(Test-Path -LiteralPath (Join-Path $root "api/supabase/tests/$test") -PathType Leaf)) { throw "Required PostgreSQL suite missing: $test" }
 }
 $lastMigration = if ($Phase3C) { 12 } else { 8 }
 $migrations = @(foreach ($number in 1..$lastMigration) {
   $prefix = if ($number -le 8) { '20261204{0:D4}_' -f $number } else { '20261205{0:D4}_' -f $number }
-  $matching = @(Get-ChildItem (Join-Path $root "supabase/migrations/$prefix*.sql"))
+  $matching = @(Get-ChildItem (Join-Path $root "api/supabase/migrations/$prefix*.sql"))
   if ($matching.Count -ne 1) { throw "Expected exactly one migration matching $prefix*.sql; found $($matching.Count)." }
   $matching[0]
 })
@@ -48,7 +48,7 @@ try {
   & $createdb -w -h 127.0.0.1 -p $Port -U postgres $database
   if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated upgrade database.' }
   $created = $true
-  Invoke-SqlFile (Join-Path $root 'supabase/tests/bootstrap-native.sql')
+  Invoke-SqlFile (Join-Path $root 'api/supabase/tests/bootstrap-native.sql')
   foreach ($migration in $migrations[0..2]) { Invoke-SqlFile $migration.FullName }
   Invoke-SqlText @'
 begin;
@@ -134,7 +134,7 @@ rollback;
   Write-Output 'PASS: original financial rows/fields, cash attribution, exact stock/cash totals and committed retry preserved.'
   Write-Output 'PASS: upgraded fixture accepts a new bank account/transfer and balanced trial-balance report.'
   foreach ($test in $tests) {
-    Invoke-SqlFile (Join-Path $root "supabase/tests/$test")
+    Invoke-SqlFile (Join-Path $root "api/supabase/tests/$test")
     Write-Output "PASS: upgraded PostgreSQL acceptance $test ($database)"
   }
   Write-Output "PASS: incremental 001-003 through migration $lastMigration and all required acceptance suites ($database)."

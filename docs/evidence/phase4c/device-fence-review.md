@@ -4,7 +4,7 @@
 
 Independent second-party review of the local, undeployed `202612080018_sync_legacy_write_fence.sql`, its 015–017 dependencies, the financial/master/lifecycle/storage entry points it wraps, effective function ACLs, and its native PostgreSQL checks. The review preserved unrelated shared-worktree changes. No hosted database or private financial data was accessed, and no migration was deployed or committed.
 
-The initial review found three actionable gaps. All three were fixed in migration 018 and regression coverage was added to `supabase/tests/device-feed.sql`.
+The initial review found three actionable gaps. All three were fixed in migration 018 and regression coverage was added to `api/supabase/tests/device-feed.sql`.
 
 ## Findings and fixes
 

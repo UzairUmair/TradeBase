@@ -4,7 +4,7 @@ const { pgcrypto } = require('@electric-sql/pglite/contrib/pgcrypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const neon = path.resolve(__dirname, '..');
-const migrations = path.resolve(neon, '../../supabase/migrations');
+const migrations = path.resolve(neon, '../supabase/migrations');
 const read = file => fs.readFileSync(file, 'utf8');
 
 // Exercise the existing synthetic enrollment fixture under the runtime role,

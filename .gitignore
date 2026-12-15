@@ -54,8 +54,8 @@ example
 *.backup
 *.tbbackup
 *.tbworkspace
-/supabase/.temp/
-/supabase/.branches/
+/api/supabase/.temp/
+/api/supabase/.branches/
 .env
 .env.*
 !.env.example
@@ -66,4 +66,4 @@ example
 *.dpapi
 __pycache__/
 .neon
-/cloud/worker/.wrangler/
+/api/worker/.wrangler/

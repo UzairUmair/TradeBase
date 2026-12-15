@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Backend directory layout · 15 December 2026
+
+The Worker lives in `api/worker/`, Neon SQL and its tests in `api/neon/`, and the shared PostgreSQL migration chain and legacy Supabase tooling in `api/supabase/`. Expo routes and client code stay in `app/` and `src/`. See [backend setup](../api/README.md). Existing migrations and Worker deployment configuration retain their contents.
+
+Verified 717 app tests, 15 Worker tests, 36 private gateway tests, six local SQLite checks, isolated PostgreSQL billing recovery V1 and V2, typecheck, Expo lint, web export, Wrangler dry run and Git whitespace. No hosted deployment or rebuilt APK. The writable recovery acceptance task in the previous checkpoint remains open.
+
 ## Local activation — feature/sync-foundation through 65f8e55 (NO-GO)
 
 2748bc8 adds schema 15, immutable replacement intent, V2 validation, staged device proof and atomic receipt, authority, counters and ranges. 65f8e55 fixes the deferred journal check without runtime table grants. Native PostgreSQL 17 replacement harness passed after losing the response and reopening SQLite. The recovered writer confirmed a payment against a restored invoice and a new invoice using its reservation. Replaying activation preserved consumed counters. Synthetic auth and native storage substitutes; not live Neon or Android. Jest 717/717, Worker 15, SQLite 6, types, lint, web export and whitespace checks passed.
@@ -189,7 +195,7 @@ while blocking posting to the archived business. A remote archive closes
 the active workspace on membership refresh. Archive and restore are
 reversible. Permanent deletion remains open.
 
-`cloud/neon/business-lifecycle.sql` is active on `tradebase_live`. It admits
+`api/neon/business-lifecycle.sql` is active on `tradebase_live`. It admits
 only the existing audited archive/restore transition from a verified owner
 or administrator session. Ordinary business settings and financial writes
 still require billing device authority. Rollback tests verified authority
@@ -208,7 +214,7 @@ the affected PostgreSQL checks passed.
 
 ## Billing recovery checkpoint
 
-`cloud/neon/billing-recovery.sql` stages a private PostgreSQL operation
+`api/neon/billing-recovery.sql` stages a private PostgreSQL operation
 for replacing the billing installation of a recovered business. It
 requires a verified owner session, a fully delivered snapshot at the
 current revision, and explicit confirmation of the previous device. It
@@ -302,7 +308,7 @@ The original attachment was copied into private R2 under its unchanged
 object key. The source bytes and R2 readback both matched the recorded length
 and SHA-256. The Worker candidate verifies the full bytes for legacy objects
 that lack a native R2 SHA-256, then rechecks download authorization. The
-export and guarded importer are under `cloud/neon`. Customer data and object
+export and guarded importer are under `api/neon`. Customer data and object
 bytes are kept in local application data outside the repository.
 The imported attachment's business has no active member with a verified
 Firebase mapping, so authenticated app retrieval cannot yet be exercised
@@ -382,7 +388,7 @@ physical phones.
 The hosted replacement targets Neon PostgreSQL, a Cloudflare Worker and private
 R2 object storage. Firebase remains the sign-in provider and SQLite remains
 the mobile store for offline financial posting and its durable outbox.
-`cloud/neon/bootstrap.sql` prepares the database interfaces used by the existing
+`api/neon/bootstrap.sql` prepares the database interfaces used by the existing
 migrations. The Neon CLI is linked to the target production branch. The
 Cloudflare pilot Worker has a `TRADEBASE_FILES` binding to the private Standard
 `tradebase-pilot-files` bucket. The Worker still serves starter code.

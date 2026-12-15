@@ -60,8 +60,8 @@ def main():
     run([str(args.pg_bin / 'createdb.exe'), *common, database])
     print('Created isolated recovery database: ' + database, flush=True)
     psql = [str(args.pg_bin / 'psql.exe'), *common, '-d',database,'-X','-q','-t','-A','-v','ON_ERROR_STOP=1']
-    run([*psql, '-f', str(root / 'supabase/tests/bootstrap-native.sql')])
-    migrations = sorted((root / 'supabase/migrations').glob('*.sql'))
+    run([*psql, '-f', str(root / 'api/supabase/tests/bootstrap-native.sql')])
+    migrations = sorted((root / 'api/supabase/migrations').glob('*.sql'))
     baseline = [m for m in migrations if m.name[:12] <= '202612040008' or m.name[:12] in ('202612070013','202612070014')]
     if len(baseline) != 10:
         raise RuntimeError('Unexpected baseline: review before use.')

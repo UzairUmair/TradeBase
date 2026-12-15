@@ -1,4 +1,4 @@
--- psql -v ON_ERROR_STOP=1 -f supabase/tests/reporting.sql after migrations 001..008.
+-- From the repository root, run psql -v ON_ERROR_STOP=1 -f api/supabase/tests/reporting.sql after migrations 001..008.
 -- Independent, rollback-only fixture; expected totals are calculated here by hand.
 begin;
 insert into auth.users(id,email) values

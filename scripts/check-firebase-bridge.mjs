@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFirebaseBridge } from '../supabase/functions/firebase-session/bridge.ts';
+import { createFirebaseBridge } from '../api/supabase/functions/firebase-session/bridge.ts';
 
 const id = 'a1000000-0000-4000-8000-000000000001';
 const other = 'a1000000-0000-4000-8000-000000000002';

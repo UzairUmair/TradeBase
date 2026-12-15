@@ -53,7 +53,7 @@ reserved UUID and server-owned metadata after ambiguous responses.
 No client role can read it or call its RPCs. This migration deliberately does not
 enable Firebase in the frontend or alter deployed migrations 001–012.
 
-`supabase/functions/firebase-session` implements token verification,
+`api/supabase/functions/firebase-session` implements token verification,
 provisioning, explicit linking and session exchange. `src/cloud/firebase.ts`
 implements Firebase password signup/sign-in without automatic verification-email requests,
 recovery-email requests, refresh, protected credential persistence, profile and

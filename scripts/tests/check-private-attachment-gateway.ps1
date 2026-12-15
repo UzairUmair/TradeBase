@@ -17,20 +17,20 @@ try {
   & "$PgBin\createdb.exe" -w -h 127.0.0.1 -p $Port -U postgres $database
   if ($LASTEXITCODE -ne 0) { throw 'Isolated createdb failed' }
   $connection=@('-X','-w','-h','127.0.0.1','-p',"$Port",'-U','postgres','-d',$database,'-v','ON_ERROR_STOP=1','-q')
-  & "$PgBin\psql.exe" @connection -f (Join-Path $root 'supabase/tests/bootstrap-native.sql') | Out-Null
+  & "$PgBin\psql.exe" @connection -f (Join-Path $root 'api/supabase/tests/bootstrap-native.sql') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Bootstrap failed' }
-  foreach ($migration in (Get-ChildItem (Join-Path $root 'supabase/migrations/20261204*.sql') | Sort-Object Name)) {
+  foreach ($migration in (Get-ChildItem (Join-Path $root 'api/supabase/migrations/20261204*.sql') | Sort-Object Name)) {
    & "$PgBin\psql.exe" @connection -f $migration.FullName | Out-Null
    if ($LASTEXITCODE -ne 0) { throw "Migration failed: $($migration.Name)" }
   }
   # Historical 001-008 acceptance runs at its immutable stage.
   foreach ($test in @('ownership','financial','storage','security-catalog','lifecycle','financial-expansion','master-parity','attachment-transfer','reporting')) {
-   & "$PgBin\psql.exe" @connection -f (Join-Path $root "supabase/tests/$test.sql") | Out-Null
+   & "$PgBin\psql.exe" @connection -f (Join-Path $root "api/supabase/tests/$test.sql") | Out-Null
    if ($LASTEXITCODE -ne 0) { throw "Historical acceptance failed: $test" }
   }
-  & "$PgBin\psql.exe" @connection -f (Join-Path $root 'supabase/migrations/202612050009_private_attachment_gateway.sql') | Out-Null
+  & "$PgBin\psql.exe" @connection -f (Join-Path $root 'api/supabase/migrations/202612050009_private_attachment_gateway.sql') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Migration 009 failed' }
-  & "$PgBin\psql.exe" @connection -f (Join-Path $root 'supabase/tests/private-attachment-gateway.sql') | Out-Null
+  & "$PgBin\psql.exe" @connection -f (Join-Path $root 'api/supabase/tests/private-attachment-gateway.sql') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Gateway acceptance failed' }
   Write-Output "PASS: immutable 001-008 acceptance, additive 009 migration and gateway SQL (pass $pass)"
  }

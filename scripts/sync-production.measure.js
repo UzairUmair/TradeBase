@@ -31,15 +31,15 @@ function run(binary, args, label) {
 const connection = ['-X', '-w', '-h', '127.0.0.1', '-p', String(runtime.port), '-U', 'postgres', '-d', dbName, '-v', 'ON_ERROR_STOP=1', '-q'];
 run(createdb, ['-w', '-h', '127.0.0.1', '-p', String(runtime.port), '-U', 'postgres', dbName], 'createdb');
 try {
-  run(psql, [...connection, '-f', path.join(repo, 'supabase/tests/bootstrap-native.sql')], 'native bootstrap');
+  run(psql, [...connection, '-f', path.join(repo, 'api/supabase/tests/bootstrap-native.sql')], 'native bootstrap');
   // The broad fixtures exercise transfers and commands outside the pilot.
   // The pilot fixture exercises the application against the closed-by-default gate.
   const pilotMigration = '202612100043_sync_financial_pilot_gate.sql';
   const enrollmentMigration = '202612100046_sync_pilot_phone_nomination.sql';
-  const migrations = fs.readdirSync(path.join(repo, 'supabase/migrations'))
+  const migrations = fs.readdirSync(path.join(repo, 'api/supabase/migrations'))
     .filter(file => file.endsWith('.sql') && (pilot ? file <= enrollmentMigration : file < pilotMigration)).sort();
   for (const file of migrations) {
-    run(psql, [...connection, '-f', path.join(repo, 'supabase/migrations', file)], file);
+    run(psql, [...connection, '-f', path.join(repo, 'api/supabase/migrations', file)], file);
   }
 
   const evidence = path.join(os.tmpdir(), 'opencode', `${dbName}.json`);

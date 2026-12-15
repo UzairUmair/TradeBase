@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGateway } from '../../supabase/functions/download-private-attachment/gateway.ts';
+import { createGateway } from '../../api/supabase/functions/download-private-attachment/gateway.ts';
 
 const user = 'a9000000-0000-0000-0000-000000000001';
 const session = 'a9000000-0000-0000-0000-000000000002';

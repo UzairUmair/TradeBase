@@ -101,7 +101,7 @@ reference databases before selecting a deployment bundle.
 | 044 Firebase pilot session rebind | Local SQL, bridge and client checks passed | Deploy the reviewed migration before the Edge Function attestation change. Scope attestation to the approved canonical account with `SYNC_PILOT_ACCOUNT_ID`. Enroll the initial device while its original session is current. High impact |
 
 The exact migration filenames are versioned under
-[`supabase/migrations`](../supabase/migrations). The final approval
+[`api/supabase/migrations`](../api/supabase/migrations). The final approval
 manifest must list individual hashes of the specific hosted deployment
 files, dependencies, expected catalog deltas and restore evidence.
 The [deployment candidate](HOSTED_PILOT_CANDIDATE.md) records the source
