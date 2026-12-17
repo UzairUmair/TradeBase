@@ -7,6 +7,8 @@ authorization boundary that stays closed until a specific pilot grant exists.
 The [pilot record](HOSTED_SYNTHETIC_PILOT.md) describes its narrower command
 scope and hosted approval prerequisites.
 
+The 17 December hosted golden fixture confirms new expense details, duplicate receipt replay and fresh SQLite projection after financial-terms deployment. The [current recovery matrix](CLOUD_RECOVERY_LIVE.md) records remaining family and installed-app gaps. The earlier acceptance tables below describe their original checkpoint.
+
 ## Current workflow evidence
 
 | Entry point | Account and connection | Executed evidence | Open acceptance |

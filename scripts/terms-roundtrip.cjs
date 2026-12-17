@@ -30,7 +30,7 @@ try {
     'billing-recovery','billing-recovery-receipts','billing-recovery-api','billing-recovery-v2','billing-recovery-preview','invoice-cancellation','invoice-template-default','files','journal-completion'] : [];
   run('psql',['-Xwq','-h','127.0.0.1','-p',port,'-U','postgres','-d','tradebase_test_terms','-v','ON_ERROR_STOP=1',
     ...[replacement?'api/neon/bootstrap.sql':'api/supabase/tests/bootstrap-native.sql',...migrations.map(f=>'api/supabase/migrations/'+f),
-      ...overlays.map(name=>`api/neon/${name}.sql`),'api/neon/financial-terms.sql'].flatMap(f=>['-f',f])],true);
+      ...overlays.map(name=>`api/neon/${name}.sql`),'api/neon/financial-terms.sql','api/neon/expense-recovery.sql'].flatMap(f=>['-f',f])],true);
   run('node',['node_modules/jest/bin/jest.js','--runInBand','--runTestsByPath','scripts/terms-roundtrip.jest.cjs','--testRegex','scripts/terms-roundtrip\\.jest\\.cjs$','--config','package.json']);
 } finally {
   if(started) run('pg_ctl',['-D',data,'-m','fast','-w','stop']);

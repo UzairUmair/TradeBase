@@ -109,7 +109,7 @@ test('financial terms roundtrip',async()=>{
     VALUES(?,?,?,?,?,'active',?)`,businessId,accountId,projectUrl,device.deviceId,device.deviceGeneration,new Date().toISOString()));
 
   const accountScope={accountId,projectUrl}; const store=createOutboxStore(accountScope);
-  const adapter=createProductionAdapter({financialTermsV1:true,scope:accountScope,assertCurrent(){},eligibleBusinesses:async()=>[businessId],...createProductionPersistence(),request:(...args)=>callRpc(...args).catch(e=>{rpcFailure??=e;throw e})});
+  const adapter=createProductionAdapter({financialTermsV1:true,expenseRecoveryV1:true,scope:accountScope,assertCurrent(){},eligibleBusinesses:async()=>[businessId],...createProductionPersistence(),request:(...args)=>callRpc(...args).catch(e=>{rpcFailure??=e;throw e})});
   let now=Date.now(); const worker=()=>new SyncWorker(store,adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20});
 
   if(replacement){
@@ -131,6 +131,12 @@ test('financial terms roundtrip',async()=>{
  const payment={businessId,transactionDate:base.transactionDate,direction:'in',partyId:customerId,financialAccountId:cash.id,amountMinor:50,method:'card',allocations:[{documentId:invoice.id,amountMinor:50}]};
  const cardId=randomUUID();
  await postPayment({...payment,operationId:cardId});
+ const expenseOp=randomUUID();
+ const { postExpense } = require('../src/services/expenseService');
+ const { createOrUpdateCategory } = require('../src/services/masterDataService');
+ const expenseCategory = await createOrUpdateCategory(businessId,{kind:'expense',name:'Synthetic expense category'});
+ const expense=await postExpense({businessId,operationId:expenseOp,transactionDate:base.transactionDate,financialAccountId:cash.id,
+   amountMinor:25,categoryId:expenseCategory,title:'Synthetic stationery',payee:'Synthetic payee',description:'Synthetic expense note'});
  now=Date.now()+1000; await worker().run();
  if(rpcFailure) throw rpcFailure;
  expect(await read(tx=>tx.getAllAsync("select command_type,status,last_error_code from sync_outbox where status!='confirmed'"))).toEqual([]);
@@ -173,6 +179,10 @@ test('financial terms roundtrip',async()=>{
  expect(recovered).toMatchObject({id:receipts.get(creditId).result.id,due_date:'2027-02-01'});
  const card=await get('SELECT id,payment_method,financial_account_id FROM payments WHERE operation_id=?',cardId);
  expect(card).toMatchObject({id:receipts.get(cardId).result.id,payment_method:'card'});
+ expect(await get('SELECT id,expense_number,title,payee,description,amount_minor,category_id FROM expenses WHERE operation_id=?',expenseOp)).toEqual({
+   id:receipts.get(expenseOp).result.id,expense_number:expense.number,title:'Synthetic stationery',payee:'Synthetic payee',
+   description:'Synthetic expense note',amount_minor:25,category_id:receipts.get(expenseOp).effects.find(e=>e.role==='document').values.expense_details.category_id,
+ });
  const resolve=(type,id)=>createProductionPersistence().resolve(scope,type,id);
  const references=[['invoice',recovered.id],['customer',recovered.customer_id],['financial_account',card.financial_account_id]];
  for(const [type,id] of references) expect(await resolve(type,id)).toBe(id);
@@ -223,16 +233,19 @@ test('financial terms roundtrip',async()=>{
      {document_type:'journal',prefix:'JE-G2',next_number:1},
      {document_type:'payment',prefix:'PAY-G2',next_number:1},
    ]);
-   const nextPayment=randomUUID(),nextInvoice=randomUUID();
+   const nextPayment=randomUUID(),nextInvoice=randomUUID(),nextExpense=randomUUID();
    const item=await get('SELECT id FROM catalog_items WHERE business_id=? AND name=\'Service\'',businessId);
    await postPayment({...payment,operationId:nextPayment,partyId:recovered.customer_id,financialAccountId:card.financial_account_id,
      allocations:[{documentId:recovered.id,amountMinor:50}]});
    await postInvoice({...base,operationId:nextInvoice,customerId:recovered.customer_id,
      items:[{...base.items[0],catalogItemId:item.id}]});
+   const expenseAfterRecovery=await postExpense({businessId,operationId:nextExpense,transactionDate:base.transactionDate,
+     financialAccountId:card.financial_account_id,amountMinor:10,title:'After recovery'});
+   expect(expenseAfterRecovery.number).toBe('EXP-G2-000001');
    now=Date.now()+1000;
    await new SyncWorker(createOutboxStore(accountScope),adapter,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations:20}).run();
    if(rpcFailure) throw rpcFailure;
-   for(const id of [nextPayment,nextInvoice]){
+   for(const id of [nextPayment,nextInvoice,nextExpense]){
      expect(await get('SELECT status FROM sync_outbox WHERE operation_id=?',id)).toEqual({status:'confirmed'});
    }
    expect(query(`SELECT document_id FROM public.payment_allocations WHERE payment_id='${receipts.get(nextPayment).result.id}'`)).toBe(recovered.id);

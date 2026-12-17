@@ -44,6 +44,7 @@ export interface ConfirmedDocumentPreferencesReceipt {
 export interface ProductionAdapterOptions {
   /** Local only: requires the financial-terms migration. Never upgrades saved commands. */
   financialTermsV1?: boolean;
+  expenseRecoveryV1?: boolean;
   scope: SyncScope;
   assertCurrent(): void;
   eligibleBusinesses?(signal: AbortSignal): Promise<readonly string[]>;
@@ -1028,11 +1029,24 @@ export class ProductionAdapter implements SyncDelivery {
           }
           for (const [catalog, purchasePrice] of purchasePrices) add(`purchase_price:${catalog}`,{purchase_price_minor:purchasePrice});
         } else if (docKind === 'expense') {
-          noText(document,['payee','description']); if (document.category_id) fail('unsupported');
           const expenseAccount = one('chart_of_accounts',document.expense_account_id);
           if (expenseAccount.system_key !== 'other_expense') fail('unsupported');
-          command = 'expense'; payload = {...payload, financial_account_id: await ref('financial_account',document.financial_account_id),amount_minor:document.amount_minor,reason:document.title};
-          add('document',blankDocument('expense',date,document.amount_minor));
+          const financialAccountId = await ref('financial_account',document.financial_account_id);
+          command = 'expense';
+          payload = {...payload, financial_account_id:financialAccountId,amount_minor:document.amount_minor,reason:document.title};
+          const expected = blankDocument('expense',date,document.amount_minor);
+          if (this.options.expenseRecoveryV1) {
+            const details = {
+              number: text(document.expense_number),
+              category_id: document.category_id === null ? null : await ref('category',document.category_id),
+              payee: text(document.payee), description: text(document.description), created_at: text(document.created_at),
+            };
+            payload.expense_details = details;
+            expected.expense_details = {...details,title:document.title,financial_account_id:financialAccountId};
+          } else {
+            noText(document,['payee','description']); if (document.category_id) fail('unsupported');
+          }
+          add('document',expected);
         } else if (docKind === 'sales_return') {
           // A return needs the original immutable line snapshots in evidence.
           command = 'sales_return'; const originalDoc = one('invoices',document.invoice_id);

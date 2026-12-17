@@ -88,12 +88,14 @@ export async function activateRecoveredBilling(auth: CloudAuthClient, accountSco
   // or replace an existing counter. The verified generation fences older writers.
   const paymentPrefix = `PAY-G${next}`;
   const journalPrefix = `JE-G${next}`;
+  const expensePrefix = `EXP-G${next}`;
   const ready = async (tx: DatabaseTransaction) => {
     await assertRecoveredProjectionReady(tx, scope);
-    check(!await tx.getFirstAsync(`SELECT 1 FROM document_sequences WHERE business_id=? AND document_type IN ('payment','journal')
+    check(!await tx.getFirstAsync(`SELECT 1 FROM document_sequences WHERE business_id=? AND document_type IN ('payment','journal','expense')
       UNION ALL SELECT 1 FROM payments WHERE business_id=? AND payment_number LIKE ?
-      UNION ALL SELECT 1 FROM journal_entries WHERE business_id=? AND entry_number LIKE ? LIMIT 1`,
-    businessId, businessId, `${paymentPrefix}-%`, businessId, `${journalPrefix}-%`));
+      UNION ALL SELECT 1 FROM journal_entries WHERE business_id=? AND entry_number LIKE ?
+      UNION ALL SELECT 1 FROM expenses WHERE business_id=? AND expense_number LIKE ? LIMIT 1`,
+    businessId, businessId, `${paymentPrefix}-%`, businessId, `${journalPrefix}-%`, businessId, `${expensePrefix}-%`));
     check(!await tx.getFirstAsync(`SELECT 1 FROM sync_document_number_authority WHERE business_id=?
       UNION ALL SELECT 1 FROM sync_device_authority WHERE business_id=? AND state<>'registered'`, businessId, businessId));
   };
@@ -132,7 +134,7 @@ export async function activateRecoveredBilling(auth: CloudAuthClient, accountSco
     ...params, deviceId, next, now);
     await tx.runAsync('INSERT INTO sync_document_number_authority(project_url,account_id,business_id,verified) VALUES(?,?,?,1)', ...params);
     await tx.runAsync(`INSERT INTO document_sequences(business_id,document_type,prefix,next_number,width)
-      VALUES(?,'payment',?,1,6),(?,'journal',?,1,6)`, businessId, paymentPrefix, businessId, journalPrefix);
+      VALUES(?,'payment',?,1,6),(?,'journal',?,1,6),(?,'expense',?,1,6)`, businessId, paymentPrefix, businessId, journalPrefix, businessId, expensePrefix);
     for (const range of [envelope.receipt.invoiceRange, envelope.receipt.purchaseRange]) {
       await tx.runAsync(`INSERT INTO sync_document_number_reservations(business_id,reservation_id,document_type,device_id,
         device_generation,batch_size,prefix,first_number,next_unreserved,next_number) VALUES(?,?,?,?,?,64,?,?,?,?)`,

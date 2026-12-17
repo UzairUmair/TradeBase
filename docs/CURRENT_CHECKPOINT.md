@@ -1,5 +1,9 @@
 # Current development checkpoint
 
+## Hosted financial recovery checkpoint · 17 December 2026
+
+Production Neon now includes journal completion, financial terms and expense capture. Genuine Firebase QA verified ordinary provisioning and a six-transaction hosted golden ledger through the Worker into a fresh SQLite workspace. Billing V2 remains disabled at Worker version 78db5876 and Android Build 15 remains the latest installed verification. See the [deployment and coverage record](CLOUD_RECOVERY_LIVE.md) for exact changes, recovery points, remaining release gates and the next engineering task.
+
 ## Cloud recovery task branch · 17 December 2026
 
 See the [cloud recovery checkpoint and coverage matrix](CLOUD_RECOVERY_LIVE.md). The feature/cloud-recovery-live branch starts at reviewed integration commit 03cfb45. It adds resumable history staging, transactional read-workspace publication and a session-scoped Neon billing preview for explicit owner confirmation. Production remains at the previously deployed recovery capability. Hosted writable recovery and the release APK require the outstanding acceptance steps in the linked checkpoint.

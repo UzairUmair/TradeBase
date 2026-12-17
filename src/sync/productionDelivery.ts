@@ -75,6 +75,8 @@ export function createProductionDelivery(input: {
   const persistence = { ...createProductionPersistence(), ...input.persistence };
   const adapter = createProductionAdapter({
     ...persistence,
+    financialTermsV1: process.env.EXPO_PUBLIC_TRADEBASE_RECOVERY_FIELDS_V1 === 'true',
+    expenseRecoveryV1: process.env.EXPO_PUBLIC_TRADEBASE_RECOVERY_FIELDS_V1 === 'true',
     scope,
     assertCurrent: () => input.auth.assertAccount(account),
     eligibleBusinesses: async signal => {

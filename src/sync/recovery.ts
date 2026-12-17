@@ -94,6 +94,7 @@ function planTradeDocuments(
   const catalog = new Map(rows('catalog_items').map(row => [row.id, row]));
   for (const row of rows('financial_documents')) {
     const kind = row.kind;
+    if (kind === 'expense') continue;
     if ((kind !== 'invoice' && kind !== 'purchase') || row.state !== 'posted' || row.snapshot_status !== 'captured' ||
       row.original_id !== null || row.party_type !== (kind === 'invoice' ? 'customer' : 'supplier')) return unsupported('unsupported_projection:financial_documents');
     const purchase = kind === 'purchase';
@@ -402,6 +403,13 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
   const documents = planTradeDocuments(scope, currency, rows, add);
   projectStock(scope.businessId, rows, documents, add);
   const payments = projectPayments(scope.businessId, currency, rows, documents, financial, add);
+  const expenses = new Map<string, Row>();
+  for (const row of rows('financial_documents')) if (row.kind === 'expense') {
+    const operation = id(row, 'operation_id');
+    if (expenses.has(operation) || documents.has(operation) || payments.has(operation)) unsupported('duplicate_expense_operation');
+    if (row.expense_details == null) unsupported('expense_recovery_details_required');
+    expenses.set(operation, row);
+  }
   const journals = new Map<string, Row>();
   const lines = rows('journal_lines');
   const linesByJournal = new Map<string, Row[]>();
@@ -436,6 +444,40 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
       documents.delete(operationId);
       continue;
     }
+    const expense = expenses.get(operationId);
+    if (expense) {
+      const details = jsonObject(expense.expense_details);
+      const financialId = id(details, 'financial_account_id');
+      const amount = integer(expense, 'total_minor', 1);
+      const category = nullableText(details, 'category_id');
+      const expenseId = id(expense);
+      const title = text(details, 'title', false);
+      if (command !== 'expense' || expense.state !== 'posted' || expense.snapshot_status !== 'captured' ||
+        expense.original_id !== null || expense.party_type !== null || expense.party_id !== null ||
+        expense.warehouse_id !== null || transactionDate !== date(expense, 'transaction_date') ||
+        !financial.has(financialId) || !ledgerKeys.has('expense') || !ledgerKeys.has('cash') ||
+        (category !== null && !rows('categories').some(row => row.id === category && row.kind === 'expense'))) {
+        unsupported('expense_recovery_scope_mismatch');
+      }
+      const cash = journalLines.find(line => line.account_key === 'cash');
+      const cost = journalLines.find(line => line.account_key === 'expense');
+      if (journalLines.length !== 2 || !cash || !cost || cash.financial_account_id !== financialId ||
+        cost.financial_account_id !== null || cash.credit_minor !== amount || cash.debit_minor !== 0 ||
+        cost.debit_minor !== amount || cost.credit_minor !== 0 ||
+        journalLines.some(line => line.party_type !== null || line.party_id !== null)) unsupported('expense_journal_mismatch');
+      const createdAt = timestamp(details, 'created_at');
+      add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.expense_import',
+        entity_type: 'expense', entity_id: expenseId, state: 'completed', result_json: null, created_at: createdAt, completed_at: null });
+      add('expenses', { id: expenseId, business_id: scope.businessId, operation_id: operationId,
+        expense_number: text(details, 'number', false), category_id: category, expense_account_id: ledgerId(scope.businessId, 'expense'),
+        financial_account_id: financialId, currency_code: currency, transaction_date: transactionDate, title,
+        payee: text(details, 'payee'), description: text(details, 'description'), amount_minor: amount, state: 'posted', created_at: createdAt });
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
+        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: title,
+        source_type: 'expense', source_id: expenseId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      expenses.delete(operationId);
+      continue;
+    }
     if (!['owner_contribution', 'owner_withdrawal'].includes(command)) unsupported('unsupported_capital_journal');
     if (journalLines.length !== 2) unsupported('capital_journal_requires_two_lines');
     const cash = journalLines.find(line => line.account_key === 'cash') ?? unsupported('capital_cash_line_missing');
@@ -461,6 +503,7 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: text(row, 'source_type'), source_id: operationId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
   }
   if (documents.size) unsupported('missing_invoice_journal');
+  if (expenses.size) unsupported('missing_expense_journal');
   if (payments.size) unsupported('missing_payment_journal');
   for (const line of lines) {
     if (!journals.has(id(line, 'journal_entry_id'))) unsupported('orphan_capital_line');
