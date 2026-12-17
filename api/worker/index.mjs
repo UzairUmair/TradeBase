@@ -73,6 +73,12 @@ function makeAccess(env, hash) {
         ${cursor}::text, ${limit}::integer) as result`;
       return row.result;
     },
+    async previewRecoveredBillingDevice({ businessId, snapshotId }) {
+      const sql = database(env, 'RUNTIME_DATABASE_URL');
+      const [row] = await sql`select tradebase_api.preview_recovered_billing_device(decode(${hash}, 'hex'),
+        ${businessId}::uuid, ${snapshotId}::uuid) as result`;
+      return row.result;
+    },
     async replaceRecoveredBillingDevice({ businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice }) {
       // Only a session-checking runtime wrapper may verify snapshot delivery and
       // the live frontier atomically. Never fall back to owner credentials.
@@ -250,6 +256,18 @@ export function createWorker({ verify = verifyFirebaseIdentity, issue = issueSes
             || (snapshotId === null && cursor !== '0')
             || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new RequestError(400, 'invalid_request');
           return json(200, await access.recoverySnapshot({ businessId, registrationId, requestId, snapshotId, cursor, limit }));
+        }
+        if (url.pathname === '/recovery/v2/billing-preview') {
+          if (env.BILLING_DEVICE_REPLACEMENT_V2 !== 'true' || request.method !== 'POST' || url.search) {
+            throw new RequestError(404, 'operation_not_supported');
+          }
+          const body = await readObject(request, 512);
+          const { businessId, snapshotId } = body;
+          if (Object.keys(body).length !== 2 ||
+            ![businessId, snapshotId].every(id => typeof id === 'string' && uuid.test(id))) {
+            throw new RequestError(400, 'invalid_request');
+          }
+          return json(200, await access.previewRecoveredBillingDevice({ businessId, snapshotId }));
         }
         if (url.pathname === '/recovery/v2/replace-billing') {
           if (env.BILLING_DEVICE_REPLACEMENT_V2 !== 'true' || request.method !== 'POST' || url.search) {

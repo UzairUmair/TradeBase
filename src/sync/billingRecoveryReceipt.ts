@@ -31,6 +31,18 @@ function numberBoundary(value: unknown) {
   return Number(value);
 }
 
+export function validateBillingRecoveryPreview(scope: {
+  accountId: string; businessId: string; deviceId: string; snapshotId: string; generation: number; frontier: string;
+}, value: unknown): string {
+  const preview = fields(value, ['schemaVersion', 'accountId', 'businessId', 'deviceId', 'snapshotId',
+    'previousDeviceId', 'generation', 'frontier']);
+  requireIntegrity(preview.schemaVersion === 1 && preview.accountId === scope.accountId &&
+    preview.businessId === scope.businessId && preview.deviceId === scope.deviceId && preview.snapshotId === scope.snapshotId &&
+    preview.generation === String(scope.generation) && preview.frontier === scope.frontier &&
+    uuid(preview.previousDeviceId) && preview.previousDeviceId !== scope.deviceId);
+  return preview.previousDeviceId;
+}
+
 /** Checks a decoded SQL receipt only. Snapshot and prior writer are not echoed;
  * the caller must retain the original request and verify projection readiness separately. */
 export function validateBillingRecoveryReceipt(request: Replacement, value: unknown) {

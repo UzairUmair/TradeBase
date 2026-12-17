@@ -1,5 +1,9 @@
 # Current development checkpoint
 
+## Cloud recovery task branch · 17 December 2026
+
+See the [cloud recovery checkpoint and coverage matrix](CLOUD_RECOVERY_LIVE.md). The feature/cloud-recovery-live branch starts at reviewed integration commit 03cfb45. It adds resumable history staging, transactional read-workspace publication and a session-scoped Neon billing preview for explicit owner confirmation. Production remains at the previously deployed recovery capability. Hosted writable recovery and the release APK require the outstanding acceptance steps in the linked checkpoint.
+
 ## Backend directory layout · 15 December 2026
 
 The Worker lives in `api/worker/`, Neon SQL and its tests in `api/neon/`, and the shared PostgreSQL migration chain and legacy Supabase tooling in `api/supabase/`. Expo routes and client code stay in `app/` and `src/`. See [backend setup](../api/README.md). Existing migrations and Worker deployment configuration retain their contents.

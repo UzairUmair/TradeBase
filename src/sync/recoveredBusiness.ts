@@ -5,6 +5,8 @@ import { assertAccountAccess, captureAccountAccess } from '@/services/accountAcc
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
 import { createDownloadStore, recoveryStageSuffix, decimalCursor, DownloadIntegrityError, MAX_DOWNLOAD_PAGE_BYTES, type RecoveryManifest } from './download';
 import { readReceipt } from './productionDelivery';
+import { publishRecoveredWorkspace } from './recoveredWorkspace';
+import { SyncFailure } from './types';
 import { applyCloudSnapshotPage } from './snapshotRecovery';
 import { bounded } from './worker';
 
@@ -26,14 +28,14 @@ const active = new Map<string, Promise<void>>();
 type Reader = { sessionRevision: number; registrationId: string; requestId?: string; expiresAt?: number; live: number[] };
 const readers = new Map<string,Reader>();
 
-function recoveryAccess(businessId: string) {
+function recoveryAccess(businessId: string, allowLocal = false) {
   const epoch = captureAccountAccess();
   const account = requireAccountScope();
   const check = () => {
     assertAccountAccess(epoch);
     assertAccountScope(account);
     const { user, businesses } = useAccountSessionStore.getState();
-    if (user?.id !== account.userId || !businesses.some(b => b.id === businessId && !b.archivedAt && !b.localAvailable)) {
+    if (user?.id !== account.userId || !businesses.some(b => b.id === businessId && !b.archivedAt && (allowLocal || !b.localAvailable))) {
       throw new DownloadIntegrityError('recovery_membership_unavailable');
     }
   };
@@ -47,19 +49,44 @@ async function cached(access: ReturnType<typeof recoveryAccess>) {
     const row = await tx.getFirstAsync<{ manifest_json: string }>(`SELECT manifest_json FROM sync_recovery_state
       WHERE project_url=? AND account_id=? AND business_id=?`, ...access.params);
     const manifest = row ? JSON.parse(row.manifest_json) as RecoveryManifest : undefined;
-    return Boolean(manifest?.download?.complete && manifest.snapshot?.ordinal === manifest.snapshot?.rowCount && manifest.snapshot);
+    return manifest?.download?.complete && manifest.snapshot?.ordinal === manifest.snapshot?.rowCount ? manifest.download : null;
   });
 }
 
-/** Downloads confirmed records into the account's snapshot cache. It never
- * creates a writable business, queues commands, or copies billing authority. */
+async function publishAvailableWorkspace(access: ReturnType<typeof recoveryAccess>, businessId: string) {
+  const download = await cached(access);
+  if (!download) return;
+  let result;
+  try {
+    result = await publishRecoveredWorkspace({
+      projectUrl: access.account.projectUrl, accountId: access.account.userId, businessId,
+      deviceId: download.deviceId, generation: download.generation,
+    }, access.check);
+  } catch (error) {
+    // Older or incomplete snapshots still support history. Projection and
+    // identity validation use one transaction, so failures publish no business.
+    if (error instanceof DownloadIntegrityError || (error instanceof SyncFailure && error.code === 'integrity')) return;
+    throw error;
+  }
+  if (!result.projected) return;
+  access.check();
+  useAccountSessionStore.setState(state => ({
+    businesses: state.businesses.map(business => business.id === businessId ? { ...business, localAvailable: true } : business),
+  }));
+}
+
+/** Download confirmed history and publish a normal read workspace when the
+ * complete financial snapshot passes the stricter transactional checks. */
 export function recoverCloudBusiness(businessId: string, refresh = false): Promise<void> {
   const access = recoveryAccess(businessId);
   const key = `${access.epoch}:${businessId}`;
   const running = active.get(key);
   if (running) return running;
   const recovery = (async () => {
-    if (!refresh && await cached(access)) return;
+    if (!refresh && await cached(access)) {
+      await publishAvailableWorkspace(access, businessId);
+      return;
+    }
     const account = cloudAuth.captureAccount();
     const check = () => { access.check(); cloudAuth.assertAccount(account); };
     // The server binds recovery readers to the exchanged session. A token
@@ -75,8 +102,22 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
     reader.live = reader.live.filter(expiry=>expiry>Date.now());
     if (reader.live.length >= 2) throw new DownloadIntegrityError('refresh_cooldown');
     if (reader.expiresAt && reader.expiresAt <= Date.now()) reader.requestId = undefined;
+    const stage = [account.url + recoveryStageSuffix, account.userId, businessId] as const;
+    const tables = ['sync_server_records', 'sync_download_checkpoints', 'sync_recovery_state'];
+    const staged = await inReadTransaction(async tx => {
+      check();
+      const row = await tx.getFirstAsync<{ manifest_json: string }>(`SELECT manifest_json FROM sync_recovery_state
+        WHERE project_url=? AND account_id=? AND business_id=?`, ...stage);
+      return row ? JSON.parse(row.manifest_json) as RecoveryManifest : undefined;
+    });
+    const savedRequest = staged?.snapshotRequest;
+    // If memory was lost, rediscover the reader through the authenticated
+    // endpoint before trusting a saved cursor. A rotated session starts fresh.
+    const candidate = staged?.snapshot && savedRequest && Date.parse(staged.snapshot.expiresAt) > Date.now() &&
+      (reader.requestId === savedRequest.id || !previous) ? staged.snapshot : undefined;
+    const sameSessionSnapshot = candidate && reader.requestId === savedRequest?.id ? candidate : undefined;
     const registrationId = reader.registrationId;
-    const requestId = reader.requestId ?? newUuid();
+    const requestId = reader.requestId ?? (candidate ? savedRequest?.id : undefined) ?? newUuid();
     reader.requestId = requestId;
     let limit = PAGE_SIZE;
     async function fetchPage(snapshotId: string | null, cursor: string): Promise<Record<string, unknown>> {
@@ -95,62 +136,69 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
         }
       });
     }
-    const first = await fetchPage(null, '0');
-    reader.expiresAt = Date.parse(String(first.expiresAt));
-    const generation = Number(decimalCursor(first.deviceGeneration));
-    if (account.url !== access.account.projectUrl || first.accountId !== account.userId || first.businessId !== businessId || typeof first.deviceId !== 'string'
-      || !Number.isSafeInteger(generation) || generation < 1) throw new DownloadIntegrityError('recovery_scope_mismatch');
-    const scope = { projectUrl: account.url, accountId: account.userId, businessId, deviceId: first.deviceId, generation };
-    const stage = [account.url + recoveryStageSuffix, account.userId, businessId] as const;
-    const tables = ['sync_server_records','sync_download_checkpoints','sync_recovery_state'];
+    const first = sameSessionSnapshot ? undefined : await fetchPage(null, '0');
+    const saved = sameSessionSnapshot ?? (candidate && first &&
+      first.accountId === account.userId && first.businessId === businessId &&
+      first.deviceId === savedRequest?.deviceId && first.deviceGeneration === String(savedRequest?.generation) &&
+      first.snapshotId === candidate.id && first.frontier === candidate.frontier &&
+      first.rowCount === candidate.rowCount && first.expiresAt === candidate.expiresAt ? candidate : undefined);
+    const deviceId = saved ? staged?.snapshotRequest?.deviceId : first?.deviceId;
+    const generation = saved ? staged?.snapshotRequest?.generation : Number(decimalCursor(first?.deviceGeneration));
+    if (account.url !== access.account.projectUrl || typeof deviceId !== 'string' ||
+      generation === undefined || !Number.isSafeInteger(generation) || generation < 1 ||
+      (first && (first.accountId !== account.userId || first.businessId !== businessId))) {
+      throw new DownloadIntegrityError('recovery_scope_mismatch');
+    }
+    const scope = { projectUrl: account.url, accountId: account.userId, businessId, deviceId, generation };
+    reader.expiresAt = Date.parse(saved?.expiresAt ?? String(first?.expiresAt));
+    if (!saved) {
+      await inWriteTransaction(async tx => {
+        check();
+        if (await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
+        for (const table of tables) {
+          await tx.runAsync(`DELETE FROM ${table} WHERE project_url=? AND account_id=? AND business_id=?`, ...stage);
+        }
+        check();
+      });
+    }
+    const store = createDownloadStore(scope, check, true);
+    let initialPage = saved ? undefined : first;
+    for (;;) {
+      const progress = await store.prepareSnapshotRequest(() => requestId);
+      if (progress.complete) break;
+      const page = initialPage ?? await fetchPage(progress.snapshotId, progress.afterOrdinal);
+      initialPage = undefined;
+      const result = await applyCloudSnapshotPage(store, scope, progress, page);
+      if (!result.hasMore) break;
+    }
+    // Keep the previous offline copy visible until every page has passed validation.
     await inWriteTransaction(async tx => {
       check();
       if (await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
+      const sql = 'SELECT cursor FROM sync_download_checkpoints WHERE project_url=? AND account_id=? AND business_id=?';
+      const old = await tx.getFirstAsync<{cursor:string}>(sql,...access.params);
+      const next = await tx.getFirstAsync<{cursor:string}>(sql,...stage);
+      const ready = await tx.getFirstAsync<{manifest_json:string}>('SELECT manifest_json FROM sync_recovery_state WHERE project_url=? AND account_id=? AND business_id=?',...stage);
+      const manifest: RecoveryManifest = ready ? JSON.parse(ready.manifest_json) : {};
+      if (manifest.snapshotRequest?.id !== requestId || !manifest.download?.complete || !manifest.snapshot || manifest.snapshot.ordinal !== manifest.snapshot.rowCount) throw new DownloadIntegrityError('snapshot_request_changed');
+      if (!next || BigInt(decimalCursor(next.cursor)) < BigInt(decimalCursor(old?.cursor ?? '0'))) throw new DownloadIntegrityError('snapshot_frontier_regression');
       for (const table of tables) {
-        await tx.runAsync(`DELETE FROM ${table} WHERE project_url=? AND account_id=? AND business_id=?`, ...stage);
+        await tx.runAsync('DELETE FROM '+table+' WHERE project_url=? AND account_id=? AND business_id=?',...access.params);
+        await tx.runAsync('UPDATE '+table+' SET project_url=? WHERE project_url=? AND account_id=? AND business_id=?',account.url,...stage);
       }
       check();
     });
-    const store = createDownloadStore(scope, check, true);
-    let page = first;
-    for (;;) {
-      const progress = await store.prepareSnapshotRequest(() => requestId);
-      if (progress.complete) return;
-      const result = await applyCloudSnapshotPage(store, scope, progress, page);
-      if (!result.hasMore) {
-        // Keep the previous offline copy visible until every page has passed validation.
-        await inWriteTransaction(async tx => {
-          check();
-          if (await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
-          const sql = 'SELECT cursor FROM sync_download_checkpoints WHERE project_url=? AND account_id=? AND business_id=?';
-          const old = await tx.getFirstAsync<{cursor:string}>(sql,...access.params);
-          const next = await tx.getFirstAsync<{cursor:string}>(sql,...stage);
-          const ready = await tx.getFirstAsync<{manifest_json:string}>('SELECT manifest_json FROM sync_recovery_state WHERE project_url=? AND account_id=? AND business_id=?',...stage);
-          const manifest: RecoveryManifest = ready ? JSON.parse(ready.manifest_json) : {};
-          if (manifest.snapshotRequest?.id !== requestId || !manifest.download?.complete || !manifest.snapshot || manifest.snapshot.ordinal !== manifest.snapshot.rowCount) throw new DownloadIntegrityError('snapshot_request_changed');
-          if (!next || BigInt(decimalCursor(next.cursor)) < BigInt(decimalCursor(old?.cursor ?? '0'))) throw new DownloadIntegrityError('snapshot_frontier_regression');
-          for (const table of tables) {
-            await tx.runAsync('DELETE FROM '+table+' WHERE project_url=? AND account_id=? AND business_id=?',...access.params);
-            await tx.runAsync('UPDATE '+table+' SET project_url=? WHERE project_url=? AND account_id=? AND business_id=?',account.url,...stage);
-          }
-          check();
-        });
-        reader.live.push(reader.expiresAt);
-        reader.requestId = undefined;
-        reader.expiresAt = undefined;
-        return;
-      }
-      const next = await store.prepareSnapshotRequest(() => requestId);
-      if (next.complete) return;
-      page = await fetchPage(next.snapshotId, next.afterOrdinal);
-    }
+    reader.live.push(reader.expiresAt);
+    reader.requestId = undefined;
+    reader.expiresAt = undefined;
+    await publishAvailableWorkspace(access, businessId);
   })().finally(() => active.delete(key));
   active.set(key, recovery);
   return recovery;
 }
 
 export async function readRecoveredBusiness(businessId: string, section: RecoveredSection, after = '') {
-  const access = recoveryAccess(businessId);
+  const access = recoveryAccess(businessId, true);
   if (!await cached(access)) return null;
   return inReadTransaction(async tx => {
     access.check();
@@ -188,7 +236,7 @@ export async function readRecoveredBusiness(businessId: string, section: Recover
 
 /** Projects a single confirmed invoice without creating a writable workspace. */
 export async function readRecoveredInvoice(businessId: string, invoiceId: string, language: 'en' | 'ur', formatDate: (iso: string) => string): Promise<import('@/services/invoicePresentation').InvoicePrintModel> {
-  const access = recoveryAccess(businessId);
+  const access = recoveryAccess(businessId, true);
   if (!await cached(access)) throw new DownloadIntegrityError('cloud_recovery_unavailable');
   return inReadTransaction(async tx => {
     access.check();

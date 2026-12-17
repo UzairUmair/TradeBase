@@ -180,19 +180,22 @@ test('financial terms roundtrip',async()=>{
  if(replacement){
    const proof={...scope,snapshotId:page.snapshotId,frontier:page.frontier};
    await read(tx=>require('../src/sync/recoveryReadiness').assertRecoveredProjectionReady(tx,proof));
-   const operationId=randomUUID();
    activeToken=reader;
    const account={userId:accountId,url:projectUrl,revision:1};
-   const input={accountId,businessId,deviceId:scope.deviceId,snapshotId:page.snapshotId,
-     confirmedPreviousDevice:device.deviceId,expectedGeneration:1,expectedFrontier:page.frontier,operationId};
    const reply=value=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
    let lost;
    const auth={
      assertAccount(value){expect(value).toEqual(account);},
      async preparePilotSession(value){this.assertAccount(value);return 1;},
      assertBillingSession(value,revision){this.assertAccount(value);expect(revision).toBe(1);},
+     async requestBillingRecoveryPreview(value,r,signal,revision){
+       this.assertBillingSession(value,revision);
+       return reply(runtime(`tradebase_api.preview_recovered_billing_device(
+         ${reader},${sqlLiteral(r.businessId)},${sqlLiteral(r.snapshotId)})`));
+     },
      async requestBillingReplacement(value,r,signal,revision){
        this.assertBillingSession(value,revision);
+       expect(r.confirmedPreviousDevice).toBe(device.deviceId);
        const result=runtime(`tradebase_api.replace_recovered_billing_device_v2(${reader},${sqlLiteral(r.operationId)},
          ${sqlLiteral(r.businessId)},${sqlLiteral(r.deviceId)},${sqlLiteral(r.snapshotId)},${sqlLiteral(r.expectedGeneration)},
          ${sqlLiteral(r.expectedFrontier)},${sqlLiteral(r.confirmedPreviousDevice)})`);
@@ -205,9 +208,11 @@ test('financial terms roundtrip',async()=>{
        return reply(await callRpc(rpc,args));
      },
    };
-   const {activateRecoveredBilling,resumeRecoveredBilling}=require('../src/sync/billingActivation');
+   const {prepareRecoveredBillingConfirmation,resumeRecoveredBilling}=require('../src/sync/billingActivation');
    const signal=new AbortController().signal;
-   await expect(activateRecoveredBilling(auth,account,input,signal)).rejects.toThrow('replacement response lost');
+   const confirmation=await prepareRecoveredBillingConfirmation(auth,account,proof,signal);
+   expect(await read(tx=>tx.getFirstAsync('SELECT operation_id FROM sync_billing_activation'))).toBeNull();
+   await expect(confirmation.confirm(signal)).rejects.toThrow('replacement response lost');
    await localDb.detachAccountDatabase();
    await localDb.openAccountDatabase(projectUrl,accountId);
    const envelope=await resumeRecoveredBilling(auth,account,businessId,signal);

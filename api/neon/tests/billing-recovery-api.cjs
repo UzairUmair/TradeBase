@@ -71,6 +71,19 @@ function fixture(v2 = false) {
       if has_function_privilege('tradebase_runtime_api',
         'tradebase_api.replace_recovered_billing_device(bytea,uuid,uuid,uuid,bigint,bigint,uuid)','execute') then
         raise exception 'V1 bypass'; end if;`);
+    const preview = 'tradebase_api.preview_recovered_billing_device(recovery_token,business,recovery_snapshot)';
+    inject(`response := ${call};`, `
+      if ${preview} is distinct from jsonb_build_object('schemaVersion',1,'accountId',actor,
+        'businessId',business,'snapshotId',recovery_snapshot,'deviceId',recovery_device,
+        'previousDeviceId',device,'generation','1','frontier',frontier::text) then
+        raise exception 'Wrong owner preview'; end if;
+      ${reject(preview.replace('recovery_token', 'token'), 'preview from another session')}
+      ${reject(preview.replace('recovery_snapshot', 'gen_random_uuid()'), 'unknown snapshot preview')}
+      if nullif(current_setting('tradebase.worker_claims',true),'') is not null then
+        raise exception 'Preview leaked verified claims'; end if;
+    `, `
+      ${reject(preview, 'stale preview after transfer')}
+    `);
     sql = sql.replace(`if response is distinct from ${call}`, `if envelope is distinct from ${call}`)
       .replace(/tradebase_api\.replace_recovered_billing_device\((recovery_token|token|null),/g,
         'tradebase_api.replace_recovered_billing_device_v2($1,replacement_id,')
@@ -94,6 +107,7 @@ function fixture(v2 = false) {
     }
     await db.exec(fixture());
     await db.exec(read(path.join(neon, 'billing-recovery-v2.sql')));
+    await db.exec(read(path.join(neon, 'billing-recovery-preview.sql')));
     await db.exec(fixture(true));
     console.log('PASS isolated billing recovery API V1 and V2');
   } finally { await db.close(); }

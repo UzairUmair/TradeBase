@@ -396,7 +396,8 @@ function nativeBase() {
   return { schemaVersion: 1, cursorVersion: 1, recordFormat: 'raw_postgres_rows', revisionEncoding: 'decimal_string', businessId: scope.businessId, deviceId: scope.deviceId, generation: String(scope.generation) };
 }
 function nativeRecords(changes) {
-  const keys = { ledger_accounts: ['business_id', 'key'], stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'] };
+  const keys = { business_members: ['business_id', 'user_id'],
+    ledger_accounts: ['business_id', 'key'], stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'] };
   return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table,
     key: Object.fromEntries((keys[table] ?? ['id']).map(key => [key, row[key]])), row, deleted: false }));
 }
@@ -435,6 +436,50 @@ function snapshotTransport(records, pages = [3, records.length]) {
   });
   return { snapshotId, frontier, sent, reply, deliver };
 }
+
+test('complete cloud workspace opens normally while billing remains gated', async () => {
+  const businessId = scope.businessId;
+  const capital = capitalSnapshot();
+  const warehouseId = uuid();
+  const defaults = {
+    default_warehouse_id: warehouseId, default_financial_account_id: capital.accountId,
+    default_tax_rate_bps: 0, default_payment_method: 'cash', negative_stock_allowed: false,
+  };
+  const records = nativeRecords([
+    ...capital.changes,
+    ['business_members', { business_id: businessId, user_id: scope.accountId, active: true, role: 'owner' }],
+    ['warehouses', { id: warehouseId, business_id: businessId, name: 'Warehouse', version: 1,
+      created_at: now, archived_at: null, address: '', city: '', is_default: true }],
+    ...['inventory', 'accounts_receivable', 'accounts_payable', 'customer_advances', 'supplier_advances',
+      'sales_revenue', 'service_revenue', 'sales_returns', 'sales_tax_payable', 'cost_of_goods_sold',
+      'expense', 'inventory_losses', 'other_income'].map(key => ['ledger_accounts', { business_id: businessId, key }]),
+    ...Object.entries(defaults).map(([key, value_json]) => ['business_settings', { id: uuid(), business_id: businessId, key, value_json, updated_at: now }]),
+  ]);
+  const fixture = snapshotTransport(records, [records.length]);
+  const mockState = { user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] };
+  mockRecoverySession.getState.mockReturnValue(mockState);
+  mockRecoverySession.setState = jest.fn(update => Object.assign(mockState, update(mockState)));
+  mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
+  mockCloudAuth.preparePilotSession.mockResolvedValue(1);
+  mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) =>
+    new Response(JSON.stringify(fixture.reply({ p_from_cursor: input.cursor })), { headers: { 'Content-Type': 'application/json' } }));
+  await db.inWriteTransaction(tx => tx.execAsync(`CREATE TRIGGER fail_publication BEFORE INSERT ON sync_recovered_identities
+    BEGIN SELECT RAISE(ABORT,'publication interrupted'); END`));
+  await expect(recoverCloudBusiness(businessId)).rejects.toThrow('publication interrupted');
+  expect(await read(tx => tx.getFirstAsync('SELECT id FROM businesses'))).toBeNull();
+  expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_business_state'))).toBeNull();
+  expect(mockState.businesses[0].localAvailable).toBe(false);
+  await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER fail_publication'));
+  await recoverCloudBusiness(businessId);
+  expect(fixture.sent).toHaveLength(1);
+  expect(mockState.businesses[0].localAvailable).toBe(true);
+  const { switchBusiness } = require('@/services/businessService');
+  await switchBusiness(businessId);
+  expect(await read(tx => tx.getFirstAsync('SELECT active_business_id FROM local_profiles'))).toEqual({ active_business_id: businessId });
+  const { assertBusinessWritable } = require('@/repositories/operationRepository');
+  await expect(read(tx => assertBusinessWritable(tx, businessId))).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
+  expect(await read(tx => tx.getAllAsync('SELECT operation_id FROM sync_outbox'))).toEqual([]);
+});
 
 test('fresh account SQLite opens recovered customers, products and original invoice numbers without a writer', async () => {
   const businessId = scope.businessId;
@@ -479,7 +524,10 @@ test('fresh account SQLite opens recovered customers, products and original invo
   await expect(recoverCloudBusiness(businessId,true)).rejects.toThrow();
   expect((await readRecoveredBusiness(businessId,'customers')).rows[0].label).toBe(customer.name);
   const interrupted = mockCloudAuth.requestRecoverySnapshot.mock.calls.at(-1);
+  const callsBeforeRetry = mockCloudAuth.requestRecoverySnapshot.mock.calls.length;
   await recoverCloudBusiness(businessId,true);
+  const resumedCalls = mockCloudAuth.requestRecoverySnapshot.mock.calls.slice(callsBeforeRetry);
+  expect(resumedCalls.map(([, request]) => request.cursor)).toEqual(['2']);
   const beforeRotation = mockCloudAuth.requestRecoverySnapshot.mock.calls.at(-1);
   expect(beforeRotation[1]).toMatchObject({
     registrationId: interrupted[1].registrationId,

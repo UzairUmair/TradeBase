@@ -4,6 +4,7 @@ import { recoverCloudBusiness } from '@/sync/recoveredBusiness';
 
 jest.mock('lucide-react-native', () => ({}));
 jest.mock('@/sync/recoveredBusiness', () => ({ recoverCloudBusiness: jest.fn() }));
+jest.mock('@/sync/recoveredBillingAction', () => ({ readRecoveredBillingAction: jest.fn() }));
 jest.mock('@/services/accountCoordinator', () => ({}));
 jest.mock('@/components/ui', () => ({}));
 jest.mock('@/stores/appStore', () => ({}));

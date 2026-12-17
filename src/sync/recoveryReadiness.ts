@@ -33,7 +33,7 @@ function check(value: unknown): asserts value {
 
 /** Read only, inside the caller's handoff transaction. Does not establish
  * numbering authority, accept a replacement receipt or change write gates. */
-export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, input: Scope): Promise<void> {
+export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, input: Scope, access: 'owner' | 'member' = 'owner'): Promise<void> {
   const scope = { ...input };
   const { projectUrl, accountId, businessId, deviceId, generation, snapshotId, frontier } = scope;
   const params = [projectUrl, accountId, businessId] as const;
@@ -68,7 +68,7 @@ export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, in
   const count = await tx.getFirstAsync<{ n: number }>('SELECT COUNT(*) n FROM sync_recovered_identities WHERE business_id=?', businessId);
   check(count?.n === evidence.length);
   const remaining = new Set(evidence.map(e => canonicalJson([e.table_name, e.record_key, e.entity_type, e.entity_id])));
-  let owner = false;
+  let authorized = false;
   const settings = new Map<string, unknown>();
   const ledgers = new Set<string>();
   for (const { table_name: table, record_key: key, revision, row_json: json } of staged) {
@@ -77,8 +77,11 @@ export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, in
     const columns = compositeKeys.get(table) ?? ['id'];
     check(columns.every(k => typeof row[k] === 'string' && row[k].trim()) &&
       canonicalJson(Object.fromEntries(columns.map(k => [k, row[k]]))) === key);
-    if (table === 'businesses') check(row.owner_user_id === accountId && row.archived_at === null);
-    if (table === 'business_members' && row.user_id === accountId) owner = row.active === true && row.role === 'owner';
+    if (table === 'businesses') check(row.archived_at === null &&
+      (access === 'member' || row.owner_user_id === accountId));
+    if (table === 'business_members' && row.user_id === accountId) {
+      authorized = row.active === true && (access === 'owner' ? row.role === 'owner' : ['owner', 'admin', 'member'].includes(row.role));
+    }
     if (table === 'business_settings') settings.set(row.key, row.value_json);
     if (table === 'ledger_accounts') ledgers.add(row.key);
     if (table === 'customers') check(typeof row.is_walk_in === 'boolean');
@@ -88,7 +91,7 @@ export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, in
     const kind = table === 'financial_documents' ? row.kind : identities.get(table);
     if (kind) check(remaining.delete(canonicalJson([table, key, kind, row.id])));
   }
-  check(owner && !remaining.size);
+  check(authorized && !remaining.size);
   check(['cash', 'inventory', 'accounts_receivable', 'accounts_payable', 'customer_advances', 'supplier_advances',
     'owner_equity', 'sales_revenue', 'service_revenue', 'sales_returns', 'sales_tax_payable', 'cost_of_goods_sold',
     'expense', 'inventory_losses', 'other_income'].every(key => ledgers.has(key)));

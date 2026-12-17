@@ -79,4 +79,9 @@ export default {
   legacyTitle: 'Your existing records matter.', legacySubtitle: 'This device has records from an earlier local workspace.',
   legacyPreserved: 'Your local records are preserved', legacyHint: 'Signing in does not automatically attach an earlier workspace to your account. Account ownership must be verified before that business can be opened.',
   legacyHelp: 'Contact your administrator for help recovering this workspace. Do not uninstall the app or clear its storage while you arrange recovery.',
+  billingRecoveryUsePhone: 'Use this phone for billing',
+  billingRecoveryResume: 'Resume billing activation',
+  billingRecoveryConfirm: 'Confirm billing transfer',
+  billingRecoveryExplanation: 'If the previous billing phone is available, connect it and wait for pending records to sync. Records saved only on that phone will need reconciliation. Continuing removes its billing authority.',
+  billingRecoveryFailed: 'Billing activation needs attention. Try again online. If your snapshot is out of date, contact support before changing billing devices.',
 };

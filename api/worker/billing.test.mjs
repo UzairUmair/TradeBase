@@ -88,3 +88,31 @@ test('V2 binds operation, prior authority and snapshot around a validated V1 rec
     assert.equal((await send()).status, 503);
   }
 });
+
+
+test('billing preview accepts only a session and a business snapshot pair', async () => {
+  const { businessId, snapshotId } = input;
+  const body = { businessId, snapshotId };
+  const env = { BILLING_DEVICE_REPLACEMENT_V2: 'true' };
+  const preview = { ...body, previousDeviceId: input.confirmedPreviousDevice };
+  let calls = 0;
+  const worker = withAccess({ accessFor: () => ({ previewRecoveredBillingDevice(value) {
+    calls++;
+    assert.deepEqual(value, body);
+    return preview;
+  } }) });
+  const request = (value, settings = env, bearer = token) => worker.fetch(
+    new Request('https://worker.invalid/recovery/v2/billing-preview', {
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: JSON.stringify(value),
+    }), settings);
+  assert.equal((await request(body, {})).status, 404);
+  assert.equal((await request(body, env, 'invalid')).status, 401);
+  assert.equal((await request({ ...body, previousDeviceId: input.deviceId })).status, 400);
+  assert.equal((await request({ ...body, snapshotId: null })).status, 400);
+  assert.equal(calls, 0);
+  const response = await request(body);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), preview);
+  assert.equal(calls, 1);
+});

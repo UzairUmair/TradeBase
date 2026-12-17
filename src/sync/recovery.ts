@@ -559,7 +559,7 @@ export function createBusinessRecovery(requestedScope: DownloadScope, assertCurr
     return { ready: false, writable: false, projected, blockers, records };
   };
   return {
-    projectSupportedSnapshot: () => write(async tx => {
+    projectSupportedSnapshot: (verifyPublication?: (tx: DatabaseTransaction, manifest: RecoveryManifest) => Promise<void>) => write(async tx => {
       const { manifest, staged } = await load(tx);
       if (await pendingLocal(tx, scope.businessId)) return save(tx, manifest, ['pending_local_operations'], false, 0);
       let plan: Insert[];
@@ -571,7 +571,9 @@ export function createBusinessRecovery(requestedScope: DownloadScope, assertCurr
       if (existing) {
         if (manifest.projection?.status !== 'projected') return save(tx, manifest, ['existing_local_business_requires_reconciliation'], false, 0);
         const blockers = await verifyPlan(tx, plan, scope.businessId);
-        return save(tx, manifest, [...blockers, ...FULL_PROJECTION_BLOCKERS], blockers.length === 0, plan.length);
+        const result = await save(tx, manifest, [...blockers, ...FULL_PROJECTION_BLOCKERS], blockers.length === 0, plan.length);
+        if (result.projected) await verifyPublication?.(tx, manifest);
+        return result;
       }
       const insertPlanned = async (insert: Insert) => {
         const columns = Object.keys(insert.row);
@@ -588,7 +590,9 @@ export function createBusinessRecovery(requestedScope: DownloadScope, assertCurr
       if (blockers.length) unsupported(blockers[0]); // rolls back the ENTIRE projection
       await tx.runAsync(`INSERT INTO sync_business_state(business_id,account_id,project_url,state,reason,download_cursor,updated_at) VALUES(?,?,?,'gated',?,?,?)
         ON CONFLICT(business_id) DO UPDATE SET state='gated',reason=excluded.reason,download_cursor=excluded.download_cursor,updated_at=excluded.updated_at`, scope.businessId, scope.accountId, scope.projectUrl, 'Full financial recovery and write authority verification required.', manifest.download!.cursor, new Date().toISOString());
-      return save(tx, manifest, [...FULL_PROJECTION_BLOCKERS], true, plan.length);
+      const result = await save(tx, manifest, [...FULL_PROJECTION_BLOCKERS], true, plan.length);
+      await verifyPublication?.(tx, manifest);
+      return result;
     }),
     verifyReady: () => write(async tx => {
       const { manifest, staged } = await load(tx);

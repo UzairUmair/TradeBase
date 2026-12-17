@@ -1,6 +1,7 @@
 import type { CloudAccountScope, CloudAuthClient } from '@/cloud/client';
 import { assertAccountScope, inReadTransaction, requireAccountScope, type DatabaseTransaction } from '@/database/client';
-import { assertBillingReplacement, validateBillingRecoveryReceiptV2, type BillingReplacement } from './billingRecoveryReceipt';
+import { assertBillingReplacement, validateBillingRecoveryPreview, validateBillingRecoveryReceiptV2, type BillingReplacement } from './billingRecoveryReceipt';
+import { newUuid } from '@/database/ids';
 import { canonicalJson } from './canonical';
 import { scopedDownloadWrite } from './download';
 import { createProductionDelivery, readReceipt } from './productionDelivery';
@@ -12,9 +13,49 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new SyncFailure('integrity');
 }
 
+type RecoveredBillingScope = Parameters<typeof assertRecoveredProjectionReady>[1];
+
+/** Obtain the previous writer from the server and bind confirmation to this
+ * account, reader, generation and snapshot. A pending intent resumes separately. */
+export async function prepareRecoveredBillingConfirmation(auth: CloudAuthClient, account: CloudAccountScope,
+  input: RecoveredBillingScope, signal: AbortSignal) {
+  const scope = { ...input };
+  const accountScope = { ...account };
+  check(accountScope.userId === scope.accountId && accountScope.url === scope.projectUrl && !signal.aborted);
+  const revision = await auth.preparePilotSession(accountScope);
+  const current = () => {
+    if (signal.aborted) throw new SyncFailure('network');
+    auth.assertBillingSession(accountScope, revision);
+  };
+  await inReadTransaction(async tx => {
+    current();
+    await assertRecoveredProjectionReady(tx, scope);
+    current();
+  });
+  const response = await auth.requestBillingRecoveryPreview(accountScope,
+    { businessId: scope.businessId, snapshotId: scope.snapshotId }, signal, revision);
+  if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    await response.body?.cancel();
+    throw new SyncFailure(response.status >= 500 ? 'server' : 'authorization');
+  }
+  const previousDeviceId = validateBillingRecoveryPreview(scope, await readReceipt(response.body, signal, current, 2048));
+  current();
+  const intent: BillingReplacement = {
+    accountId: scope.accountId, businessId: scope.businessId, deviceId: scope.deviceId, snapshotId: scope.snapshotId,
+    expectedGeneration: scope.generation, expectedFrontier: scope.frontier,
+    confirmedPreviousDevice: previousDeviceId, operationId: newUuid(),
+  };
+  return Object.freeze({
+    confirm: (confirmationSignal: AbortSignal) => {
+      current();
+      return activateRecoveredBilling(auth, accountScope, intent, confirmationSignal, revision);
+    },
+  });
+}
+
 /** Called only after explicit confirmation. Retry with the same operation and snapshot. */
 export async function activateRecoveredBilling(auth: CloudAuthClient, accountScope: CloudAccountScope,
-  input: BillingReplacement, signal: AbortSignal) {
+  input: BillingReplacement, signal: AbortSignal, expectedRevision?: number) {
   const account = { ...accountScope };
   const intent = Object.freeze({ ...input });
   assertBillingReplacement(intent);
@@ -29,6 +70,7 @@ export async function activateRecoveredBilling(auth: CloudAuthClient, accountSco
   const body = canonicalJson(request);
   const workspace = requireAccountScope();
   const revision = await auth.preparePilotSession(account);
+  check(expectedRevision === undefined || expectedRevision === revision);
   assertAccountScope(workspace);
   const current = () => {
     if (signal.aborted) throw new SyncFailure('network');

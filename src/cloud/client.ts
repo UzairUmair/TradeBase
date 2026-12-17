@@ -613,6 +613,11 @@ export class CloudAuthClient {
     if (!this.requireConfig().workerUrl) throw new Error('Invoice template sync requires the TradeBase Worker.');
     return this.requestSyncPost(scope, '/settings/v1/invoice-template', input, signal);
   }
+  requestBillingRecoveryPreview(scope: CloudAccountScope, input: { businessId: string; snapshotId: string },
+    signal: AbortSignal, sessionRevision: number): Promise<Response> {
+    this.assertBillingSession(scope, sessionRevision);
+    return this.requestSyncPost(scope, '/recovery/v2/billing-preview', input, signal, sessionRevision);
+  }
   async requestBillingReplacement(scope: CloudAccountScope, input: {
     operationId: string; businessId: string; deviceId: string; snapshotId: string;
     expectedGeneration: string; expectedFrontier: string; confirmedPreviousDevice: string;

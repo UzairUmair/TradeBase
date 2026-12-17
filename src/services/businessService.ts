@@ -287,7 +287,13 @@ export async function switchBusiness(businessId: string): Promise<void> {
       'SELECT id FROM businesses WHERE id=? AND archived_at IS NULL', businessId,
     );
     if (!business) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'The selected business is not available on this device.');
-    await assertBusinessWritable(tx, businessId);
+    const published = await tx.getFirstAsync(`SELECT 1 FROM sync_recovery_state r
+      JOIN sync_business_state b USING(project_url,account_id,business_id)
+      WHERE r.business_id=? AND r.state='verifying' AND b.state='gated'
+        AND r.snapshot_cursor=b.download_cursor
+        AND json_extract(r.manifest_json,'$.projection.status')='projected'
+        AND json_extract(r.manifest_json,'$.publishedSnapshotId')=r.snapshot_id`, businessId);
+    if (!published) await assertBusinessWritable(tx, businessId);
     const profile = await tx.getFirstAsync<{ id: string }>('SELECT id FROM local_profiles LIMIT 1');
     if (profile) await tx.runAsync('UPDATE local_profiles SET active_business_id=?,updated_at=? WHERE id=?', businessId, now, profile.id);
     else await tx.runAsync('INSERT INTO local_profiles (id,active_business_id,created_at,updated_at) VALUES (?,?,?,?)', newUuid(), businessId, now, now);

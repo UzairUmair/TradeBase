@@ -12,6 +12,7 @@ import { colors } from '@/theme';
 import { AccountFrame } from './AccountFrame';
 import { useAccountAction } from './useAccountAction';
 import { AccountRetryScreen } from './AccountRetryScreen';
+import { RecoveredBillingAction } from './RecoveredBillingAction';
 
 type Recovery = 'restoringCloudHistory' | 'cloudHistoryUnavailable' | 'cloudHistoryReadOnly';
 
@@ -93,6 +94,8 @@ export function MyBusinessesScreen() {
           onPress={() => router.push({ pathname: '/account/cloud-history', params: { id: business.id } })} /> : null}
         <AppButton variant="secondary" label={t('restoreWorkspace')} disabled={disabled} onPress={() => router.push('/account/workspace-restore')} />
       </>}
+      {online && canRecover && business.localAvailable && !business.archivedAt && business.role === 'owner' ?
+        <RecoveredBillingAction businessId={business.id} disabled={disabled} /> : null}
       {mayManage(business.role) ? <>
         {business.id === activeBusinessId && !business.archivedAt ? <AppText variant="caption" color="textSecondary">{t('archiveActiveBlocked')}</AppText> : null}
         <AppButton label={lifecycle} accessibilityLabel={`${lifecycle}, ${business.name}`} variant="ghost" disabled={disabled || !online || (!business.archivedAt && business.id === activeBusinessId)} onPress={() => { setError(''); setReason(''); setChange({ id: business.id, archived: !business.archivedAt }); }} />

@@ -78,7 +78,7 @@
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/.expo/",
-      "<rootDir>/api/worker/",
+      "/api/worker/",
       "/dist/"
     ]
   }
