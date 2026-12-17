@@ -1,4 +1,5 @@
 export default {
+  convertEstimate: 'انوائس میں تبدیل کریں', convertedBill: 'بنائی گئی انوائس دیکھیں',
   salesTitle: 'فروخت',
   salesRecorded: 'درج شدہ کل فروخت',
   stillToCollect: 'باقی وصولی',

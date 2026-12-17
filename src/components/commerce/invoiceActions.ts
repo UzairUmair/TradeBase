@@ -14,3 +14,8 @@ export function createSaveGate() {
     failed() { locked = false; },
   };
 }
+
+export function canConvertQuotation(quote: {date: string; validUntil: string; status: string; convertedInvoiceId?: string}, today: string) {
+  return !quote.convertedInvoiceId && ['draft', 'sent', 'accepted'].includes(quote.status)
+    && quote.date <= today && today <= quote.validUntil;
+}

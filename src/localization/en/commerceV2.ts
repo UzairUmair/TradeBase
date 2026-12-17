@@ -1,4 +1,5 @@
 export default {
+  convertEstimate: 'Convert to invoice', convertedBill: 'View converted invoice',
   salesTitle: 'Sales',
   salesRecorded: 'Total sales recorded',
   stillToCollect: 'Still to collect',

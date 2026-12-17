@@ -1,4 +1,4 @@
-import { Store, FileText, Settings, Bell, Lock, Languages, HelpCircle, Info, Wallet, Users, Boxes } from 'lucide-react-native';
+import { Store, FileText, Settings, ChevronDown, ChevronUp, Archive, Warehouse, Calendar, User, Bell, Lock, Languages, HelpCircle, Info, Wallet, Users, Boxes } from 'lucide-react-native';
 import { useState } from 'react';
 import { View } from 'react-native';
 import { router, type Href } from 'expo-router';
@@ -17,14 +17,20 @@ export function SettingsMenu() {
   const { t } = useTranslation('financeV2');
   const experience = useExperienceStore(s => s.experience);
   const [expanded, setExpanded] = useState(false);
-  const icons: Record<string,typeof Store> = {business:Store,businesses:Store,invoice:FileText,templates:FileText,notifications:Bell,security:Lock,privacy:Lock,language:Languages,help:HelpCircle,about:Info,currency:Wallet,contacts:Users,catalog:Boxes};
+  const icons: Record<string,typeof Store> = {backup:Archive,warehouses:Warehouse,periods:Calendar,cloud:User,documents:FileText,business:Store,businesses:Store,invoice:FileText,templates:FileText,notifications:Bell,security:Lock,privacy:Lock,language:Languages,help:HelpCircle,about:Info,currency:Wallet,contacts:Users,catalog:Boxes};
   const links = (items: readonly (readonly [string, string])[]) => <ListGroup inset={16}>{items.map(([key, path]) => <SettingsRow key={path} icon={icons[key] ?? Settings} label={key==="templates"?t("common:invoiceDesign.design"):t(`settings.${key}`)} onPress={() => router.push(path as Href)} />)}</ListGroup>;
+  const group = (title: string, items: Parameters<typeof links>[0]) => (
+    <View style={{ gap: spacing.sm }}>
+      <SectionHeader title={title} />
+      {links(items)}
+    </View>
+  );
   return <View style={{ gap: spacing.xl }}>
-    <SectionHeader title={t('settings.daily')} />{links(daily)}
-    <SectionHeader title={t('settings.preferences')} />{links(preferences)}
-    <SectionHeader title={t('settings.protection')} />{links(protection)}
-    {experience === 'simple' && <AppButton label={t(expanded ? 'settings.less' : 'settings.more')} variant="ghost" onPress={() => setExpanded(value => !value)} />}
-    {(experience === 'advanced' || expanded) && <><SectionHeader title={t('settings.professional')} />{links(professional)}</>}
+    {group(t('settings.daily'), daily)}
+    {group(t('settings.preferences'), preferences)}
+    {group(t('settings.protection'), protection)}
+    {experience === 'simple' && <AppButton label={t(expanded ? 'settings.less' : 'settings.more')} variant="ghost" iconRight={expanded ? ChevronUp : ChevronDown} accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} />}
+    {(experience === 'advanced' || expanded) && group(t('settings.professional'), professional)}
     <AppExperiencePanel />
     {__DEV__ && <SettingsRow label="Database health" onPress={() => router.push('/settings/database-health' as Href)} />}
     {links([['help', '/settings/help'], ['about', '/settings/about']])}

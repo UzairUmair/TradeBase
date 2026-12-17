@@ -40,6 +40,7 @@ export function PressableScale({
   children,
   ...rest
 }: PressableScaleProps) {
+  const inactive = disabled ?? rest.accessibilityState?.disabled ?? false;
   const pressed = useSharedValue(0);
   const reduced = useReducedMotion();
   const animated = useAnimatedStyle(() => ({
@@ -49,9 +50,9 @@ export function PressableScale({
   return (
     <AnimatedPressable
       accessibilityRole="button"
-      accessibilityState={{ disabled: !!disabled }}
       {...rest}
-      disabled={disabled}
+      accessibilityState={{ ...rest.accessibilityState, disabled: inactive }}
+      disabled={inactive}
       onPressIn={(e: GestureResponderEvent) => {
         pressed.value = withTiming(1, { duration: motion.press });
         onPressIn?.(e);
@@ -64,7 +65,7 @@ export function PressableScale({
         if (haptic) haptics[haptic]();
         onPress?.(e);
       }}
-      style={[style, animated]}>
+      style={[style, !inactive && animated]}>
       {children}
     </AnimatedPressable>
   );
@@ -108,14 +109,14 @@ export function AppButton({
   ...rest
 }: AppButtonProps) {
   const v = BUTTON[variant];
-  const inactive = disabled || loading;
+  const inactive = (disabled ?? rest.accessibilityState?.disabled) || !!loading;
   const iconSize = size === 'sm' ? 16 : 18;
   return (
     <PressableScale
       accessibilityLabel={label}
-      accessibilityState={{ disabled: !!inactive, busy: !!loading }}
       haptic={variant === 'primary' || variant === 'danger' ? 'light' : false}
       {...rest}
+      accessibilityState={{ ...rest.accessibilityState, disabled: !!inactive, busy: !!loading || !!rest.accessibilityState?.busy }}
       disabled={inactive}
       style={[
         styles.button,
@@ -232,7 +233,7 @@ export function FloatingActionButton({
       style={[styles.fab, extended && styles.fabExtended, shadows.md, style]}>
       <Icon size={22} color={colors.onPrimary} strokeWidth={2.4} />
       {extended && (
-        <AppText variant="button" color="onPrimary">
+        <AppText variant="button" color="onPrimary" style={{ flexShrink: 1 }}>
           {label}
         </AppText>
       )}
@@ -242,6 +243,8 @@ export function FloatingActionButton({
 
 const styles = StyleSheet.create({
   button: {
+    flexShrink: 1,
+    paddingVertical: spacing.xs,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -268,7 +271,7 @@ const styles = StyleSheet.create({
     right: spacing.xl,
     bottom: spacing.xl,
     minWidth: 56,
-    height: 56,
+    minHeight: 56,
     borderRadius: radius.lg,
     backgroundColor: colors.primary,
     alignItems: 'center',
@@ -276,5 +279,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.sm,
   },
-  fabExtended: { paddingHorizontal: spacing.xl },
+  fabExtended: { maxWidth: '85%', paddingHorizontal: spacing.xl, paddingVertical: spacing.sm },
 });

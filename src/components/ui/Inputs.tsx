@@ -23,6 +23,7 @@ import { haptics } from '@/utils/haptics';
 
 import { AppText } from './AppText';
 import { BottomSheet } from './Overlays';
+import { fieldAccess } from './fieldAccess';
 import { AppButton, IconButton, PressableScale } from './Pressables';
 
 interface FieldShellProps {
@@ -91,6 +92,7 @@ export function AppTextInput({
 }: AppTextInputProps) {
   const [focused, setFocused] = useState(false);
   const isUrdu = useAppStore((s) => s.language === 'ur');
+  const access = fieldAccess({ ...rest, editable, label, error, helper });
   return (
     <FieldShell label={label} required={required} error={error} helper={helper} style={containerStyle}>
       <View
@@ -99,7 +101,7 @@ export function AppTextInput({
           multiline && styles.inputMultiline,
           focused && styles.inputFocused,
           !!error && styles.inputError,
-          !editable && styles.inputDisabled,
+          access.locked && styles.inputDisabled,
         ]}>
         {Icon ? <Icon size={18} color={focused ? colors.primary : colors.textMuted} strokeWidth={2} /> : null}
         {prefix ? (
@@ -109,13 +111,12 @@ export function AppTextInput({
         ) : null}
         <TextInput
           ref={ref}
-          accessibilityLabel={label}
           placeholderTextColor={colors.textMuted}
           selectionColor={colors.primary}
           multiline={multiline}
-          editable={editable}
           maxFontSizeMultiplier={2}
           {...rest}
+          {...access.props}
           onFocus={(e) => {
             setFocused(true);
             onFocus?.(e);
@@ -126,7 +127,7 @@ export function AppTextInput({
           }}
           style={[
             styles.inputText,
-            { fontFamily: isUrdu ? fonts.urduRegular : fonts.regular, textAlign: isUrdu ? 'right' : 'left' },
+            { fontFamily: isUrdu ? fonts.urduRegular : fonts.regular, textAlign: isUrdu ? 'right' : 'left', writingDirection: isUrdu ? 'rtl' : 'ltr' },
             multiline && { minHeight: 76, textAlignVertical: 'top', paddingTop: spacing.md },
           ]}
         />
@@ -246,12 +247,12 @@ export function SearchBar({ value, onChangeText, placeholder, right, style, ...r
   const { t } = useTranslation();
   const [focused, setFocused] = useState(false);
   const isUrdu = useAppStore((s) => s.language === 'ur');
+  const access = fieldAccess({ ...rest, placeholder: placeholder ?? t('actions.search') });
   return (
-    <View style={[styles.search, focused && styles.inputFocused, style]}>
+    <View style={[styles.search, access.locked && styles.inputDisabled, focused && styles.inputFocused, style]}>
       <Search size={18} color={colors.textMuted} strokeWidth={2} />
       <TextInput
         accessibilityRole="search"
-        accessibilityLabel={placeholder ?? t('actions.search')}
         placeholder={placeholder ?? t('actions.search')}
         placeholderTextColor={colors.textMuted}
         selectionColor={colors.primary}
@@ -260,6 +261,7 @@ export function SearchBar({ value, onChangeText, placeholder, right, style, ...r
         autoCapitalize="none"
         maxFontSizeMultiplier={1.3}
         {...rest}
+        {...access.props}
         value={value}
         onChangeText={onChangeText}
         onFocus={(e) => {
@@ -270,9 +272,9 @@ export function SearchBar({ value, onChangeText, placeholder, right, style, ...r
           setFocused(false);
           rest.onBlur?.(e);
         }}
-        style={[styles.inputText, { fontFamily: isUrdu ? fonts.urduRegular : fonts.regular, textAlign: isUrdu ? 'right' : 'left' }]}
+        style={[styles.inputText, { fontFamily: isUrdu ? fonts.urduRegular : fonts.regular, textAlign: isUrdu ? 'right' : 'left', writingDirection: isUrdu ? 'rtl' : 'ltr' }]}
       />
-      {value.length > 0 ? (
+      {!access.locked && value.length > 0 ? (
         <IconButton icon={X} label={t('actions.clear')} size={32} iconSize={16} color={colors.textMuted} onPress={() => onChangeText('')} />
       ) : null}
       {right}
@@ -339,12 +341,12 @@ export function SelectField<T extends string = string>({
         disabled={disabled}
         pressedScale={0.99}
         onPress={() => setOpen(true)}
-        accessibilityLabel={`${label ?? ''} ${selected?.label ?? placeholder ?? ''}`}
+        accessibilityLabel={`${label ?? ''} ${selected?.label ?? placeholder ?? t('actions.select')}`}
         accessibilityHint={t('actions.change')}
         style={[styles.input, !!error && styles.inputError, disabled && styles.inputDisabled]}>
         {Icon ? <Icon size={18} color={colors.textMuted} strokeWidth={2} /> : null}
         <View style={{ flex: 1 }}>
-          <AppText variant="body" color={selected ? 'textPrimary' : 'textMuted'} numberOfLines={1}>
+          <AppText variant="body" color={selected ? 'textPrimary' : 'textMuted'}>
             {selected?.label ?? placeholder ?? t('actions.select')}
           </AppText>
         </View>
@@ -376,11 +378,11 @@ export function SelectField<T extends string = string>({
               style={[styles.option, active && { backgroundColor: colors.mintSoft }]}>
               {OIcon ? <OIcon size={18} color={active ? colors.primary : colors.textSecondary} strokeWidth={2} /> : null}
               <View style={{ flex: 1 }}>
-                <AppText variant="bodyMedium" numberOfLines={1}>
+                <AppText variant="bodyMedium">
                   {o.label}
                 </AppText>
                 {o.description ? (
-                  <AppText variant="caption" color="textMuted" numberOfLines={1}>
+                  <AppText variant="caption" color="textMuted">
                     {o.description}
                   </AppText>
                 ) : null}
@@ -514,7 +516,7 @@ export function DateField({ label, required, error, helper, value, onChange, min
         accessibilityLabel={`${label ?? t('fields.date')}: ${formatDate(value, dateFormat)}`}
         style={[compact ? styles.pill : styles.input, !!error && styles.inputError]}>
         <Calendar size={compact ? 16 : 18} color={colors.textMuted} strokeWidth={2} />
-        <AppText variant={compact ? 'label' : 'body'} tabular style={{ flex: compact ? undefined : 1 }} numberOfLines={1}>
+        <AppText variant={compact ? 'label' : 'body'} tabular style={{ flex: compact ? undefined : 1, flexShrink: 1 }}>
           {formatDate(value, dateFormat)}
         </AppText>
       </PressableScale>
@@ -563,7 +565,7 @@ export function FilterChip({ label, selected, onPress, count, icon: Icon, dropdo
       hitSlop={{ top: 6, bottom: 6 }}
       style={[styles.chip, selected && styles.chipSelected, disabled && { opacity: 0.45 }]}>
       {Icon ? <Icon size={14} color={fg} strokeWidth={2.2} /> : null}
-      <AppText variant="label" weight={selected ? 'semibold' : 'medium'} style={{ color: fg }} numberOfLines={1}>
+      <AppText variant="label" weight={selected ? 'semibold' : 'medium'} style={{ color: fg, flexShrink: 1 }}>
         {label}
       </AppText>
       {count !== undefined ? (
@@ -616,13 +618,12 @@ export function SegmentedControl<T extends string = string>({ options, value, on
     x.set(reduced ? target : withTiming(target, { duration: motion.base, easing: motion.easing }));
   }, [index, segment, isRTL, reduced, x]);
   const indicator = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
-  const h = size === 'sm' ? 36 : 44;
   return (
     <View
       accessibilityRole="tablist"
       onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
-      style={[styles.segmented, { height: h }, style]}>
-      {segment > 0 ? <Animated.View style={[styles.segmentIndicator, { width: segment, height: h - 6 }, indicator]} /> : null}
+      style={[styles.segmented, style]}>
+      {segment > 0 ? <Animated.View style={[styles.segmentIndicator, { width: segment, bottom: 3 }, indicator]} /> : null}
       {options.map((o) => {
         const active = o.value === value;
         return (
@@ -636,7 +637,7 @@ export function SegmentedControl<T extends string = string>({ options, value, on
               onChange(o.value);
             }}
             style={styles.segment}>
-            <AppText variant={size === 'sm' ? 'label' : 'labelStrong'} weight={active ? 'semibold' : 'medium'} color={active ? 'primaryDeep' : 'textSecondary'} numberOfLines={1} align="center">
+            <AppText variant={size === 'sm' ? 'label' : 'labelStrong'} weight={active ? 'semibold' : 'medium'} color={active ? 'primaryDeep' : 'textSecondary'} align="center">
               {o.label}
               {o.count !== undefined ? ` ${o.count}` : ''}
             </AppText>
@@ -775,7 +776,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    height: sizes.touch,
+    minHeight: sizes.touch,
     paddingStart: spacing.md + 2,
     paddingEnd: spacing.xs,
     borderRadius: radius.md,
@@ -795,7 +796,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    height: 40,
+    minHeight: sizes.touch,
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     borderWidth: 1,
@@ -812,7 +813,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    height: 36,
+    minHeight: 36,
     paddingHorizontal: spacing.md,
     borderRadius: radius.pill,
     borderWidth: 1,
@@ -836,7 +837,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
   },
-  segment: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs },
+  segment: { flex: 1, minHeight: sizes.touch, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs },
   switch: { width: 48, height: 28, borderRadius: 14, padding: 3, justifyContent: 'center' },
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: colors.surface },
   optionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 52, paddingVertical: spacing.sm },

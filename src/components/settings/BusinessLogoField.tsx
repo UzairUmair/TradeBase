@@ -83,7 +83,7 @@ export function BusinessLogoField({ business, disabled, onChange, onProcessing }
     {uri ? <Image accessibilityLabel={t('businessLogo.label')} source={{ uri }} resizeMode="contain"
       style={{ width: 148, height: 70 }} /> : null}
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-      <AppButton variant="secondary" size="sm" disabled={disabled || processing} loading={processing}
+      <AppButton variant="tonal" size="sm" disabled={disabled || processing} loading={processing}
         label={t(`businessLogo.${processing ? 'processing' : hasLogo ? 'replace' : 'choose'}`)} onPress={() => { void choose(); }} />
       {hasLogo ? <AppButton variant="ghost" size="sm" disabled={disabled || processing}
         label={t('businessLogo.remove')} onPress={() => { setDraft(null); setInfo(undefined); onChange(null); }} /> : null}
