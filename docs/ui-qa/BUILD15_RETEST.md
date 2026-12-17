@@ -19,4 +19,6 @@ UI source 6526dba on feature/ui-ux-qa-final, based on 03cfb45. Build 15 (6cf240e
 |13|English search and empty labels translated; no raw keys observed|Test estimate conversion and Urdu|
 |14|Repeated starter guidance and cloud status|Header and daily figures updated; verify long names and balances|
 
+Source verification at 6526dba: 733 application tests passed in 62 suites with Worker tests excluded by path and run separately using Node (15 passed). TypeScript, Expo lint, 6 SQLite checks, Git whitespace and web export passed. 268 exported files had no matches for the checked privileged key patterns. The initial suite discovery failure was resolved by mocking decorative chevrons in the onboarding test and separating Worker tests from Jest.
+
 Web preview account service unavailable. English login and Urdu registration rendered; not verified as native. Build 16 generated Android project in isolated staging. Offline Gradle plugin org.gradle.toolchains.foojay-resolver-convention 1.0.0 missing; online retry denied. No upgrade, no installed closure. Earlier system and launcher ANRs invalidate startup timings. No cloud orchestration changes.
