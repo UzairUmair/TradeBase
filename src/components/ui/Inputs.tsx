@@ -813,7 +813,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 36,
+    minHeight: 48,
     paddingHorizontal: spacing.md,
     borderRadius: radius.pill,
     borderWidth: 1,

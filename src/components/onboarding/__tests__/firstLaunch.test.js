@@ -1,5 +1,6 @@
 const { beforeEach, afterEach, expect, test } = require('@jest/globals');
 /* global jest */
+jest.mock('lucide-react-native', () => ({ ChevronDown: () => null, ChevronUp: () => null }));
 const { JSDOM } = require('jsdom');
 const mockDOM = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost:8081/' });
 global.window = mockDOM.window;

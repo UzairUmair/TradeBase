@@ -1,3 +1,4 @@
+import { ImagePlus, Trash2 } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Image, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -77,17 +78,21 @@ export function BusinessLogoField({ business, disabled, onChange, onProcessing }
       if (mounted.current) { setProcessing(false); onProcessing(false); }
     }
   };
-  return <Card>
-    <AppText variant="label">{t('businessLogo.label')}</AppText>
-    <AppText variant="caption" color="textSecondary">{t('businessLogo.limit')}</AppText>
-    {uri ? <Image accessibilityLabel={t('businessLogo.label')} source={{ uri }} resizeMode="contain"
-      style={{ width: 148, height: 70 }} /> : null}
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-      <AppButton variant="tonal" size="sm" disabled={disabled || processing} loading={processing}
-        label={t(`businessLogo.${processing ? 'processing' : hasLogo ? 'replace' : 'choose'}`)} onPress={() => { void choose(); }} />
-      {hasLogo ? <AppButton variant="ghost" size="sm" disabled={disabled || processing}
-        label={t('businessLogo.remove')} onPress={() => { setDraft(null); setInfo(undefined); onChange(null); }} /> : null}
+  return <Card padding="md" style={{ gap: 6 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+      {uri ? <Image accessibilityLabel={t('businessLogo.label')} source={{ uri }} resizeMode="contain"
+        style={{ width: 72, height: 44 }} /> : null}
+      {hasLogo && !uri && <AppText variant="label">{t('businessLogo.label')}</AppText>}
+      <AppButton variant="tonal" size="sm" icon={ImagePlus} style={{ minHeight: 44 }}
+        disabled={disabled || processing} loading={processing}
+        accessibilityLabel={t(`businessLogo.${processing ? 'processing' : hasLogo ? 'replace' : 'choose'}`)}
+        label={t(processing ? 'businessLogo.processing' : hasLogo ? 'settings:logo.replace' : 'businessLogo.choose')}
+        onPress={() => { void choose(); }} />
+      {hasLogo ? <AppButton variant="ghost" size="sm" icon={Trash2} style={{ minHeight: 44 }}
+        disabled={disabled || processing} accessibilityLabel={t('businessLogo.remove')}
+        label={t('settings:logo.remove')} onPress={() => { setDraft(null); setInfo(undefined); onChange(null); }} /> : null}
     </View>
+    {!hasLogo && !info && <AppText variant="caption" color="textSecondary">{t('settings:logo.formats')}</AppText>}
     {info ? <AppText accessibilityLiveRegion="polite" color={info === 'optimized' ? 'textSecondary' : 'danger'}>
       {t(`businessLogo.${info}`)}
     </AppText> : null}

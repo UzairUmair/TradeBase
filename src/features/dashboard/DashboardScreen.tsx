@@ -22,9 +22,7 @@ import { ProductThumb } from '@/components/brand/ProductThumb';
 import { ChartCard, LineChart } from '@/components/charts';
 import {
   AppButton,
-  AppHeader,
   AppText,
-  BusinessSwitcher,
   Card,
   DateRangePicker,
   Divider,
@@ -51,6 +49,7 @@ import { useResponsive } from '@/hooks/useResponsive';
 import { autoBucket, dashboardSnapshot, lowStockProducts, outOfStockProducts, recentActivity, timeSeries } from '@/mock';
 import { useAppStore } from '@/stores/appStore';
 import { useExperienceStore } from '@/stores/experienceStore';
+import { DashboardBusiness, DashboardHeader } from './DashboardHeader';
 import { SimpleDashboard } from './SimpleDashboard';
 import { colors, radius, spacing } from '@/theme';
 import { addDays, formatCompact, formatRelativeDay } from '@/utils/format';
@@ -95,20 +94,17 @@ function AdvancedDashboard() {
   };
 
   const isNew = db.invoices.length === 0 && db.products.length === 0;
-  const header = <AppHeader variant="root" />;
+  const header = <DashboardHeader />;
 
   const intro = (
     <View style={{ gap: spacing.md }}>
       <View>
         <AppText variant="label" color="textSecondary">
-          {t(greetingKey())}
+          {t(greetingKey())} {db.business.ownerName.trim().split(' ')[0]}
         </AppText>
-        <AppText variant="h1" numberOfLines={1}>
-          {db.business.ownerName.split(' ')[0]}
-        </AppText>
+        <DashboardBusiness name={db.business.name} />
       </View>
       <View style={styles.controls}>
-        <BusinessSwitcher />
         <BusinessLogoPreview business={db.business} />
         {isNew ? null : <DateRangePicker showRange={!isCompact} />}
       </View>
@@ -126,8 +122,6 @@ function AdvancedDashboard() {
             message={t('empty.body')}
             actionLabel={t('empty.startSetup')}
             onAction={() => router.push('/(setup)/checklist')}
-            secondaryLabel={t('empty.createInvoice')}
-            onSecondary={() => router.push('/invoices/new')}
           />
         </Card>
         <ListGroup>
@@ -164,14 +158,13 @@ function AdvancedDashboard() {
           icon={hideAmounts ? EyeOff : Eye}
           label={hideAmounts ? t('common:actions.showAmounts') : t('common:actions.hideAmounts')}
           variant="inverse"
-          size={36}
+          size={44}
           iconSize={18}
           onPress={toggleHide}
         />
       }>
       <View style={styles.heroStats}>
         <HeroStat label={t('netProfit')} value={m.netProfit} />
-        <HeroStat label={t('cashReceived')} value={m.cashReceived} />
         <HeroStat label={t('invoices')} value={m.invoiceCount} kind="count" />
       </View>
     </SummaryCard>
@@ -204,8 +197,8 @@ function AdvancedDashboard() {
       <View style={styles.quickRow}>
         {QUICK.map((q) => (
           <PressableScale key={q.key} haptic="select" onPress={() => router.push(q.href)} accessibilityLabel={t(q.labelKey)} style={styles.quick}>
-            <IconTile icon={q.icon} size={44} tone="brand" />
-            <AppText variant="caption" weight="medium" align="center" numberOfLines={2}>
+            <IconTile icon={q.icon} size={32} tone="brand" />
+            <AppText variant="caption" weight="medium" align="center" style={{ flexShrink: 1 }}>
               {t(q.labelKey)}
             </AppText>
           </PressableScale>
@@ -244,7 +237,7 @@ function AdvancedDashboard() {
           {base.overdueInvoiceCount > 0 ? (
             <>
               <StatusBadge status="overdue" />
-              <AppText variant="label" weight="regular" color="textSecondary" style={{ flex: 1 }} numberOfLines={1}>
+              <AppText variant="label" weight="regular" color="textSecondary" style={{ flex: 1 }}>
                 {t('overdueNote', { count: base.overdueInvoiceCount, amount: hideAmounts ? '••••' : money(base.overdueInvoiceAmount) })}
               </AppText>
             </>
@@ -260,6 +253,8 @@ function AdvancedDashboard() {
 
   const cash = (
     <Card padding="none">
+      <View style={styles.note}><AppText variant="title">{t('cashFlow')}</AppText></View>
+      <Divider />
       <View style={styles.split}>
         <View style={styles.splitCell}>
           <AppText variant="label" color="textSecondary">
@@ -383,9 +378,9 @@ function AdvancedDashboard() {
       ) : (
         <>
           {hero}
+          {quick}
           {trend}
           {metrics}
-          {quick}
           {outstanding}
           {cash}
           {stock}
@@ -409,9 +404,13 @@ const styles = StyleSheet.create({
     borderTopColor: colors.onPrimarySubtle,
   },
   metricGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
-  quickRow: { flexDirection: 'row', gap: spacing.sm },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   quick: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: '42%',
+    minWidth: 132,
+    flexDirection: 'row',
+    justifyContent: 'center',
     alignItems: 'center',
     gap: spacing.sm,
     paddingVertical: spacing.md,

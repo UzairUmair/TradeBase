@@ -1,4 +1,4 @@
-import { invoicePaymentPlan, saveDocumentStages, type SaveProgress } from '../paymentPlan';
+import { invoicePaymentPlan, previewPayment, saveDocumentStages, type SaveProgress } from '../paymentPlan';
 
 test('walk-in cash is fully paid and never leaves a receivable', () => {
   expect(invoicePaymentPlan('paid', 15000, '', null, 'cash')).toEqual({ receivedMinor: 15000, balanceMinor: 0, cashAccountId: 'cash' });
@@ -34,4 +34,13 @@ test('reload failure repeats neither document nor receipt posting', async () => 
   expect(save).toHaveBeenCalledTimes(1);
   expect(payment).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+test('preview uses posting amounts and never clamps invalid cash to a paid balance', () => {
+  expect(previewPayment('partial', 1001, '9.99', 'customer', 'cash')).toMatchObject({ receivedMinor: 999, balanceMinor: 2 });
+  for (const amount of ['', '10.01', '10.02', '1.234', '1e0']) {
+    expect(previewPayment('partial', 1001, amount, 'customer', 'cash')).toEqual({ error: 'partialAmount' });
+  }
+  expect(previewPayment('later', 1001, '', null)).toEqual({ error: 'namedCustomer' });
+  expect(previewPayment('paid', 1001, '', null)).toEqual({ error: 'cashAccount' });
 });
