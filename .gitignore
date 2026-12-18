@@ -70,3 +70,6 @@ __pycache__/
 
 # Local verification bundles and scratch files
 .tmp/
+
+# EAS local signing configuration
+/credentials.json

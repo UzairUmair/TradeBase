@@ -6,6 +6,8 @@ import brand from './src/config/brand.json';
 const config: ExpoConfig = {
   name: brand.name,
   slug: brand.slug,
+  owner: 'uzairumair',
+  extra: { eas: { projectId: 'c3097aeb-c400-4b41-a60c-02434786855c' } },
   version: brand.version,
   orientation: 'default',
   icon: brand.assets.icon,
