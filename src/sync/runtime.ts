@@ -16,7 +16,8 @@ import { findPilotEnrollmentCandidates, prepareInitialPilot } from './pilotProvi
 import { cloudAuth } from '@/cloud/runtime';
 import { resumeOnlineAccount } from '@/services/accountCoordinator';
 import { AutomaticAttachmentSync } from './attachments';
-import { TransferError, type AuthorizedRequest } from '@/cloud/attachments/types';
+import { TransferError } from '@/cloud/attachments/types';
+import { createAttachmentTransport } from '@/cloud/attachments/authTransport';
 import { subscribeInvoiceDefaultWake } from '@/services/invoiceDefaultStore';
 import { createInvoiceTemplateSync } from './invoiceTemplateSync';
 
@@ -33,6 +34,7 @@ export function startAutomaticSync(): () => void {
   let pilot: ReturnType<typeof createPilotDelivery> | null = null;
   let workerKey = '';
   let attachments: AutomaticAttachmentSync | null = null;
+  let attachmentRevision: number | null = null;
   let workspaceGeneration: number | null = null;
   let accountRetryAt = 0;
   let enrollment: AbortController | null = null;
@@ -90,14 +92,25 @@ export function startAutomaticSync(): () => void {
         }
       }
     }
-    if (!attachments) {
-      // Same scheduler/lifetime as financial delivery. Gateway acceptance and
-      // acknowledged entity mappings are still required before replacing this policy.
-      const denied = () => { throw new TransferError('permission'); };
-      const request: AuthorizedRequest = Object.assign(async () => denied(), { assertCurrent: denied });
-      attachments = new AutomaticAttachmentSync({ scope: { accountId: account.userId, projectUrl: account.projectUrl }, request,
-        policy: { attachmentsAccepted: false, assertCurrent: denied, eligibleScopes: async () => [],
-          resolveEntity: async () => null, network: async () => ({ online: connected === true, wifi: false }) } });
+    if (process.env.EXPO_PUBLIC_TRADEBASE_RECOVERY_FIELDS_V1 === 'true' &&
+        canTransfer() && useAccountSessionStore.getState().online) {
+      const binding = cloudAuth.captureAccount();
+      if (!attachments || attachmentRevision !== binding.revision) {
+        attachments?.stop();
+        attachmentRevision = binding.revision;
+        const assertCurrent = () => {
+          if (!isCurrent() || !canTransfer() || !useAccountSessionStore.getState().online ||
+              binding.userId !== scope.accountId || binding.url !== scope.projectUrl) throw new TransferError('permission');
+          cloudAuth.assertAccount(binding);
+        };
+        const request = createAttachmentTransport(cloudAuth, binding);
+        attachments = new AutomaticAttachmentSync({ scope, request,
+          policy: { attachmentsAccepted: true, uploadsAccepted: false, assertCurrent,
+            eligibleScopes: async () => useAccountSessionStore.getState().businesses
+              .filter(row => row.localAvailable && !row.archivedAt)
+              .map(row => ({ businessId: row.id, cloudBusinessId: row.id })),
+            resolveEntity: async () => null, network: async () => ({ online: connected === true, wifi: false }) } });
+      }
     }
     let attachmentRetry: number | null = null;
     let enrollmentDelay: number | null = null;
@@ -109,7 +122,7 @@ export function startAutomaticSync(): () => void {
         pilot?.deferNetworkRetry();
       }
       if (!isCurrent()) return null;
-      if (canTransfer() && attachments) attachmentRetry = await attachments.run();
+      if (canTransfer() && attachments && useAccountSessionStore.getState().online) attachmentRetry = await attachments.run();
     }
     if (Platform.OS !== 'web' && canTransfer() && useAccountSessionStore.getState().online) {
       const owned = useAccountSessionStore.getState().businesses.filter(row =>
@@ -160,7 +173,8 @@ export function startAutomaticSync(): () => void {
       state: synchronizationState(summary ?? EMPTY_SUMMARY, connected, accepted, false, accepted), connected, accepted });
     if (!canTransfer()) return null;
     if (!useAccountSessionStore.getState().online) return accountRetryAt > Date.now() ? accountRetryAt - Date.now() : null;
-    if (!pilot) return enrollmentDelay;
+    if (!pilot) return attachmentRetry === null ? enrollmentDelay
+      : enrollmentDelay === null ? attachmentRetry : Math.min(attachmentRetry, enrollmentDelay);
     if (worker?.needsAnotherBatch()) return 0;
     const deliveryRetry = await nextPilotDeliveryDelay(scope, pilot.eligibleBusinesses(), Date.now());
     const wakeups = [attachmentRetry, deliveryRetry, enrollmentDelay, worker?.nextNumberRetryDelay() ?? null, pilot.nextRetryDelay()]

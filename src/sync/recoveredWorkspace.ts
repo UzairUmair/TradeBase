@@ -2,6 +2,7 @@ import type { DownloadScope } from './download';
 import { createBusinessRecovery } from './recovery';
 import { writeRecoveredIdentities } from './recoveredIdentities';
 import { assertRecoveredProjectionReady } from './recoveryReadiness';
+import { markCommandChanged } from './events';
 import { SyncFailure } from './types';
 
 /** Publish the normal read workspace only when exhaustive validation and
@@ -17,5 +18,6 @@ export function publishRecoveredWorkspace(input: DownloadScope, assertCurrent: (
       WHERE project_url=? AND account_id=? AND business_id=? AND snapshot_id=?`,
     scope.projectUrl, scope.accountId, scope.businessId, manifest.snapshot.id);
     if (published.changes !== 1) throw new SyncFailure('integrity');
+    markCommandChanged(tx);
   });
 }

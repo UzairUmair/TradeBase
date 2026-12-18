@@ -89,14 +89,14 @@ function makeAccess(env, hash) {
         ${expectedFrontier}::bigint, ${confirmedPreviousDevice}::uuid) as result`;
       return row.result;
     },
-    async replaceRecoveredBillingDeviceV2({ operationId, businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice }) {
+    async replaceRecoveredBillingDeviceV2({ operationId, businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice, deviceKey }) {
       // Only a session-checking runtime wrapper may verify snapshot delivery and
       // the live frontier atomically. Never fall back to owner credentials.
       if (!env.RUNTIME_DATABASE_URL) throw new RequestError(503, 'service_unavailable');
       const sql = database(env, 'RUNTIME_DATABASE_URL');
       const [row] = await sql`select tradebase_api.replace_recovered_billing_device_v2(decode(${hash}, 'hex'), ${operationId}::uuid,
         ${businessId}::uuid, ${deviceId}::uuid, ${snapshotId}::uuid, ${expectedGeneration}::bigint,
-        ${expectedFrontier}::bigint, ${confirmedPreviousDevice}::uuid) as result`;
+        ${expectedFrontier}::bigint, ${confirmedPreviousDevice}::uuid, ${deviceKey}::text) as result`;
       return row.result;
     },
     async attachmentUploadGrant(path, scope) {
@@ -155,7 +155,8 @@ const positiveCounter = value => typeof value === 'string' && /^[1-9]\d{0,15}$/.
 async function replaceBilling(request, access, v2 = false) {
   const body = await readObject(request, 1024);
   const { businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice } = body;
-  if (Object.keys(body).length !== (v2 ? 7 : 6) || (v2 && !isId(body.operationId))
+  if (Object.keys(body).length !== (v2 ? 8 : 6)
+      || (v2 && (!isId(body.operationId) || typeof body.deviceKey !== 'string' || !/^[0-9a-f]{64}$/.test(body.deviceKey)))
       || ![businessId, deviceId, snapshotId, confirmedPreviousDevice].every(isId)
       || deviceId.toLowerCase() === confirmedPreviousDevice.toLowerCase()
       || !positiveCounter(expectedGeneration) || Number(expectedGeneration) >= Number.MAX_SAFE_INTEGER

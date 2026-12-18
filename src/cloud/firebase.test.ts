@@ -59,7 +59,7 @@ test('the Worker receives the Firebase exchange and opaque authenticated request
   await client.requestSyncRpc(scope, 'sync_command_receipt', {}, new AbortController().signal);
   const revision = await client.preparePilotSession(scope);
   const input = { operationId: 'op', businessId: 'business', deviceId: 'reader', snapshotId: 'snap',
-    expectedGeneration: '2', expectedFrontier: '8', confirmedPreviousDevice: 'writer' };
+    expectedGeneration: '2', expectedFrontier: '8', confirmedPreviousDevice: 'writer', deviceKey: 'a'.repeat(64) };
   const signal = new AbortController().signal;
   await expect(client.requestBillingReplacement(scope, input, signal, revision + 1)).rejects.toThrow('session changed');
   await expect(client.requestBillingReplacement({ ...scope, userId: 'other' }, input, signal, revision)).rejects.toThrow('account changed');

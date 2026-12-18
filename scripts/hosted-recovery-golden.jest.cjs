@@ -155,29 +155,6 @@ test('golden ledger through genuine Firebase, Worker and SQLite recovery',async(
   expect(before).toEqual(expected);
   await drain();
   expect(operations.every(id=>receipts.has(id))).toBe(true);
-  const second=await login();
-  const readerId=randomUUID();
-  const snap=async(requestId,snapshotId,cursor,limit)=>{
-    const result=await post(projectUrl+'/recovery/v1/snapshot',{businessId,registrationId:readerId,requestId,snapshotId,cursor,limit},second.token);
-    if(result.status!==200)throw Error('Hosted snapshot '+result.status);
-    return result.body;
-  };
-  const firstPage=await snap(randomUUID(),null,'0',1);
-  const scope={...account,businessId,deviceId:firstPage.deviceId,generation:Number(firstPage.deviceGeneration)};
-  await db.detachAccountDatabase(); require('expo-sqlite').__installation(1); await db.openAccountDatabase(projectUrl,accountId);
-  let stage;
-  for(let i=0;i<10;i++){
-    stage=await recoverSnapshot(scope,args=>snap(args.p_request_id,args.p_snapshot_id,args.p_from_cursor,args.p_limit),()=>{},signal);
-    if(stage.state==='projection_checked')break;
-  }
-  expect(stage.recovery.projected).toBe(true);
-  expect((await publishRecoveredWorkspace(scope,()=>{})).projected).toBe(true);
-  expect(await summarize()).toEqual(expected);
-  expect(await read(tx=>tx.getFirstAsync("SELECT expense_number,payee,description FROM expenses WHERE business_id=?",businessId))).toEqual({
-    expense_number:expense.number,payee:'Synthetic payee',description:'Synthetic note',
-  });
-  expect(await read(tx=>tx.getFirstAsync("SELECT invoice_number FROM invoices WHERE business_id=?",businessId))).toEqual({invoice_number:invoice.number});
-  expect(await read(tx=>tx.getFirstAsync("SELECT count(*) AS n FROM sync_outbox WHERE business_id=?",businessId))).toEqual({n:0});
   const file=Buffer.from('%PDF-1.7\n%%EOF\n'), attachmentId=randomUUID();
   const digest=require('node:crypto').createHash('sha256').update(file).digest('hex');
   const scopeHeaders={'x-tradebase-device-id':register.deviceId,'x-tradebase-device-generation':'1'};
@@ -208,10 +185,134 @@ test('golden ledger through genuine Firebase, Worker and SQLite recovery',async(
   expect((await fileCall(upload,file,first.token,uploadHeaders)).status).toBe(200);
   expect((await fileCall(upload,file,first.token,uploadHeaders)).status).toBe(409);
   expect((await fileCall('/rest/v1/rpc/finalize_attachment',ids,first.token,scopeHeaders)).status).toBe(204);
+  const second=await login();
+  const readerId=randomUUID();
+  const snap=async(requestId,snapshotId,cursor,limit)=>{
+    const result=await post(projectUrl+'/recovery/v1/snapshot',{businessId,registrationId:readerId,requestId,snapshotId,cursor,limit},second.token);
+    if(result.status!==200)throw Error('Hosted snapshot '+result.status);
+    return result.body;
+  };
+  const firstPage=await snap(randomUUID(),null,'0',1);
+  const scope={...account,businessId,deviceId:firstPage.deviceId,generation:Number(firstPage.deviceGeneration)};
+  await db.detachAccountDatabase(); require('expo-sqlite').__installation(1); await db.openAccountDatabase(projectUrl,accountId);
+  let stage;
+  for(let i=0;i<10;i++){
+    stage=await recoverSnapshot(scope,args=>snap(args.p_request_id,args.p_snapshot_id,args.p_from_cursor,args.p_limit),()=>{},signal);
+    if(stage.state==='projection_checked')break;
+  }
+  expect(stage.recovery.projected).toBe(true);
+  expect((await publishRecoveredWorkspace(scope,()=>{})).projected).toBe(true);
+  expect(await summarize()).toEqual(expected);
+  expect(await read(tx=>tx.getFirstAsync("SELECT expense_number,payee,description FROM expenses WHERE business_id=?",businessId))).toEqual({
+    expense_number:expense.number,payee:'Synthetic payee',description:'Synthetic note',
+  });
+  expect(await read(tx=>tx.getFirstAsync("SELECT invoice_number FROM invoices WHERE business_id=?",businessId))).toEqual({invoice_number:invoice.number});
+  expect(await read(tx=>tx.getFirstAsync("SELECT count(*) AS n FROM sync_outbox WHERE business_id=?",businessId))).toEqual({n:0});
+  expect(await read(tx=>tx.getAllAsync("SELECT attachment_id,direction,status FROM attachment_sync_intents WHERE business_id=?",businessId))).toEqual([
+    {attachment_id:attachmentId,direction:'download',status:'pending'},
+  ]);
+  expect(await read(tx=>tx.getFirstAsync("SELECT 1 FROM attachments WHERE business_id=?",businessId))).toBeNull();
   const download='/functions/v1/download-private-attachment', lookup={business_id:businessId,attachment_id:attachmentId};
   const opened=await fileCall(download,lookup,second.token);
   expect(opened.status).toBe(200);
   expect(opened.bytes.equals(file)).toBe(true);
   expect(opened.headers['x-content-sha256']).toBe(digest);
   expect((await fileCall(download,lookup,foreign.token)).status).toBe(403);
+  const postgresUrl=process.env.TRADEBASE_HOSTED_QA_BILLING_DATABASE;
+  if(postgresUrl){
+    // Exercise the deployed receipt functions through the real restricted
+    // role while the public Worker billing endpoint is deliberately disabled.
+    const targetDatabase=new URL(postgresUrl);
+    if(targetDatabase.pathname!=='/tradebase_live'||targetDatabase.username!=='tradebase_live_runtime') {
+      throw Error('Use the restricted TradeBase Worker runtime login for hosted billing QA');
+    }
+    const {neon,neonConfig}=require('../api/worker/node_modules/@neondatabase/serverless');
+    neonConfig.fetchFunction=(url,init)=>new Promise((resolve,reject)=>{
+      const target=new URL(url);
+      if(target.protocol!=='https:'||!target.hostname.endsWith('.neon.tech')) throw Error('Unexpected Neon QA transport');
+      const request=require('node:https').request(target,{method:init.method,headers:init.headers},response=>{
+        const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('error',reject);
+        response.on('end',()=>resolve(new Response(Buffer.concat(chunks),{
+          status:response.statusCode,headers:response.headers,
+        })));
+      });
+      request.setTimeout(15000,()=>request.destroy(Error('Neon QA request timeout')));
+      request.on('error',reject);
+      request.end(init.body);
+    });
+    const sql=neon(postgresUrl);
+    const restricted=async statement=>(await statement)[0]?.result;
+    const hash=token=>require('node:crypto').createHash('sha256').update(token).digest('hex');
+    const reply=body=>new Response(JSON.stringify(body),{headers:{'content-type':'application/json'}});
+    const {prepareRecoveredBillingConfirmation,resumeRecoveredBilling}=require('../src/sync/billingActivation');
+    const activationScope={...scope,snapshotId:firstPage.snapshotId,frontier:firstPage.frontier};
+    const snapshotInfo=await read(tx=>tx.getFirstAsync('SELECT snapshot_id,snapshot_cursor FROM sync_recovery_state WHERE business_id=?',businessId));
+    activationScope.snapshotId=snapshotInfo.snapshot_id;
+    activationScope.frontier=snapshotInfo.snapshot_cursor;
+    const cloudAccount={userId:accountId,url:projectUrl,revision:1};
+    let billingToken=second.token, revision=1, receipt;
+    const auth={
+      assertAccount(value){expect(value).toEqual(cloudAccount);},
+      assertBillingSession(value,current){this.assertAccount(value);expect(current).toBe(revision);},
+      async preparePilotSession(value){this.assertAccount(value);return revision;},
+      async requestBillingRecoveryPreview(_,request){
+        return reply(await restricted(sql`SELECT tradebase_api.preview_recovered_billing_device(decode(${hash(billingToken)},'hex'),
+          ${request.businessId}::uuid,${request.snapshotId}::uuid) AS result`));
+      },
+      async requestBillingReplacement(_,request){
+        const replace=key=>restricted(sql`SELECT tradebase_api.replace_recovered_billing_device_v2(decode(${hash(billingToken)},'hex'),
+          ${request.operationId}::uuid,${request.businessId}::uuid,${request.deviceId}::uuid,${request.snapshotId}::uuid,
+          ${request.expectedGeneration}::bigint,${request.expectedFrontier}::bigint,${request.confirmedPreviousDevice}::uuid,${key}::text) AS result`);
+        if(receipt){
+          const wrongKey=(request.deviceKey.startsWith('a')?'b':'a')+request.deviceKey.slice(1);
+          await expect(replace(wrongKey)).rejects.toMatchObject({code:'42501'});
+        }
+        const result=await replace(request.deviceKey);
+        if(!receipt){receipt=result;throw Error('Synthetic transfer response lost');}
+        return reply(result);
+      },
+      async requestSyncRpc(_,rpc,args){
+        const result=await post(projectUrl+'/rest/v1/rpc/'+rpc,args,billingToken);
+        if(result.status!==200)throw Error('Hosted device proof '+result.status);
+        return reply(result.body);
+      },
+    };
+    const confirmation=await prepareRecoveredBillingConfirmation(auth,cloudAccount,activationScope,signal);
+    await expect(confirmation.confirm(signal)).rejects.toThrow('Synthetic transfer response lost');
+    const fresh=await login();
+    expect(fresh.token===billingToken).toBe(false);
+    billingToken=fresh.token;
+    revision++;
+    await db.detachAccountDatabase();await db.openAccountDatabase(projectUrl,accountId);
+    expect(await resumeRecoveredBilling(auth,cloudAccount,businessId,signal)).toEqual(receipt);
+    const writer=await read(tx=>tx.getFirstAsync('SELECT device_id,generation,state FROM sync_device_authority WHERE business_id=?',businessId));
+    expect(writer).toEqual({device_id:scope.deviceId,generation:scope.generation+1,state:'active'});
+    const deny=await post(projectUrl+'/rest/v1/rpc/reserve_sync_document_numbers_v1',{
+      business_id:businessId,device_id:register.deviceId,device_generation:1,
+      request_id:randomUUID(),document_type:'invoice',batch_size:16,
+    },first.token);
+    expect(deny.status).toBe(403);
+    const available=await read(tx=>tx.getFirstAsync(`SELECT i.customer_id, l.catalog_item_id FROM invoices i
+      JOIN invoice_items l ON l.business_id=i.business_id AND l.invoice_id=i.id WHERE i.business_id=?`,businessId));
+    const operationId=randomUUID();
+    const followup=await postInvoice({businessId,operationId,transactionDate,customerId:available.customer_id,
+      items:[{catalogItemId:available.catalog_item_id,quantityMilli:1000,unitPriceMinor:120000}]});
+    const number=receipt.receipt.invoiceRange.prefix+'-'+String(receipt.receipt.invoiceRange.firstNumber).padStart(6,'0');
+    expect(followup.number).toBe(number);
+    const replacementAdapter=createProductionAdapter({financialTermsV1:true,expenseRecoveryV1:true,scope:account,assertCurrent(){},
+      eligibleBusinesses:async()=>[businessId],...createProductionPersistence(),request:async(rpc,args)=>{
+        const endpoint=projectUrl+'/rest/v1/rpc/'+rpc;
+        const result=await post(endpoint,args,billingToken);
+        if(result.status!==200)throw Error('Replacement writer '+rpc+' '+result.status);
+        if(rpc==='sync_post_reserved_document_v1'){
+          const duplicate=await post(endpoint,args,billingToken);
+          expect(duplicate.body).toEqual(result.body);
+          expect(duplicate.status).toBe(200);
+        }
+        return result.body;
+      }});
+    await new SyncWorker(createOutboxStore(account),replacementAdapter,{now:()=>Date.now()+1000,random:()=>0,leaseId:randomUUID}).run();
+    expect(await read(tx=>tx.getFirstAsync('SELECT status FROM sync_outbox WHERE operation_id=?',operationId))).toEqual({status:'confirmed'});
+
+  }
 },180000);

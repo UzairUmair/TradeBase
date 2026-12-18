@@ -3,6 +3,7 @@ import { storedPaymentMethods } from '@/services/paymentPreferences';
 import { canonicalJson } from './canonical';
 import { assertDownloadDevice, decimalCursor, type DownloadScope, type RecoveryManifest } from './download';
 import { FULL_PROJECTION_BLOCKERS, planProjection, verifyPlan, type StagedRow } from './recovery';
+import { assertRecoveredAttachments } from './recoveredAttachments';
 import { SyncFailure } from './types';
 
 type Scope = DownloadScope & { snapshotId: string; frontier: string };
@@ -15,7 +16,7 @@ const identities = new Map(Object.entries({
 }));
 const compositeKeys = new Map(Object.entries({
   business_members: ['business_id', 'user_id'], ledger_accounts: ['business_id', 'key'],
-  stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'],
+  stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'], attachment_metadata: ['business_id', 'id'],
 }));
 // verifyPlan counts nonempty tables. Empty tables need checking too: local-only
 // effects, even balanced ones, have no provenance in this snapshot.
@@ -25,14 +26,14 @@ const scopedTables = [
   'journal_entries', 'journal_lines', 'payments', 'payment_allocations', 'invoices', 'invoice_items',
   'purchases', 'purchase_items', 'stock_movements', 'stock_balances', 'opening_balances', 'expenses',
   'account_transfers', 'transaction_corrections', 'sales_returns', 'purchase_returns', 'quotations',
-  'attachments', 'attachment_sync_intents', 'sync_outbox', 'sync_reconciliation_issues', 'sync_entity_mappings',
+  'sync_outbox', 'sync_reconciliation_issues', 'sync_entity_mappings',
 ];
 function check(value: unknown): asserts value {
   if (!value) throw new SyncFailure('integrity');
 }
 
-/** Read only, inside the caller's handoff transaction. Does not establish
- * numbering authority, accept a replacement receipt or change write gates. */
+/** Validate inside the caller's transaction. Member publication can stage
+ * verified file metadata; owner activation only verifies what was published. */
 export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, input: Scope, access: 'owner' | 'member' = 'owner'): Promise<void> {
   const scope = { ...input };
   const { projectUrl, accountId, businessId, deviceId, generation, snapshotId, frontier } = scope;
@@ -107,6 +108,7 @@ export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, in
   for (const table of scopedTables) {
     if (!populated.has(table)) check(!await tx.getFirstAsync(`SELECT 1 FROM ${table} WHERE business_id=? LIMIT 1`, businessId));
   }
+  await assertRecoveredAttachments(tx, scope, staged, access === 'member');
   check(!(await verifyPlan(tx, plan, businessId, true)).length);
   assertAccountScope(account);
 }

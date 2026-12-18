@@ -397,7 +397,7 @@ function nativeBase() {
 }
 function nativeRecords(changes) {
   const keys = { business_members: ['business_id', 'user_id'],
-    ledger_accounts: ['business_id', 'key'], stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'] };
+    ledger_accounts: ['business_id', 'key'], stock_balances: ['business_id', 'catalog_item_id', 'warehouse_id'], attachment_metadata: ['business_id', 'id'] };
   return changes.map(([table, row], index) => ({ ordinal: String(index + 1), table,
     key: Object.fromEntries((keys[table] ?? ['id']).map(key => [key, row[key]])), row, deleted: false }));
 }
@@ -441,12 +441,16 @@ test('complete cloud workspace opens normally while billing remains gated', asyn
   const businessId = scope.businessId;
   const capital = capitalSnapshot();
   const warehouseId = uuid();
+  const fileId = uuid();
   const defaults = {
     default_warehouse_id: warehouseId, default_financial_account_id: capital.accountId,
     default_tax_rate_bps: 0, default_payment_method: 'cash', negative_stock_allowed: false,
   };
   const records = nativeRecords([
     ...capital.changes,
+    ['attachment_metadata', { id: fileId, business_id: businessId, entity_id: businessId, entity_type: 'businesses',
+      actor_user_id: scope.accountId, status: 'client_verified', archived_at: null, created_at: now,
+      name: 'Recovered.pdf', mime_type: 'application/pdf', size_bytes: 25, expected_sha256: 'a'.repeat(64) }],
     ['business_members', { business_id: businessId, user_id: scope.accountId, active: true, role: 'owner' }],
     ['warehouses', { id: warehouseId, business_id: businessId, name: 'Warehouse', version: 1,
       created_at: now, archived_at: null, address: '', city: '', is_default: true }],
@@ -469,6 +473,7 @@ test('complete cloud workspace opens normally while billing remains gated', asyn
   expect(await read(tx => tx.getFirstAsync('SELECT id FROM businesses'))).toBeNull();
   expect(await read(tx => tx.getFirstAsync('SELECT state FROM sync_business_state'))).toBeNull();
   expect(mockState.businesses[0].localAvailable).toBe(false);
+  expect(await read(tx => tx.getFirstAsync('SELECT 1 FROM attachment_sync_intents'))).toBeNull();
   await db.inWriteTransaction(tx => tx.execAsync('DROP TRIGGER fail_publication'));
   await recoverCloudBusiness(businessId);
   expect(fixture.sent).toHaveLength(1);
@@ -479,6 +484,10 @@ test('complete cloud workspace opens normally while billing remains gated', asyn
   const { assertBusinessWritable } = require('@/repositories/operationRepository');
   await expect(read(tx => assertBusinessWritable(tx, businessId))).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
   expect(await read(tx => tx.getAllAsync('SELECT operation_id FROM sync_outbox'))).toEqual([]);
+  expect(await read(tx => tx.getAllAsync('SELECT attachment_id,direction,status FROM attachment_sync_intents'))).toEqual([
+    {attachment_id:fileId,direction:'download',status:'pending'},
+  ]);
+  expect(await read(tx => tx.getFirstAsync('SELECT 1 FROM attachments'))).toBeNull();
 });
 
 test('fresh account SQLite opens recovered customers, products and original invoice numbers without a writer', async () => {
@@ -848,15 +857,16 @@ test('billing activation retains intent across loss, checks possession and rolls
     assertAccount() {}, preparePilotSession: async () => 1, assertBillingSession() {},
     async requestBillingReplacement(_, request) {
       const saved = await get('SELECT request_json FROM sync_billing_activation');
-      expect(JSON.parse(saved.request_json)).toEqual(request);
+      const { deviceKey, ...body } = request;
+      expect(JSON.parse(saved.request_json)).toEqual(body);
+      key ??= deviceKey;
+      expect(deviceKey).toBe(key);
       if (++calls === 1) throw new Error('response lost');
       return reply(calls === 2 ? { ...envelope, operationId: uuid() } : envelope);
     },
     async requestSyncRpc(_, rpc, args) {
-      expect(rpc).toBe('sync_pilot_enroll_device_proof_v1');
+      expect(rpc).toBe('sync_pilot_begin_rebind_v1');
       expect(args.p_device_generation).toBe(2);
-      key ??= args.p_key_hex;
-      expect(args.p_key_hex).toBe(key);
       return reply({ ...base, accountId, bound: calls > 3 });
     },
   };
@@ -866,7 +876,6 @@ test('billing activation retains intent across loss, checks possession and rolls
   await expect(run({ operationId: uuid() })).rejects.toThrow();
   expect(calls).toBe(1);
   await expect(run()).rejects.toThrow();
-  expect(key).toBeUndefined();
   await expect(run()).rejects.toThrow();
   expect(key).toMatch(/^[a-f0-9]{64}$/);
   await db.inWriteTransaction(tx => tx.execAsync(`CREATE TRIGGER interrupt BEFORE DELETE ON sync_business_state

@@ -194,10 +194,11 @@ test('financial terms roundtrip',async()=>{
    const account={userId:accountId,url:projectUrl,revision:1};
    const reply=value=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
    let lost;
+   let billingSessionRevision=1;
    const auth={
      assertAccount(value){expect(value).toEqual(account);},
-     async preparePilotSession(value){this.assertAccount(value);return 1;},
-     assertBillingSession(value,revision){this.assertAccount(value);expect(revision).toBe(1);},
+     async preparePilotSession(value){this.assertAccount(value);return billingSessionRevision;},
+     assertBillingSession(value,revision){this.assertAccount(value);expect(revision).toBe(billingSessionRevision);},
      async requestBillingRecoveryPreview(value,r,signal,revision){
        this.assertBillingSession(value,revision);
        return reply(runtime(`tradebase_api.preview_recovered_billing_device(
@@ -206,15 +207,20 @@ test('financial terms roundtrip',async()=>{
      async requestBillingReplacement(value,r,signal,revision){
        this.assertBillingSession(value,revision);
        expect(r.confirmedPreviousDevice).toBe(device.deviceId);
-       const result=runtime(`tradebase_api.replace_recovered_billing_device_v2(${reader},${sqlLiteral(r.operationId)},
+       const replay=(key)=>runtime(`tradebase_api.replace_recovered_billing_device_v2(${activeToken},${sqlLiteral(r.operationId)},
          ${sqlLiteral(r.businessId)},${sqlLiteral(r.deviceId)},${sqlLiteral(r.snapshotId)},${sqlLiteral(r.expectedGeneration)},
-         ${sqlLiteral(r.expectedFrontier)},${sqlLiteral(r.confirmedPreviousDevice)})`);
+         ${sqlLiteral(r.expectedFrontier)},${sqlLiteral(r.confirmedPreviousDevice)},${sqlLiteral(key)})`);
+       if(lost){
+         const mismatched=(r.deviceKey[0]==='a'?'b':'a')+r.deviceKey.slice(1);
+         expect(()=>replay(mismatched)).toThrow('Recovery proof unavailable');
+       }
+       const result=replay(r.deviceKey);
        if(!lost){lost=result;throw Error('replacement response lost');}
        return reply(result);
      },
      async requestSyncRpc(value,rpc,args){
        this.assertAccount(value);
-       expect(rpc).toBe('sync_pilot_enroll_device_proof_v1');
+       expect(['sync_pilot_begin_rebind_v1','sync_pilot_finish_rebind_v1']).toContain(rpc);
        return reply(await callRpc(rpc,args));
      },
    };
@@ -223,6 +229,10 @@ test('financial terms roundtrip',async()=>{
    const confirmation=await prepareRecoveredBillingConfirmation(auth,account,proof,signal);
    expect(await read(tx=>tx.getFirstAsync('SELECT operation_id FROM sync_billing_activation'))).toBeNull();
    await expect(confirmation.confirm(signal)).rejects.toThrow('replacement response lost');
+   query(`UPDATE auth.worker_session_tokens SET expires_at=clock_timestamp()-interval '1 second' WHERE token_hash=${reader}`);
+   activeToken=token();
+   expect(issue(activeToken,false)).toBe(accountId);
+   billingSessionRevision++;
    await localDb.detachAccountDatabase();
    await localDb.openAccountDatabase(projectUrl,accountId);
    const envelope=await resumeRecoveredBilling(auth,account,businessId,signal);

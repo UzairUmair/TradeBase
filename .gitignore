@@ -67,3 +67,6 @@ example
 __pycache__/
 .neon
 /api/worker/.wrangler/
+
+# Local verification bundles and scratch files
+.tmp/

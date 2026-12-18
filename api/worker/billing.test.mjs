@@ -69,7 +69,7 @@ test('replacement rejects mismatched receipts and missing, malformed or disconti
 });
 
 test('V2 binds operation, prior authority and snapshot around a validated V1 receipt', async () => {
-  const body = { ...input, operationId: crypto.randomUUID() };
+  const body = { ...input, operationId: crypto.randomUUID(), deviceKey: 'a'.repeat(64) };
   const envelope = { schemaVersion: 2, operationId: body.operationId, accountId: crypto.randomUUID(),
     previousDeviceId: input.confirmedPreviousDevice, previousGeneration: '2', snapshotId: input.snapshotId, receipt };
   let result = envelope;
@@ -78,7 +78,7 @@ test('V2 binds operation, prior authority and snapshot around a validated V1 rec
   } }) });
   const send = (value = body, env = { BILLING_DEVICE_REPLACEMENT_V2: 'true' }) => post(worker, value, env, token, '', 'v2');
   assert.equal((await send(body, enabled)).status, 404);
-  for (const value of [input, { ...body, operationId: null }, { ...body, accountId: envelope.accountId }]) {
+  for (const value of [input, { ...body, operationId: null }, { ...body, deviceKey: 'short' }, { ...body, accountId: envelope.accountId }]) {
     assert.equal((await send(value)).status, 400);
   }
   assert.deepEqual(await (await send()).json(), envelope);

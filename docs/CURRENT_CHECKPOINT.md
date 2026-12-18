@@ -1,5 +1,9 @@
 # Current development checkpoint
 
+## Billing receipt recovery checkpoint · 18 December 2026
+
+Production Neon billing replacement functions are present and the matching Cloudflare Worker serves production with the public replacement route disabled. Native PostgreSQL verifies the exact receipt after Firebase bearer expiry. Confirmed file references now stage downloads during workspace publication. See [deployment and acceptance evidence](CLOUD_RECOVERY_LIVE.md). General release remains gated on installed Android testing and remaining recovery cases.
+
 ## Hosted financial recovery checkpoint · 17 December 2026
 
 Production Neon now includes journal completion, financial terms and expense capture. Genuine Firebase QA verified ordinary provisioning and a six-transaction hosted golden ledger through the Worker into a fresh SQLite workspace. Billing V2 remains disabled at Worker version 78db5876 and Android Build 15 remains the latest installed verification. See the [deployment and coverage record](CLOUD_RECOVERY_LIVE.md) for exact changes, recovery points, remaining release gates and the next engineering task.

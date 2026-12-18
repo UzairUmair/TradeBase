@@ -70,7 +70,7 @@ const MASTER_COLUMNS: Record<string, { texts: string[]; numbers?: string[]; null
   warehouses: { texts: ['name', 'address', 'city', 'created_at'], nullable: ['archived_at'], flags: ['is_default'] },
   catalog_items: { texts: ['name', 'barcode', 'description', 'created_at', 'updated_at'], numbers: ['purchase_price_minor', 'retail_price_minor', 'wholesale_price_minor', 'minimum_price_minor', 'tax_rate_bps', 'low_stock_milli', 'version'], nullable: ['category_id', 'image_uri', 'archived_at'], flags: ['tracks_inventory'] },
 };
-const EVIDENCE_TABLES = new Set(['business_members']);
+const EVIDENCE_TABLES = new Set(['business_members', 'attachment_metadata']);
 type StockEffect = { quantity: bigint; value: bigint };
 type ProjectedDocument = { id: string; party: string; kind: 'invoice' | 'purchase'; warehouse: string; transactionDate: string;
   capturedAt: string; total: number; serviceNet: bigint; productNet: bigint; tax: number; stockCost: bigint; stock: Map<string, StockEffect>; walkIn: boolean };

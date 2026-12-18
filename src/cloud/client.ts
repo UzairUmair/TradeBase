@@ -620,7 +620,7 @@ export class CloudAuthClient {
   }
   async requestBillingReplacement(scope: CloudAccountScope, input: {
     operationId: string; businessId: string; deviceId: string; snapshotId: string;
-    expectedGeneration: string; expectedFrontier: string; confirmedPreviousDevice: string;
+    expectedGeneration: string; expectedFrontier: string; confirmedPreviousDevice: string; deviceKey: string;
   }, signal: AbortSignal, sessionRevision: number): Promise<Response> {
     if (!this.requireConfig().workerUrl || !Number.isSafeInteger(sessionRevision) || sessionRevision < 1) {
       throw new Error('Billing transfer requires a verified Worker session.');

@@ -23,6 +23,7 @@ export interface AcceptedAttachmentScope {
 export interface AttachmentSyncPolicy {
   /** Absent/false means disabled, including a hosted gateway without acceptance evidence. */
   attachmentsAccepted: boolean;
+  uploadsAccepted?: boolean;
   /** Recheck opt-in, account generation, gateway acceptance and device entitlement. */
   assertCurrent(): void;
   /** Only explicitly accepted attachment scopes with current business authorization. */
@@ -33,7 +34,7 @@ export interface AttachmentSyncPolicy {
   wifiOnlyAboveBytes?: number;
 }
 
-const localJson = (row: AttachmentRecord) => JSON.stringify({ id: row.id, business_id: row.business_id, entity_type: row.entity_type,
+export const localAttachmentJson = (row: AttachmentRecord) => JSON.stringify({ id: row.id, business_id: row.business_id, entity_type: row.entity_type,
   entity_id: row.entity_id, name: row.name, mime_type: row.mime_type, size_bytes: row.size_bytes, sha256: row.sha256,
   storage_key: row.storage_key, created_at: row.created_at, archived_at: null });
 
@@ -57,7 +58,7 @@ export async function captureAttachmentUpload(tx: Database, row: AttachmentRecor
   if (!account) return; // Legacy test DBs have no verified owner; never bind them to an account later.
   await tx.runAsync(`INSERT INTO attachment_sync_intents(project_url,account_id,business_id,attachment_id,direction,source_key,
     expected_sha256,size_bytes,local_metadata_json,created_at,updated_at) VALUES (?,?,?,?,'upload',?,?,?,?,?,?)`,
-  account.projectUrl, account.userId, row.business_id, row.id, row.storage_key, row.sha256, row.size_bytes, localJson(row), row.created_at, row.created_at);
+  account.projectUrl, account.userId, row.business_id, row.id, row.storage_key, row.sha256, row.size_bytes, localAttachmentJson(row), row.created_at, row.created_at);
   markCommandChanged(tx);
 }
 
@@ -139,12 +140,12 @@ export class AutomaticAttachmentSync {
       await this.assertEntity(tx, target);
       const old = await tx.getFirstAsync<AttachmentIntent>('SELECT * FROM attachment_sync_intents WHERE project_url=? AND account_id=? AND attachment_id=?', this.scope.projectUrl, this.scope.accountId, remote.id);
       if (old) {
-        if (old.business_id !== businessId || old.direction !== 'download' || old.local_metadata_json !== localJson(target) || old.remote_metadata_json !== JSON.stringify(remote)) throw new TransferError('integrity');
+        if (old.business_id !== businessId || old.direction !== 'download' || old.local_metadata_json !== localAttachmentJson(target) || old.remote_metadata_json !== JSON.stringify(remote)) throw new TransferError('integrity');
         return;
       }
       await tx.runAsync(`INSERT INTO attachment_sync_intents(project_url,account_id,business_id,attachment_id,direction,expected_sha256,size_bytes,
         local_metadata_json,remote_metadata_json,created_at,updated_at) VALUES (?,?,?,?,'download',?,?,?,?,?,?)`,
-      this.scope.projectUrl, this.scope.accountId, businessId, remote.id, remote.expected_sha256, remote.size_bytes, localJson(target), JSON.stringify(remote), now, now);
+      this.scope.projectUrl, this.scope.accountId, businessId, remote.id, remote.expected_sha256, remote.size_bytes, localAttachmentJson(target), JSON.stringify(remote), now, now);
       markCommandChanged(tx);
     });
   }
@@ -182,7 +183,8 @@ export class AutomaticAttachmentSync {
     const schedule = (at: number) => { nextAt = nextAt === null ? at : Math.min(nextAt, at); };
     for (const row of rows) {
       this.check();
-      if (!grants.some(grant => grant.businessId === row.business_id)) continue;
+      if ((row.direction === 'upload' && this.options.policy.uploadsAccepted === false) ||
+        !grants.some(grant => grant.businessId === row.business_id)) continue;
       const threshold = this.options.policy.wifiOnlyAboveBytes;
       if (!network.wifi && threshold !== undefined && row.size_bytes >= Math.max(0, threshold)) continue;
       if (row.next_retry_at > now) { schedule(row.next_retry_at); continue; }
@@ -192,7 +194,7 @@ export class AutomaticAttachmentSync {
         const grant = await this.grant(row.business_id);
         if (row.direction === 'upload') {
           const source = await inReadTransaction(tx => tx.getFirstAsync<AttachmentRecord>('SELECT * FROM attachments WHERE business_id=? AND id=?', row.business_id, row.attachment_id)); this.check();
-          if (!source || localJson(source) !== row.local_metadata_json) throw new TransferError('integrity');
+          if (!source || localAttachmentJson(source) !== row.local_metadata_json) throw new TransferError('integrity');
           if (source.archived_at) { await this.state(row, 'archived', null, 0); continue; }
           if (!row.remote_metadata_json) {
             const entity = await this.options.policy.resolveEntity(source, grant); this.check();
@@ -211,7 +213,7 @@ export class AutomaticAttachmentSync {
         await this.transaction(async tx => {
           if (row.direction === 'download') {
             const existing = await tx.getFirstAsync<AttachmentRecord>('SELECT * FROM attachments WHERE id=?', target.id);
-            if (existing && (existing.archived_at || localJson(existing) !== row.local_metadata_json)) throw new TransferError('integrity');
+            if (existing && (existing.archived_at || localAttachmentJson(existing) !== row.local_metadata_json)) throw new TransferError('integrity');
             if (!await fitsAttachmentQuota(tx, target.id, target.storage_key, target.size_bytes)) throw new TransferError('integrity');
           }
           await tx.runAsync(`UPDATE attachment_sync_intents SET status='transferring',failure=NULL,next_retry_at=0,attempt_count=?,updated_at=?
@@ -225,7 +227,7 @@ export class AutomaticAttachmentSync {
             'SELECT * FROM attachments WHERE business_id=? AND id=?', row.business_id, row.attachment_id); });
           this.check();
           if (current?.archived_at) throw new TransferError('permission');
-          if (current && localJson(current) !== row.local_metadata_json) throw new TransferError('integrity');
+          if (current && localAttachmentJson(current) !== row.local_metadata_json) throw new TransferError('integrity');
           if (!current && row.direction === 'upload') throw new TransferError('integrity');
           return currentGrant;
         };
@@ -274,7 +276,7 @@ export class AutomaticAttachmentSync {
         await this.transaction(async tx => {
           const current = await tx.getFirstAsync<AttachmentRecord>('SELECT * FROM attachments WHERE business_id=? AND id=?', row.business_id, row.attachment_id);
           if (current?.archived_at) throw new TransferError('permission');
-          if (current && localJson(current) !== row.local_metadata_json) throw new TransferError('integrity');
+          if (current && localAttachmentJson(current) !== row.local_metadata_json) throw new TransferError('integrity');
           if (!current) {
             if (row.direction !== 'download') throw new TransferError('integrity');
             await this.assertEntity(tx, target);

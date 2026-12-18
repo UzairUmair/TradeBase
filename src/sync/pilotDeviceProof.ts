@@ -30,6 +30,39 @@ async function sign(key: string, message: string) {
   } finally { inner.fill(0); outer.fill(0); }
 }
 
+async function loadDeviceKey(scope: SyncScope, device: Device, enroll: boolean, check: () => void) {
+  const { accountId, projectUrl } = scope;
+  const { businessId, deviceId, generation } = device;
+  if (Platform.OS === 'web' || !Number.isSafeInteger(generation) || generation < 1 || ![accountId, businessId, deviceId].every(id => uuid.test(id))) {
+    throw new SyncFailure('authorization');
+  }
+  const storageId = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,
+    JSON.stringify([projectUrl, accountId, businessId, deviceId, generation]));
+  check();
+  const storageKey = `tradebase.pilot-proof.v1.${storageId}`;
+  let key = await SecureStore.getItemAsync(storageKey, options);
+  check();
+  if (enroll && key === null) {
+    key = hex(await Crypto.getRandomBytesAsync(32));
+    check();
+    // Keep the same key if the server accepts enrollment and its response is lost.
+    await SecureStore.setItemAsync(storageKey, key, options);
+    check();
+  }
+  if (!key || !hex32.test(key)) throw new SyncFailure('authorization');
+  return key;
+}
+
+/** Store possession before any request that can commit a billing transfer. */
+export function prepareBillingDeviceKey(scope: SyncScope, device: Device, check: () => void) {
+  const result = tail.then(() => {
+    check();
+    return loadDeviceKey(scope, device, true, check);
+  });
+  tail = result.catch(() => undefined);
+  return result;
+}
+
 export function createPilotDeviceProof(
   scope: SyncScope,
   request: (rpc: PilotProofRpc, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>,
@@ -42,25 +75,9 @@ export function createPilotDeviceProof(
     };
     const result = tail.then(async () => {
       check();
-      const { accountId, projectUrl } = scope;
+      const { accountId } = scope;
       const { businessId, deviceId, generation } = device;
-      if (Platform.OS === 'web' || !Number.isSafeInteger(generation) || generation < 1 || ![accountId, businessId, deviceId].every(id => uuid.test(id))) {
-        throw new SyncFailure('authorization');
-      }
-      const storageId = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,
-        JSON.stringify([projectUrl, accountId, businessId, deviceId, generation]));
-      check();
-      const storageKey = `tradebase.pilot-proof.v1.${storageId}`;
-      let key = await SecureStore.getItemAsync(storageKey, options);
-      check();
-      if (enroll && key === null) {
-        key = hex(await Crypto.getRandomBytesAsync(32));
-        check();
-        // Keep the same key if the server accepts enrollment and its response is lost.
-        await SecureStore.setItemAsync(storageKey, key, options);
-        check();
-      }
-      if (!key || !hex32.test(key)) throw new SyncFailure('authorization');
+      const key = await loadDeviceKey(scope, device, enroll, check);
       const args = { p_business_id: businessId, p_device_id: deviceId, p_device_generation: generation };
       const reply = (value: unknown) => {
         check();

@@ -5,6 +5,7 @@ import { newUuid } from '@/database/ids';
 import { canonicalJson } from './canonical';
 import { scopedDownloadWrite } from './download';
 import { createProductionDelivery, readReceipt } from './productionDelivery';
+import { prepareBillingDeviceKey } from './pilotDeviceProof';
 import { assertRecoveredProjectionReady } from './recoveryReadiness';
 import { SyncFailure } from './types';
 
@@ -110,7 +111,9 @@ export async function activateRecoveredBilling(auth: CloudAuthClient, accountSco
   });
   if (completed) return completed;
   current();
-  const response = await auth.requestBillingReplacement(account, request, signal, revision);
+  const target = { businessId, deviceId, generation: next };
+  const deviceKey = await prepareBillingDeviceKey(scope, target, current);
+  const response = await auth.requestBillingReplacement(account, { ...request, deviceKey }, signal, revision);
   current();
   if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     await response.body?.cancel();
@@ -119,8 +122,7 @@ export async function activateRecoveredBilling(auth: CloudAuthClient, accountSco
   const envelope = validateBillingRecoveryReceiptV2(intent, await readReceipt(response.body, signal, current, 8192));
   const delivery = createProductionDelivery({ auth, account, acceptedBusinesses: [businessId] });
   current();
-  // Enrollment compares the device-only key even on a retry in an already-bound session.
-  await delivery.verifyDeviceProof({ businessId, deviceId, generation: next }, true, signal);
+  await delivery.verifyDeviceProof(target, false, signal);
   return write(async tx => {
     const saved = await load(tx);
     if (saved) {
