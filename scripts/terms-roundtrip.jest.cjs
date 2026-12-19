@@ -131,6 +131,18 @@ test('financial terms roundtrip',async()=>{
  const payment={businessId,transactionDate:base.transactionDate,direction:'in',partyId:customerId,financialAccountId:cash.id,amountMinor:50,method:'card',allocations:[{documentId:invoice.id,amountMinor:50}]};
  const cardId=randomUUID();
  await postPayment({...payment,operationId:cardId});
+  if(replacement){
+    const {createWarehouse}=require('../src/services/warehouseService');
+    const {postStockChange}=require('../src/services/stockService');
+    const warehouse=await read(tx=>tx.getFirstAsync('SELECT id FROM warehouses WHERE business_id=? AND is_default=1',businessId));
+    const item=await createOrUpdateCatalogItem(businessId,{itemType:'product',name:'Synthetic stocked item',unitId:unit.id,tracksInventory:true,retailPriceMinor:200});
+    const destination=await createWarehouse({businessId,transactionDate:base.transactionDate,operationId:randomUUID(),name:'Synthetic second warehouse'});
+    const movement={businessId,transactionDate:base.transactionDate,catalogItemId:item,warehouseId:warehouse.id};
+    await postStockChange({...movement,operationId:randomUUID(),mode:'adjust',quantityMilli:10000,unitCostMinor:100,note:'Synthetic found stock',reason:'found'});
+    await postStockChange({...movement,operationId:randomUUID(),mode:'adjust',quantityMilli:-2000,note:'Synthetic adjustment',reason:'damaged'});
+    await postStockChange({...movement,operationId:randomUUID(),mode:'transfer',quantityMilli:5000,destinationWarehouseId:destination.id,note:'Synthetic transfer'});
+    await postStockChange({...movement,operationId:randomUUID(),mode:'reconcile',quantityMilli:4000,unitCostMinor:100,note:'Synthetic stock count'});
+  }
  const expenseOp=randomUUID();
  const { postExpense } = require('../src/services/expenseService');
  const { createOrUpdateCategory } = require('../src/services/masterDataService');
@@ -183,6 +195,10 @@ test('financial terms roundtrip',async()=>{
    id:receipts.get(expenseOp).result.id,expense_number:expense.number,title:'Synthetic stationery',payee:'Synthetic payee',
    description:'Synthetic expense note',amount_minor:25,category_id:receipts.get(expenseOp).effects.find(e=>e.role==='document').values.expense_details.category_id,
  });
+ if(replacement){
+   expect(await read(tx=>tx.getAllAsync('SELECT quantity_milli,inventory_value_minor FROM stock_balances WHERE business_id=? ORDER BY quantity_milli',businessId)))
+     .toEqual([{quantity_milli:4000,inventory_value_minor:400},{quantity_milli:5000,inventory_value_minor:500}]);
+ }
  const resolve=(type,id)=>createProductionPersistence().resolve(scope,type,id);
  const references=[['invoice',recovered.id],['customer',recovered.customer_id],['financial_account',card.financial_account_id]];
  for(const [type,id] of references) expect(await resolve(type,id)).toBe(id);
