@@ -5,6 +5,31 @@ import { SyncFailure } from './types';
 
 /** SQLite-side facts consumed by the production adapter. Prepared requests are
  * immutable so a response-loss retry cannot change command bytes or bindings. */
+export function resolveConfirmedEntity(
+  row: Pick<Parameters<ProductionAdapterOptions['resolve']>[0], 'projectUrl' | 'accountId' | 'businessId'>,
+  entityType: string, localId: string,
+): Promise<string> {
+  return inReadTransaction(async tx => {
+    const params = [row.projectUrl, row.accountId, row.businessId, entityType] as const;
+    const saved = await tx.getFirstAsync<{ cloud_entity_id: string }>(
+      `SELECT cloud_entity_id FROM sync_entity_mappings WHERE project_url=? AND account_id=? AND business_id=? AND entity_type=? AND local_entity_id=?`,
+      ...params, localId);
+    const recovered = await tx.getFirstAsync<{ entity_id: string; alias: string | null }>(
+      `SELECT r.entity_id, m.local_entity_id AS alias FROM sync_recovered_identities r
+       LEFT JOIN sync_entity_mappings m ON m.project_url=r.project_url AND m.account_id=r.account_id
+         AND m.business_id=r.business_id AND m.entity_type=r.entity_type AND m.cloud_entity_id=r.entity_id
+       WHERE r.project_url=? AND r.account_id=? AND r.business_id=? AND r.entity_type=? AND r.entity_id IN (?,?)`,
+      ...params, localId, saved?.cloud_entity_id ?? localId);
+    if (recovered) {
+      if (recovered.entity_id !== localId || (recovered.alias !== null && recovered.alias !== localId) ||
+        (saved && saved.cloud_entity_id !== recovered.entity_id)) throw new SyncFailure('integrity');
+      return recovered.entity_id;
+    }
+    if (!saved?.cloud_entity_id) throw new SyncFailure('unsupported', 0, { missingMapping: { entityType, localId } });
+    return saved.cloud_entity_id;
+  });
+}
+
 export function createProductionPersistence(): Pick<ProductionAdapterOptions,
   'device' | 'evidence' | 'descendants' | 'resolve' | 'confirmedDocumentPreferencesReceipt' | 'loadPrepared' | 'savePrepared'> {
   return {
@@ -37,24 +62,7 @@ export function createProductionPersistence(): Pick<ProductionAdapterOptions,
       }
       return result;
     }),
-    resolve: (row, entityType, localId) => inReadTransaction(async tx => {
-      const saved = await tx.getFirstAsync<{ cloud_entity_id: string }>(
-        `SELECT cloud_entity_id FROM sync_entity_mappings WHERE project_url=? AND account_id=? AND business_id=? AND entity_type=? AND local_entity_id=?`,
-        row.projectUrl, row.accountId, row.businessId, entityType, localId);
-      const recovered = await tx.getFirstAsync<{ entity_id: string; alias: string | null }>(
-        `SELECT r.entity_id, m.local_entity_id AS alias FROM sync_recovered_identities r
-         LEFT JOIN sync_entity_mappings m ON m.project_url=r.project_url AND m.account_id=r.account_id
-           AND m.business_id=r.business_id AND m.entity_type=r.entity_type AND m.cloud_entity_id=r.entity_id
-         WHERE r.project_url=? AND r.account_id=? AND r.business_id=? AND r.entity_type=? AND r.entity_id IN (?,?)`,
-        row.projectUrl, row.accountId, row.businessId, entityType, localId, saved?.cloud_entity_id ?? localId);
-      if (recovered) {
-        if (recovered.entity_id !== localId || (recovered.alias !== null && recovered.alias !== localId) ||
-          (saved && saved.cloud_entity_id !== recovered.entity_id)) throw new SyncFailure('integrity');
-        return recovered.entity_id;
-      }
-      if (!saved?.cloud_entity_id) throw new SyncFailure('unsupported', 0, { missingMapping: { entityType, localId } });
-      return saved.cloud_entity_id;
-    }),
+    resolve: resolveConfirmedEntity,
     confirmedDocumentPreferencesReceipt: (row, operationId) => inReadTransaction(async tx => {
       const saved = await tx.getFirstAsync<{
         command_type: string; payload_hash: string; server_commit_reference: string; server_receipt_json: string;

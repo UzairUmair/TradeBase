@@ -16,7 +16,9 @@ import { findPilotEnrollmentCandidates, prepareInitialPilot } from './pilotProvi
 import { cloudAuth } from '@/cloud/runtime';
 import { resumeOnlineAccount } from '@/services/accountCoordinator';
 import { AutomaticAttachmentSync } from './attachments';
-import { TransferError } from '@/cloud/attachments/types';
+import { TransferError, type EntityType } from '@/cloud/attachments/types';
+import type { AttachmentEntity } from '@/services/attachmentValidation';
+import { resolveConfirmedEntity } from './productionPersistence';
 import { createAttachmentTransport } from '@/cloud/attachments/authTransport';
 import { subscribeInvoiceDefaultWake } from '@/services/invoiceDefaultStore';
 import { createInvoiceTemplateSync } from './invoiceTemplateSync';
@@ -24,6 +26,11 @@ import { createInvoiceTemplateSync } from './invoiceTemplateSync';
 let stopRuntime: (() => void) | null = null;
 let wakeRuntime: (() => void) | null = null;
 export function requestAutomaticSyncCheck() { wakeRuntime?.(); }
+
+const attachmentEntityTypes: Record<AttachmentEntity, EntityType> = {
+  business: 'businesses', customer: 'customers', supplier: 'suppliers', catalog_item: 'catalog_items',
+  invoice: 'financial_documents', purchase: 'financial_documents', expense: 'financial_documents', payment: 'payments',
+};
 
 export function startAutomaticSync(): () => void {
   stopRuntime?.();
@@ -105,11 +112,30 @@ export function startAutomaticSync(): () => void {
         };
         const request = createAttachmentTransport(cloudAuth, binding);
         attachments = new AutomaticAttachmentSync({ scope, request,
-          policy: { attachmentsAccepted: true, uploadsAccepted: false, assertCurrent,
-            eligibleScopes: async () => useAccountSessionStore.getState().businesses
-              .filter(row => row.localAvailable && !row.archivedAt)
-              .map(row => ({ businessId: row.id, cloudBusinessId: row.id })),
-            resolveEntity: async () => null, network: async () => ({ online: connected === true, wifi: false }) } });
+          policy: { attachmentsAccepted: true, uploadsAccepted: true, assertCurrent,
+            eligibleScopes: async () => {
+              const devices = await readDevices();
+              const accepted = new Set(pilot?.acceptedBusinesses());
+              return useAccountSessionStore.getState().businesses
+                .filter(row => row.localAvailable && !row.archivedAt)
+                .map(row => {
+                  const device = devices.find(device => device.businessId === row.id && device.initialized && accepted.has(row.id));
+                  return { businessId: row.id, cloudBusinessId: row.id,
+                    device: device && { id: device.deviceId, generation: device.generation } };
+                });
+            },
+            resolveEntity: async (file, grant) => {
+              if (!grant.device) return null;
+              try {
+                const entityId = file.entity_type === 'business' && file.entity_id === grant.businessId
+                  ? grant.cloudBusinessId
+                  : await resolveConfirmedEntity({ ...scope, businessId: grant.businessId }, file.entity_type, file.entity_id);
+                return { entityType: attachmentEntityTypes[file.entity_type], entityId };
+              } catch (error) {
+                if (error instanceof SyncFailure && error.code === 'unsupported') return null;
+                throw error;
+              }
+            }, network: async () => ({ online: connected === true, wifi: false }) } });
       }
     }
     let attachmentRetry: number | null = null;

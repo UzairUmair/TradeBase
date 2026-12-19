@@ -5,7 +5,7 @@ export default {
   previewInvoice: 'انوائس دیکھیں اور ایکسپورٹ کریں', cloudHistoryReadOnly: 'صرف ریکارڈ دیکھ سکتے ہیں۔ بلنگ کے لیے منظور شدہ فون استعمال کریں۔',
   cloudHistoryUnavailable: 'کلاؤڈ ریکارڈ نہیں کھل سکے۔ انٹرنیٹ سے جڑ کر دوبارہ کوشش کریں۔',
   restoringCloudHistory: 'کاروباری ریکارڈ بحال ہو رہے ہیں…',
-  cloudHistorySections: { customers: 'گاہک', catalog_items: 'مصنوعات اور خدمات', financial_documents: 'انوائسز', purchases: 'خریداری', payments: 'ادائیگیاں', stock_balances: 'اسٹاک' },
+  cloudHistorySections: { customers: 'گاہک', catalog_items: 'مصنوعات اور خدمات', financial_documents: 'انوائسز', purchases: 'خریداری', payments: 'ادائیگیاں', stock_balances: 'اسٹاک', returns: 'واپسیاں', corrections: 'درستگیاں' },
   cloudHistoryStockQuantity: 'موجودہ مقدار: {{quantity}}',
   cloudHistoryInvoiceCancelled: 'منسوخ شدہ انوائس',
   cloudHistoryEmpty: 'دکھانے کے لیے کوئی تصدیق شدہ ریکارڈ نہیں ہے۔',

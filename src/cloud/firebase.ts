@@ -108,7 +108,14 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
   private async exchangeInteractive(revision: number) {
     authDiagnostic({ stage: 'canonical_identity', state: 'started' });
     try {
-      const session = await this.exchange(revision);
+      let session;
+      try {
+        session = await this.exchange(revision);
+      } catch (error) {
+        this.check(revision);
+        if (!(error instanceof AuthError) || (error.status !== 0 && error.status < 500)) throw error;
+        session = await this.exchange(revision);
+      }
       authDiagnostic({ stage: 'canonical_identity', state: 'succeeded' });
       return session;
     } catch (error) {

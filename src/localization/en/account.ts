@@ -5,7 +5,7 @@ export default {
   previewInvoice: 'Preview and export invoice', cloudHistoryReadOnly: 'View only. Use an approved phone for billing.',
   cloudHistoryUnavailable: 'Cloud history could not be opened. Reconnect and try again.',
   restoringCloudHistory: 'Restoring business history…',
-  cloudHistorySections: { customers: 'Customers', catalog_items: 'Products and services', financial_documents: 'Invoices', purchases: 'Purchases', payments: 'Payments', stock_balances: 'Stock' },
+  cloudHistorySections: { customers: 'Customers', catalog_items: 'Products and services', financial_documents: 'Invoices', purchases: 'Purchases', payments: 'Payments', stock_balances: 'Stock', returns: 'Returns', corrections: 'Corrections' },
   cloudHistoryStockQuantity: 'Quantity on hand: {{quantity}}',
   cloudHistoryInvoiceCancelled: 'Cancelled invoice',
   cloudHistoryEmpty: 'No confirmed records to show.',

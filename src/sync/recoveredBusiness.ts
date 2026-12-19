@@ -15,7 +15,7 @@ import { canonicalJson } from './canonical';
 
 type PublishedScope = Parameters<typeof assertRecoveredProjectionReady>[1];
 
-export const recoveredSections = ['customers', 'catalog_items', 'financial_documents', 'purchases', 'payments', 'stock_balances'] as const;
+export const recoveredSections = ['customers', 'catalog_items', 'financial_documents', 'purchases', 'payments', 'stock_balances', 'returns', 'corrections'] as const;
 export type RecoveredSection = typeof recoveredSections[number];
 type RecoveredRow = { id: string; label: string; detail: string | null; amount: number | null; quantityMilli?: number; cancelled?: 0 | 1 };
 const historyViews = {
@@ -24,7 +24,9 @@ const historyViews = {
   financial_documents: { table: 'financial_documents', kind: 'invoice', label: '$.document_number', detail: '$.transaction_date', amount: '$.total_minor' },
   purchases: { table: 'financial_documents', kind: 'purchase', label: '$.document_number', detail: '$.transaction_date', amount: '$.total_minor' },
   payments: { table: 'payments', kind: null, label: '$.document_number', detail: '$.transaction_date', amount: '$.amount_minor' },
-} satisfies Record<Exclude<RecoveredSection, 'stock_balances'>, { table: string; kind: string | null; label: string; detail: string; amount: string }>;
+  returns: { table: 'financial_documents', kind: ['sales_return', 'purchase_return'], label: '$.document_number', detail: '$.transaction_date', amount: '$.total_minor' },
+  corrections: { table: 'financial_corrections', kind: null, label: '$.reason', detail: '$.created_at', amount: '$.unused' },
+} satisfies Record<Exclude<RecoveredSection, 'stock_balances'>, { table: string; kind: string | string[] | null; label: string; detail: string; amount: string }>;
 const PAGE_SIZE = 50;
 const active = new Map<string, Promise<void>>();
 
@@ -260,6 +262,9 @@ export async function readRecoveredBusiness(businessId: string, section: Recover
   return inReadTransaction(async tx => {
     access.check();
     const view = section === 'stock_balances' ? null : historyViews[section];
+    const kind = view?.kind;
+    const firstKind = typeof kind === 'string' ? kind : kind?.[0] ?? null;
+    const secondKind = Array.isArray(kind) ? kind[1] : null;
     const items = view ? await tx.getAllAsync<RecoveredRow>(`
       SELECT json_extract(s.row_json,'$.id') AS id,
         json_extract(s.row_json,?) AS label, json_extract(s.row_json,?) AS detail,
@@ -271,8 +276,9 @@ export async function readRecoveredBusiness(businessId: string, section: Recover
       FROM sync_server_records s
       WHERE s.project_url=? AND s.account_id=? AND s.business_id=? AND s.table_name=?
         AND json_extract(s.row_json,'$.id') > ? AND json_extract(s.row_json,'$.archived_at') IS NULL
-        AND (? IS NULL OR json_extract(s.row_json,'$.kind')=?)
-      ORDER BY id LIMIT ?`, view.label, view.detail, view.amount, view.kind ?? '', ...access.params, view.table, after, view.kind, view.kind, PAGE_SIZE + 1)
+        AND (? IS NULL OR json_extract(s.row_json,'$.kind') IN (?,?))
+      ORDER BY id LIMIT ?`, view.label, view.detail, view.amount, firstKind, ...access.params, view.table, after,
+    firstKind, firstKind, secondKind, PAGE_SIZE + 1)
       : await tx.getAllAsync<RecoveredRow>(`
       SELECT s.record_key AS id, json_extract(c.row_json,'$.name') AS label,
         json_extract(w.row_json,'$.name') AS detail, json_extract(s.row_json,'$.inventory_value_minor') AS amount,

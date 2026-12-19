@@ -190,6 +190,60 @@ test('financial document shapes and unsupported operations remain staged and can
   expect(await read(tx => tx.getFirstAsync('SELECT COUNT(*) AS n FROM sync_server_records'))).toMatchObject({ n: 8 });
 });
 
+test('stock recovery checks valued opening and adjustment journals and both transfer legs', async () => {
+  const { changes } = capitalSnapshot();
+  const business_id = scope.businessId, product = uuid(), unit = uuid(), origin = uuid(), destination = uuid();
+  const opening = uuid(), adjustment = uuid(), transfer = uuid();
+  const rows = [
+    ...changes,
+    ['ledger_accounts', { business_id, key: 'inventory' }],
+    ['ledger_accounts', { business_id, key: 'inventory_losses' }],
+    ['units', { id: unit, business_id, name: 'Each', short_name: 'ea', archived_at: null }],
+    ...[[origin, 'Main'], [destination, 'Remote']].map(([id, name]) => ['warehouses',
+      { id, business_id, name, address: '', city: '', created_at: now, archived_at: null, is_default: id === origin }]),
+    ['catalog_items', { id: product, business_id, unit_id: unit, kind: 'product', name: 'Stock item', sku: 'INV', barcode: '',
+      description: '', category_id: null, image_uri: null, archived_at: null, created_at: now, updated_at: now,
+      purchase_price_minor: 0, retail_price_minor: 600, wholesale_price_minor: 0, minimum_price_minor: 0, tax_rate_bps: 0,
+      low_stock_milli: 0, version: 1, tracks_inventory: true }],
+  ];
+  const movement = (operation_id, command, warehouse_id, quantity_delta_milli, value_delta_minor) => ['stock_movements',
+    { id: uuid(), business_id, operation_id, catalog_item_id: product, warehouse_id, transaction_date: '2026-12-08',
+      quantity_delta_milli, value_delta_minor, stock_recovery_v1: { command, created_at: now, item_id: product,
+        warehouse_id: origin, destination_id: command === 'stock_transfer' ? destination : null, reason: 'Synthetic stock evidence' } }];
+  const inbound = movement(transfer, 'stock_transfer', destination, 3000, 1500);
+  rows.push(movement(opening, 'opening_stock', origin, 10000, 5000), movement(adjustment, 'stock_adjust', origin, -2000, -1000),
+    movement(transfer, 'stock_transfer', origin, -3000, -1500), inbound,
+    ['stock_balances', { business_id, catalog_item_id: product, warehouse_id: origin, quantity_milli: 5000, inventory_value_minor: 2500 }],
+    ['stock_balances', { business_id, catalog_item_id: product, warehouse_id: destination, quantity_milli: 3000, inventory_value_minor: 1500 }]);
+  for (const [operation, command, number, journalLines] of [
+    [opening, 'opening_stock', 'JRN-000010', [['inventory', 5000, 0], ['owner_equity', 0, 5000]]],
+    [adjustment, 'stock_adjust', 'JRN-000011', [['inventory', 0, 1000], ['inventory_losses', 1000, 0]]],
+  ]) {
+    const journal_entry_id = uuid();
+    rows.push(['journal_entries', { id: journal_entry_id, business_id, operation_id: operation, transaction_date: '2026-12-08',
+      source_type: command, state: 'posted', reversal_of_id: null, entry_number: number, created_at: now }]);
+    for (const [account_key, debit_minor, credit_minor] of journalLines) rows.push(['journal_lines', { id: uuid(), business_id,
+      journal_entry_id, account_key, financial_account_id: null, party_type: null, party_id: null, debit_minor, credit_minor }]);
+  }
+  const { planProjection } = require('../recovery');
+  const staged = () => nativeRecords(rows).map(({ row, table, key }) => ({
+    table_name: table, row_json: JSON.stringify(row), record_key: JSON.stringify(key), revision: '10',
+  }));
+  inbound[1].value_delta_minor = 1499;
+  expect(() => planProjection(scope, staged())).toThrow('stock_transfer_projection_mismatch');
+  inbound[1].value_delta_minor = 1500;
+  const fixture = snapshotTransport(nativeRecords(rows));
+  const run = () => fixture.deliver().recoverBusinessSnapshot(scope, new AbortController().signal);
+  expect(await run()).toMatchObject({ state: 'projection_checked', recovery: { projected: true } });
+  expect(await read(tx => tx.getAllAsync('SELECT movement_type,value_delta_minor FROM stock_movements ORDER BY movement_type'))).toEqual([
+    { movement_type: 'adjustment_out', value_delta_minor: -1000 },
+    { movement_type: 'opening', value_delta_minor: 5000 },
+    { movement_type: 'transfer_in', value_delta_minor: 1500 },
+    { movement_type: 'transfer_out', value_delta_minor: -1500 },
+  ]);
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
+});
+
 test.each([
   { walkIn: false, untracked: false },
   { walkIn: true, untracked: false },
@@ -541,11 +595,14 @@ test('fresh account SQLite opens recovered customers, products and original invo
   const payment = { id: uuid(), business_id: businessId, document_number: 'REC-000004', transaction_date: '2026-12-08', amount_minor: 2500 };
   const warehouse = { id: uuid(), business_id: businessId, name: 'Main warehouse' };
   const stock = { business_id: businessId, catalog_item_id: product.id, warehouse_id: warehouse.id, quantity_milli: 2600, inventory_value_minor: 2000 };
-  const cancellation = { id: uuid(), business_id: businessId, original_type: 'invoice', original_id: invoice.id, correction_type: 'cancellation' };
+  const cancellation = { id: uuid(), business_id: businessId, original_type: 'invoice', original_id: invoice.id,
+    correction_type: 'cancellation', reason: 'Duplicate order', created_at: now };
+  const salesReturn = { ...invoice, id: uuid(), kind: 'sales_return', document_number: 'RET-000017', original_id: invoice.id };
   const fixture = snapshotTransport(nativeRecords([
     capitalSnapshot().changes[0], ['customers', customer], ['catalog_items', product], ['financial_documents', invoice],
     ['financial_documents', purchase], ['payments', payment], ['warehouses', warehouse], ['stock_balances', stock], ['financial_corrections', cancellation], ['financial_document_items', line],
-  ]), [2, 10]);
+    ['financial_documents', salesReturn],
+  ]), [2, 11]);
   mockRecoverySession.getState.mockReturnValue({ user: { id: scope.accountId }, businesses: [{ id: businessId, localAvailable: false }] });
   mockCloudAuth.captureAccount.mockReturnValue({ userId: scope.accountId, url: scope.projectUrl });
   mockCloudAuth.preparePilotSession.mockResolvedValue(1);
@@ -593,6 +650,12 @@ test('fresh account SQLite opens recovered customers, products and original invo
   expect(exported.balance).toBeUndefined();
   expect((await readRecoveredBusiness(businessId, 'purchases')).rows[0]).toMatchObject({ id: purchase.id, label: purchase.document_number, amount: purchase.total_minor });
   expect((await readRecoveredBusiness(businessId, 'payments')).rows[0]).toMatchObject({ id: payment.id, label: payment.document_number, amount: payment.amount_minor });
+  expect((await readRecoveredBusiness(businessId, 'returns')).rows).toEqual([expect.objectContaining({
+    id: salesReturn.id, label: salesReturn.document_number, amount: salesReturn.total_minor,
+  })]);
+  expect((await readRecoveredBusiness(businessId, 'corrections')).rows).toEqual([expect.objectContaining({
+    id: cancellation.id, label: cancellation.reason, detail: cancellation.created_at,
+  })]);
   expect((await readRecoveredBusiness(businessId, 'stock_balances')).rows[0]).toMatchObject({ label: product.name, detail: warehouse.name, quantityMilli: 2600, amount: 2000 });
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_outbox'))).toEqual([]);
   expect(await read(tx => tx.getAllAsync('SELECT * FROM sync_device_authority'))).toEqual([]);

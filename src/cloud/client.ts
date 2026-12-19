@@ -201,7 +201,14 @@ export class CloudAuthClient {
     const data = record(result);
     this.check(generation);
     if (signup && !data.access_token && (typeof data.id === 'string' || (data.user && typeof data.user === 'object'))) return 'confirmation-required';
-    try { await this.accept(data, generation); }
+    try {
+      try { await this.accept(data, generation); }
+      catch (error) {
+        this.check(generation);
+        if (!this.external || !(error instanceof AuthError) || (error.status !== 0 && error.status < 500)) throw error;
+        await this.accept(data, generation);
+      }
+    }
     catch (error) {
       if (!this.external) throw error;
       this.check(generation);

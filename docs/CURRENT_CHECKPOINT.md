@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Build 18 recovery candidate
+
+The production recovery snapshot adds immutable operation evidence to authorized inventory rows. The client checks opening stock, adjustments, counts, paired warehouse transfers and their financial effects before publishing a writable candidate. Returns and corrections now appear in Cloud History. Full writable projection of return and correction effects and legacy records without authoritative evidence still require coverage.
+
+The attachment scheduler now uploads new managed files from a verified billing device after confirming their parent records. Firebase sign-in retries one transient cloud session failure during the exchange or account lookup. Native and hosted acceptance is recorded separately below.
+
 ## Build 17 recovery verification
 
 Billing transfer can renew published snapshot evidence after the original reader session expires. The replacement snapshot must match the saved records and frontier. A single SQLite transaction validates the previous gated workspace, replaces scoped recovery evidence, and validates it again. Local financial rows, attachment download intents, and billing activation history remain intact. If newer cloud records differ, the app keeps the workspace available and shows why billing transfer needs reconciliation.

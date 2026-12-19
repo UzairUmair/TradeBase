@@ -354,3 +354,23 @@ test('Cloud client rejects a backend session whose user differs from the bridge 
   await expect(client.authenticate('synthetic@example.invalid', 'password')).rejects.toMatchObject({ issue: 'accountSetupFailed', diagnosticCode: 'canonical_session_rejected' });
   expect(client.getStatus().user).toBeNull();
 });
+
+test('one temporary bridge and account verification failure recover without restarting sign-in', async () => {
+  const h = fixture();
+  const send = h.transport.getMockImplementation()!;
+  let exchanges = 0;
+  h.transport.mockImplementation((url, init) => {
+    if (url.endsWith('/firebase-session') && ++exchanges === 1) return Promise.resolve(reply({}, 503));
+    return send(url, init);
+  });
+  const backend = jest.fn<ReturnType<CloudTransport>, Parameters<CloudTransport>>()
+    .mockRejectedValueOnce(new Error('temporary connection interruption'))
+    .mockResolvedValueOnce(reply({ id: canonical }));
+  const client = new CloudAuthClient({ enabled: true, url: config.supabaseUrl, key: config.supabaseKey },
+    memoryStorage(), backend, undefined, undefined, h.provider);
+  await client.optIn();
+  await expect(client.authenticate('synthetic@example.invalid', 'password')).resolves.toBe('signed-in');
+  expect(exchanges).toBe(2);
+  expect(backend).toHaveBeenCalledTimes(2);
+  expect(h.transport.mock.calls.filter(([url]) => url.includes('signInWithPassword'))).toHaveLength(1);
+});

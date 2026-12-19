@@ -185,6 +185,8 @@ export class AutomaticAttachmentSync {
       this.check();
       if ((row.direction === 'upload' && this.options.policy.uploadsAccepted === false) ||
         !grants.some(grant => grant.businessId === row.business_id)) continue;
+      if (row.direction === 'upload' && this.options.policy.uploadsAccepted === true &&
+        !grants.some(grant => grant.businessId === row.business_id && grant.device)) continue;
       const threshold = this.options.policy.wifiOnlyAboveBytes;
       if (!network.wifi && threshold !== undefined && row.size_bytes >= Math.max(0, threshold)) continue;
       if (row.next_retry_at > now) { schedule(row.next_retry_at); continue; }
@@ -223,6 +225,9 @@ export class AutomaticAttachmentSync {
         row.attempt_count++;
         const guard = async () => {
           const currentGrant = await this.grant(row.business_id, remote.business_id);
+          if (row.direction === 'upload' && this.options.policy.uploadsAccepted === true &&
+            (!grant.device || currentGrant.device?.id !== grant.device.id ||
+              currentGrant.device.generation !== grant.device.generation)) throw new TransferError('permission');
           const current = await inReadTransaction(tx => { this.check(); return tx.getFirstAsync<AttachmentRecord>(
             'SELECT * FROM attachments WHERE business_id=? AND id=?', row.business_id, row.attachment_id); });
           this.check();
@@ -287,7 +292,7 @@ export class AutomaticAttachmentSync {
           const stamp = new Date(this.options.now?.() ?? Date.now()).toISOString();
           await tx.runAsync(`UPDATE attachment_sync_intents SET status='confirmed',failure=NULL,next_retry_at=0,verified_at=?,updated_at=?
             WHERE project_url=? AND account_id=? AND business_id=? AND attachment_id=?`, stamp, stamp, this.scope.projectUrl, this.scope.accountId, row.business_id, row.attachment_id);
-          if (row.direction === 'download') markCommandChanged(tx);
+          markCommandChanged(tx);
         });
       } catch (error) {
         this.check(); // Account changes leave old work recoverable; never touch the next account's database.

@@ -172,28 +172,75 @@ function projectStock(
 ) {
   const byOperation = new Map<string, StockEffect>();
   const positions = new Map<string, StockEffect & { updated: string }>();
+  const inventory = new Map<string, { command: string; item: string; warehouse: string; destination: string | null;
+    reason: string; created: string; date: string; moves: Map<string, StockEffect> }>();
+  const products = new Set(rows('catalog_items').filter(row => row.kind === 'product' && row.tracks_inventory === true).map(row => row.id));
+  const warehouses = new Set(rows('warehouses').map(row => row.id));
   for (const row of rows('stock_movements')) {
     const operation = derivedUuid(row), item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
-    const document = documents.get(operation) ?? unsupported('unsupported_stock_operation');
+    const document = documents.get(operation);
     const quantity = integer(row, 'quantity_delta_milli', -Number.MAX_SAFE_INTEGER), value = integer(row, 'value_delta_minor', -Number.MAX_SAFE_INTEGER);
     const movementDate = date(row, 'transaction_date');
-    if (!document.stock.has(item) || document.warehouse !== warehouse || document.transactionDate !== movementDate ||
-      (document.kind === 'purchase' ? quantity <= 0 || value < 0 : quantity >= 0 || value > 0)) unsupported('stock_movement_projection_mismatch');
-    const operationKey = `${operation}:${item}`;
-    const effect = byOperation.get(operationKey) ?? { quantity: 0n, value: 0n };
-    effect.quantity += BigInt(quantity);
-    effect.value += BigInt(value);
-    byOperation.set(operationKey, effect);
+    if (!quantity || (quantity > 0 ? value < 0 : value > 0)) unsupported('stock_movement_projection_mismatch');
+    let movementType: string, sourceType: string, sourceId: string, created: string, reason = '';
+    if (document) {
+      if (!document.stock.has(item) || document.warehouse !== warehouse || document.transactionDate !== movementDate ||
+        (document.kind === 'purchase' ? quantity < 0 : quantity > 0)) unsupported('stock_movement_projection_mismatch');
+      const operationKey = `${operation}:${item}`;
+      const effect = byOperation.get(operationKey) ?? { quantity: 0n, value: 0n };
+      effect.quantity += BigInt(quantity);
+      effect.value += BigInt(value);
+      byOperation.set(operationKey, effect);
+      movementType = document.kind === 'purchase' ? 'purchase' : 'sale';
+      sourceType = document.kind;
+      sourceId = document.id;
+      created = document.capturedAt;
+    } else {
+      if (!row.stock_recovery_v1) unsupported('unsupported_stock_operation');
+      const evidence = jsonObject(row.stock_recovery_v1);
+      const command = text(evidence, 'command'), from = id(evidence, 'warehouse_id');
+      const destination = evidence.destination_id === null ? null : id(evidence, 'destination_id');
+      const transfer = command === 'stock_transfer';
+      created = timestamp(evidence, 'created_at');
+      reason = text(evidence, 'reason', false);
+      if (!['opening_stock','stock_adjust','stock_reconcile','stock_transfer'].includes(command) ||
+        !products.has(item) || !warehouses.has(warehouse) || !warehouses.has(from) || evidence.item_id !== item ||
+        (command === 'opening_stock' && quantity < 0) ||
+        (transfer ? destination === from || !warehouses.has(destination) ||
+          (warehouse === from ? quantity >= 0 : warehouse !== destination || quantity <= 0)
+          : destination !== null || warehouse !== from)) unsupported('stock_movement_projection_mismatch');
+      const prior = inventory.get(operation);
+      if (prior && (prior.command !== command || prior.item !== item || prior.warehouse !== from ||
+        prior.destination !== destination || prior.date !== movementDate || prior.created !== created || prior.reason !== reason ||
+        prior.moves.has(warehouse))) unsupported('stock_movement_projection_mismatch');
+      const group = prior ?? { command, item, warehouse: from, destination, reason, created, date: movementDate, moves: new Map() };
+      group.moves.set(warehouse, { quantity: BigInt(quantity), value: BigInt(value) });
+      inventory.set(operation, group);
+      if (!prior) add('operations', { id: operation, business_id: businessId, operation_type: 'server.stock_import',
+        entity_type: 'stock_movement', entity_id: id(row), state: 'completed', result_json: null, created_at: created, completed_at: null });
+      movementType = command === 'opening_stock' ? 'opening' : command === 'stock_reconcile' ? 'reconciliation' :
+        transfer ? (quantity > 0 ? 'transfer_in' : 'transfer_out') : (quantity > 0 ? 'adjustment_in' : 'adjustment_out');
+      sourceType = command;
+      sourceId = operation;
+    }
     const positionKey = `${item}:${warehouse}`;
-    const position = positions.get(positionKey) ?? { quantity: 0n, value: 0n, updated: document.capturedAt };
+    const position = positions.get(positionKey) ?? { quantity: 0n, value: 0n, updated: created };
     position.quantity += BigInt(quantity);
     position.value += BigInt(value);
-    if (Date.parse(document.capturedAt) > Date.parse(position.updated)) position.updated = document.capturedAt;
+    if (Date.parse(created) > Date.parse(position.updated)) position.updated = created;
     positions.set(positionKey, position);
     add('stock_movements', { id: id(row), business_id: businessId, catalog_item_id: item, warehouse_id: warehouse, operation_id: operation,
-      movement_type: document.kind === 'purchase' ? 'purchase' : 'sale', quantity_delta_milli: quantity, value_delta_minor: value,
-      unit_cost_snapshot_minor: roundRatio(BigInt(Math.abs(value)) * 1000n, Math.abs(quantity)), source_type: document.kind,
-      source_id: document.id, transaction_date: movementDate, created_at: document.capturedAt });
+      movement_type: movementType, quantity_delta_milli: quantity, value_delta_minor: value,
+      unit_cost_snapshot_minor: roundRatio(BigInt(Math.abs(value)) * 1000n, Math.abs(quantity)), source_type: sourceType,
+      source_id: sourceId, transaction_date: movementDate, created_at: created, ...(reason ? { reason } : {}) });
+  }
+  for (const group of inventory.values()) {
+    const first = group.moves.get(group.warehouse)!;
+    if (group.destination !== null) {
+      const last = group.moves.get(group.destination);
+      if (!first || !last || group.moves.size !== 2 || first.value + last.value !== 0n ||
+        first.quantity + last.quantity !== 0n) unsupported('stock_transfer_projection_mismatch');
+    } else if (!first || group.moves.size !== 1) unsupported('stock_movement_projection_mismatch');
   }
   for (const [operation, document] of documents) for (const [item, expected] of document.stock) {
     const actual = byOperation.get(`${operation}:${item}`);
@@ -210,6 +257,7 @@ function projectStock(
     positions.delete(key);
   }
   if (positions.size) unsupported('stock_balance_projection_mismatch');
+  return inventory;
 }
 
 function projectPayments(
@@ -401,7 +449,7 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     add('financial_accounts', { id: accountId, business_id: scope.businessId, name: text(row, 'name', false), account_type: type, currency_code: currency, ledger_account_id: cashLedgerId(accountId), is_default: defaultAccount === accountId ? 1 : 0, created_at: timestamp(row, 'created_at'), updated_at: timestamp(row, 'updated_at'), archived_at: nullableText(row, 'archived_at') });
   }
   const documents = planTradeDocuments(scope, currency, rows, add);
-  projectStock(scope.businessId, rows, documents, add);
+  const inventory = projectStock(scope.businessId, rows, documents, add);
   const payments = projectPayments(scope.businessId, currency, rows, documents, financial, add);
   const expenses = new Map<string, Row>();
   for (const row of rows('financial_documents')) if (row.kind === 'expense') {
@@ -430,6 +478,27 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     operationIds.add(operationId);
     const transactionDate = date(row, 'transaction_date');
     const journalLines = linesByJournal.get(journalId) ?? [];
+    const stock = inventory.get(operationId);
+    if (stock) {
+      const value = stock.moves.get(stock.warehouse)!.value;
+      const offset = command === 'opening_stock' ? 'owner_equity' : value > 0n ? 'other_income' : 'inventory_losses';
+      const expected = new Map([['inventory', value], [offset, -value]]);
+      if (stock.command !== command || stock.destination !== null || stock.date !== transactionDate || !value ||
+        journalLines.length !== 2) unsupported('stock_journal_projection_mismatch');
+      for (const line of journalLines) {
+        const key = text(line, 'account_key');
+        const debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
+        if (!ledgerKeys.has(key) || line.party_type !== null || line.party_id !== null || line.financial_account_id !== null ||
+          (debit > 0) === (credit > 0) || expected.get(key) !== BigInt(debit) - BigInt(credit)) unsupported('stock_journal_projection_mismatch');
+        expected.delete(key);
+      }
+      if (expected.size) unsupported('stock_journal_projection_mismatch');
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
+        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: stock.reason,
+        source_type: command, source_id: operationId, state: 'draft', currency_code: currency,
+        created_at: timestamp(row, 'created_at'), posted_at: null });
+      continue;
+    }
     if (payment) {
       if (command !== payment.command || transactionDate !== payment.date) unsupported('payment_journal_mismatch');
       verifyPaymentJournal(payment, journalLines, ledgerKeys);
@@ -505,6 +574,11 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
   if (documents.size) unsupported('missing_invoice_journal');
   if (expenses.size) unsupported('missing_expense_journal');
   if (payments.size) unsupported('missing_payment_journal');
+  for (const [operation, stock] of inventory) {
+    if ((stock.destination === null && stock.moves.get(stock.warehouse)!.value !== 0n) !== operationIds.has(operation)) {
+      unsupported('stock_journal_projection_mismatch');
+    }
+  }
   for (const line of lines) {
     if (!journals.has(id(line, 'journal_entry_id'))) unsupported('orphan_capital_line');
     const key = text(line, 'account_key');

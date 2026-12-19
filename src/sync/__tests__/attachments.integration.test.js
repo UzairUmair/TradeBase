@@ -91,7 +91,7 @@ async function fixture() {
       return value ? response({}, 200, corrupt ? Uint8Array.from([...value.slice(0, -1), 0]) : value) : response({}, 404);
     }
     if (path.startsWith('/storage/')) {
-      expect(init.body).toBeInstanceOf(ArrayBuffer); expect(init.headers['x-upsert']).toBe('false');
+      expect(init.body).toBeInstanceOf(ArrayBuffer); expect(new Headers(init.headers).get('x-upsert')).toBe('false');
       uploads++; objects.set(path.split('/').at(-1), new Uint8Array(init.body).slice());
       if (loseResponse) throw new Error('Upload response lost after commit');
       return response({});
@@ -169,6 +169,20 @@ test('offline, unaccepted business, missing identity and optional Wi-Fi gate do 
   f.map(true); f.policy.wifiOnlyAboveBytes = 8; f.network(true, false); expect(await f.make().run()).toBeNull();
   expect(f.stats().requests).toBe(0); expect((await intents())[0].attempt_count).toBe(0);
   f.network(true); await f.make().run(); expect((await intents())[0].status).toBe('confirmed');
+});
+
+test('automatic upload waits for verified billing authority and then uploads one copy', async () => {
+  const f = await fixture();
+  f.policy.uploadsAccepted = true;
+  await addAttachment(businessId, 'business', businessId, { name: 'billing-proof.pdf', bytes: pdf });
+  const worker = f.make();
+  expect(await worker.run()).toBeNull();
+  expect(f.stats().requests).toBe(0);
+  f.policy.eligibleScopes = async () => [{ businessId, cloudBusinessId, device: { id: businessId, generation: 3 } }];
+  expect(await worker.run()).toBeNull();
+  expect(await worker.run()).toBeNull();
+  expect((await intents())[0].status).toBe('confirmed');
+  expect(f.stats().uploads).toBe(1);
 });
 
 test('attachment wakeups happen after commit only; rollback cannot wake delivery', async () => {
