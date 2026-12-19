@@ -2,6 +2,15 @@
 
 17 December 2026 · feature/cloud-recovery-live · expense and hosted ledger checkpoint following 820c5d4.
 
+## Build 17 recovery acceptance
+
+- The [signed Build 17 APK](https://expo.dev/accounts/uzairumair/projects/tradebase/builds/d68f4a24-076e-4736-abda-e30768151dda) uses source `694bb00`, package `app.tradebase.mobile`, version `0.1.0` code `17`. It is 113,407,759 bytes. APK SHA-256 is `aefc2644ca4b2f701fe52b82d54a3b91e71c7f4654599eef04569df30b7f881a`. Verified the same certificate as Build 16 and an in-place Android upgrade on the recovery QA emulator.
+- Cleared TradeBase app data on the QA emulator. The same Firebase QA account restored its synthetic business into the normal workspace. In **Images and attachments**, the private R2 PDF appeared automatically. After disabling the network and verifying no default network, **Open or save** handed the recovered PDF to the Android share chooser.
+- After sign-out and sign-in, Android displayed an account setup error. A cold restart recovered the signed-in account. The recovered business then prompted for billing transfer, which moved its writer from generation 1 to 2. With no active network, Android posted `INV-000130` for PKR 1,200 against the restored customer and product. Neon had no matching row before reconnect and one invoice and one confirmation receipt after reconnect. A cold restart preserved those counts. The original `INV-000001` remained present.
+- Hosted synthetic recovery independently checks original financial amounts, document numbers, stock balances and the stored expense details. A second Firebase session received HTTP 403 on the previous snapshot and 200 after renewal with the same record set. The private R2 PDF passed byte-for-byte verification using the app download runner and file-backed SQLite before its metadata became available.
+- All 718 application tests passed. TypeScript, Expo lint, web export, six SQLite schema checks, isolated PostgreSQL replacement and Git whitespace checks passed.
+- Snapshot renewal currently covers an unchanged published workspace. When cloud records have changed, billing transfer stays gated while the saved workspace remains available. Full reconciliation of changed snapshots and unsupported historical families remains open.
+
 ## Android Build 16 billing acceptance and rollout
 
 - On the dedicated API 36 receiver, installed signed Build 16 and cleared only TradeBase app data. Signed in with the same Firebase QA account that owned the hosted fixture. The original business opened as a normal workspace without importing a backup. The restored customer and product were available for selection in a new invoice.
@@ -81,4 +90,4 @@ node node_modules/jest/bin/jest.js --runInBand --runTestsByPath scripts/hosted-r
 - The package installed on the available QA emulator is app.tradebase.mobile 0.1.0 (15) with read-only cloud recovery. The existing APK's SHA-256 is b100891f37b458e350849e75cf5d41e59aca154f3c7ec1962a29dc9aaa3222a9. See the [Build 15 record](evidence/build15/README.md) for its signer and deployed source at that checkpoint.
 - Build 16 passed installed Android recovery and billing acceptance for the populated synthetic fixture. The `preview-cloud` candidate enables the migrated recovery fields.
 
-Billing transfer is live for eligible, fully verified workspaces. A stale published snapshot still needs a safe refresh implementation. Remaining recovery work includes stock adjustments and transfers, corrections and returns, legacy history reconciliation, and on-device attachment presentation. The restricted hosted test covered private file denial across accounts separately from Android billing acceptance.
+Billing transfer is live for eligible, fully verified workspaces. Snapshot renewal now covers an unchanged workspace after session rotation or snapshot expiration. Remaining recovery work includes reconciliation when newer cloud records changed, stock adjustments and transfers, corrections and returns, legacy records, and automatic attachment uploads.

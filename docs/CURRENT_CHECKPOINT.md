@@ -1,10 +1,10 @@
 # Current development checkpoint
 
-## Build 17 recovery candidate
+## Build 17 recovery verification
 
 Billing transfer can renew published snapshot evidence after the original reader session expires. The replacement snapshot must match the saved records and frontier. A single SQLite transaction validates the previous gated workspace, replaces scoped recovery evidence, and validates it again. Local financial rows, attachment download intents, and billing activation history remain intact. If newer cloud records differ, the app keeps the workspace available and shows why billing transfer needs reconciliation.
 
-The attachments screen now shows pending and failed cloud downloads. Verified files appear after the download commits. Automatic uploads and projection of historical stock changes, corrections, and other unsupported records remain outside this candidate.
+The signed [Build 17 APK](https://expo.dev/accounts/uzairumair/projects/tradebase/builds/d68f4a24-076e-4736-abda-e30768151dda) passed a clean Android QA restore, private PDF handoff to the offline Android share chooser, and posting after billing transfer. One re-sign-in showed an account setup error that cleared after restarting the app. Automatic uploads and projection of historical stock changes, corrections, and other unsupported records remain open. See the [release and coverage record](CLOUD_RECOVERY_LIVE.md).
 
 ## Production Android billing acceptance
 
