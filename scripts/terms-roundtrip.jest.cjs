@@ -143,6 +143,23 @@ test('financial terms roundtrip',async()=>{
     await postStockChange({...movement,operationId:randomUUID(),mode:'transfer',quantityMilli:5000,destinationWarehouseId:destination.id,note:'Synthetic transfer'});
     await postStockChange({...movement,operationId:randomUUID(),mode:'reconcile',quantityMilli:4000,unitCostMinor:100,note:'Synthetic stock count'});
   }
+ const cancelledInvoiceOp=randomUUID(), correctionOp=randomUUID();
+ if(replacement){
+   const cancelledInvoice=await postInvoice({...base,operationId:cancelledInvoiceOp,customerId});
+   now=Date.now()+1000; await worker().run();
+   if(rpcFailure) throw rpcFailure;
+   await require('../src/services/correctionService').correctTransaction({businessId,operationId:correctionOp,
+     transactionDate:base.transactionDate,originalType:'invoice',originalId:cancelledInvoice.id,reason:'Synthetic workspace recovery cancellation'});
+ }
+ const returnOp=randomUUID();
+ if(replacement){
+   query(`DO $setup$ BEGIN EXECUTE replace(
+     pg_get_functiondef('app_private.require_sync_financial_pilot_command(uuid,uuid,bigint,uuid,text)'::regprocedure),
+     'if cmd not in (', $list$if cmd not in ('sales_return',$list$); END $setup$`);
+   const invoiceItem=await read(tx=>tx.getFirstAsync('SELECT id FROM invoice_items WHERE invoice_id=?',invoice.id));
+   await require('../src/services/salesReturnService').postSalesReturn({businessId,operationId:returnOp,
+     transactionDate:base.transactionDate,invoiceId:invoice.id,items:[{invoiceItemId:invoiceItem.id,quantityMilli:250,restock:false}]});
+ }
  const expenseOp=randomUUID();
  const { postExpense } = require('../src/services/expenseService');
  const { createOrUpdateCategory } = require('../src/services/masterDataService');
@@ -198,6 +215,15 @@ test('financial terms roundtrip',async()=>{
  if(replacement){
    expect(await read(tx=>tx.getAllAsync('SELECT quantity_milli,inventory_value_minor FROM stock_balances WHERE business_id=? ORDER BY quantity_milli',businessId)))
      .toEqual([{quantity_milli:4000,inventory_value_minor:400},{quantity_milli:5000,inventory_value_minor:500}]);
+ }
+ if(replacement){
+   const returned=receipts.get(returnOp).result;
+   expect(await get('SELECT id,return_number,total_minor FROM sales_returns WHERE operation_id=?',returnOp))
+     .toEqual({id:returned.id,return_number:receipts.get(returnOp).records.find(entry=>entry.table==='financial_documents' && entry.row.id===returned.id).row.document_number,total_minor:50});
+   const original=receipts.get(cancelledInvoiceOp).result.id;
+   expect(await get('SELECT state FROM invoices WHERE id=?',original)).toEqual({state:'cancelled'});
+   expect(await get('SELECT original_id,correction_type FROM transaction_corrections WHERE operation_id=?',correctionOp))
+     .toEqual({original_id:original,correction_type:'cancellation'});
  }
  const resolve=(type,id)=>createProductionPersistence().resolve(scope,type,id);
  const references=[['invoice',recovered.id],['customer',recovered.customer_id],['financial_account',card.financial_account_id]];

@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Build 19 recovery candidate
+
+The recovery projection verifies original document and line links, stock effects and return credit journals before publishing supported sales and purchase returns. It restores invoice and purchase cancellations when the original unpaid document, exact reversal journal and any reversing stock agree. The isolated PostgreSQL and clean SQLite test confirmed a posted credit note and invoice cancellation, followed by a new posting after billing transfer. Other correction types and historical payment rows without recorded tender remain gated.
+
+Build 18 passed another clean Android reset. The original synthetic PDF and the PDF automatically uploaded from the previous installation restored. After billing transfer, offline cash invoice INV-000258 kept its number, with one invoice, one parent operation and one receipt after reconnect, cold restart and another reconnect.
+
 ## Build 18 recovery verification
 
 The production recovery snapshot adds immutable operation evidence to authorized inventory rows. The client checks opening stock, adjustments, counts, paired warehouse transfers and their financial effects before publishing a writable candidate. Returns and corrections now appear in Cloud History. Full writable projection of return and correction effects and legacy records without authoritative evidence still require coverage.

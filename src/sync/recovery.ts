@@ -74,11 +74,20 @@ const EVIDENCE_TABLES = new Set(['business_members', 'attachment_metadata']);
 type StockEffect = { quantity: bigint; value: bigint };
 type ProjectedDocument = { id: string; party: string; kind: 'invoice' | 'purchase'; warehouse: string; transactionDate: string;
   capturedAt: string; total: number; serviceNet: bigint; productNet: bigint; tax: number; stockCost: bigint; stock: Map<string, StockEffect>; walkIn: boolean };
+type RecoveredReturn = {
+  id: string; operation: string; kind: 'sales_return' | 'purchase_return'; original: ProjectedDocument;
+  date: string; created: string; number: string; total: bigint; net: bigint; tax: bigint; cost: bigint; stock: Map<string, StockEffect>;
+};
+type RecoveredCancellation = {
+  id: string; operation: string; originalJournal: string; reversal: string;
+  date: string; created: string; reason: string; document: ProjectedDocument;
+};
 type ProjectedPayment = { id: string; party: string; partyType: 'customer' | 'supplier'; account: string; date: string; amount: number; allocated: bigint; command: string };
 
 function planTradeDocuments(
   scope: DownloadScope, currency: string, rows: (table: string) => Row[],
   add: (table: string, row: Record<string, Value>) => void,
+  cancelledDates: ReadonlyMap<string, string>,
 ) {
   const documents = new Map<string, ProjectedDocument>();
   const items = new Map<string, Row[]>();
@@ -94,7 +103,7 @@ function planTradeDocuments(
   const catalog = new Map(rows('catalog_items').map(row => [row.id, row]));
   for (const row of rows('financial_documents')) {
     const kind = row.kind;
-    if (kind === 'expense') continue;
+    if (kind === 'expense' || kind === 'sales_return' || kind === 'purchase_return') continue;
     if ((kind !== 'invoice' && kind !== 'purchase') || row.state !== 'posted' || row.snapshot_status !== 'captured' ||
       row.original_id !== null || row.party_type !== (kind === 'invoice' ? 'customer' : 'supplier')) return unsupported('unsupported_projection:financial_documents');
     const purchase = kind === 'purchase';
@@ -115,9 +124,10 @@ function planTradeDocuments(
       unsupported('unsupported_invoice_charges');
     }
     add('operations', { id: operation, business_id: scope.businessId, operation_type: `server.${kind}_import`, entity_type: kind, entity_id: document, state: 'completed', result_json: null, created_at: capturedAt, completed_at: null });
+    const cancelledAt = cancelledDates.get(document);
     const header = { id: document, business_id: scope.businessId, warehouse_id: warehouse, operation_id: operation, currency_code: currency,
-      transaction_date: transactionDate, due_date: row.due_date == null ? null : date(row, 'due_date'), state: 'finalized', subtotal_minor: gross, tax_minor: tax, shipping_minor: 0,
-      charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: capturedAt };
+      transaction_date: transactionDate, due_date: row.due_date == null ? null : date(row, 'due_date'), state: cancelledAt ? 'cancelled' : 'finalized', subtotal_minor: gross, tax_minor: tax, shipping_minor: 0,
+      charges_minor: 0, total_minor: total, finalized_at: capturedAt, created_at: capturedAt, updated_at: cancelledAt ?? capturedAt };
     if (purchase) add('purchases', { ...header, purchase_number: number, supplier_id: party, discount_minor: discount });
     else add('invoices', { ...header, invoice_number: number, customer_id: walkIn ? null : party, item_discount_minor: discount, document_discount_minor: 0, archived_at: null });
     const sums = { gross: 0n, discount: 0n, net: 0n, tax: 0n, total: 0n };
@@ -162,13 +172,124 @@ function planTradeDocuments(
     documents.set(operation, { id: document, party, kind, warehouse, transactionDate, capturedAt, total, serviceNet, productNet, tax, stockCost, stock, walkIn });
     items.delete(document);
   }
+  for (const row of rows('financial_documents')) {
+    if (row.kind === 'sales_return' || row.kind === 'purchase_return') items.delete(id(row));
+  }
   if (items.size) unsupported('orphan_invoice_line');
   return documents;
+}
+
+function projectReturns(
+  businessId: string, rows: (table: string) => Row[], documents: ReadonlyMap<string, ProjectedDocument>,
+  cancelled: ReadonlyMap<string, string>, add: (table: string, row: Record<string, Value>) => void,
+) {
+  const returns = new Map<string, RecoveredReturn>();
+  const byId = new Map([...documents.values()].map(document => [document.id, document]));
+  const documentItems = rows('financial_document_items');
+  const itemById = new Map(documentItems.map(line => [id(line), line]));
+  const used = new Map<string, { quantity: bigint; net: bigint; tax: bigint; cost: bigint }>();
+  const returnRows = rows('financial_documents').filter(row => row.kind === 'sales_return' || row.kind === 'purchase_return');
+  returnRows.sort((a, b) => Date.parse(timestamp(a, 'captured_at')) - Date.parse(timestamp(b, 'captured_at')));
+  for (const row of returnRows) {
+    const kind = row.kind === 'sales_return' ? 'sales_return' : 'purchase_return';
+    const sale = kind === 'sales_return';
+    const original = byId.get(id(row, 'original_id')) ?? unsupported('return_original_missing');
+    const operation = id(row, 'operation_id'), documentId = id(row), transactionDate = date(row, 'transaction_date');
+    const number = text(row, 'document_number', false);
+    if (original.kind !== (sale ? 'invoice' : 'purchase') || row.party_type !== (sale ? 'customer' : 'supplier') ||
+      row.party_id !== original.party || row.warehouse_id !== original.warehouse || original.walkIn ||
+      row.state !== 'posted' || row.snapshot_status !== 'inherited' || cancelled.has(original.id) ||
+      transactionDate < original.transactionDate || returns.has(operation) || documents.has(operation)) unsupported('return_projection_mismatch');
+    const created = timestamp(row, 'captured_at');
+    const total = BigInt(integer(row, 'total_minor', 1));
+    const stock = new Map<string, StockEffect>();
+    const lines = documentItems.filter(line => line.document_id === documentId);
+    if (!lines.length) unsupported('return_lines_missing');
+    add('operations', { id: operation, business_id: businessId, operation_type: 'server.return_import',
+      entity_type: kind, entity_id: documentId, state: 'completed', result_json: null, created_at: created, completed_at: null });
+    add(sale ? 'sales_returns' : 'purchase_returns', { id: documentId, business_id: businessId, return_number: number,
+      operation_id: operation, transaction_date: transactionDate, total_minor: Number(total), refund_minor: 0, created_at: created,
+      ...(sale ? {invoice_id: original.id, customer_id: original.party} : {purchase_id: original.id, supplier_id: original.party}) });
+    let net = 0n, tax = 0n, cost = 0n;
+    for (const line of lines) {
+      const sourceId = id(line, 'original_item_id'), item = id(line, 'catalog_item_id');
+      const source = itemById.get(sourceId) ?? unsupported('return_original_line_missing');
+      const quantity = integer(line, 'quantity_milli', 1), subtotal = integer(line, 'subtotal_minor');
+      const lineTax = integer(line, 'tax_minor'), value = integer(line, 'cost_minor');
+      const restock = flag(line, 'restock');
+      const carriesStock = !sale || (restock === 1 && original.stock.has(item));
+      if (source.document_id !== original.id || source.catalog_item_id !== item || line.unit_price_minor !== source.unit_price_minor ||
+          line.snapshot_status !== 'inherited' || line.total_minor !== subtotal + lineTax ||
+          (!sale && (restock || lineTax)) || (!carriesStock && value)) unsupported('return_line_mismatch');
+      const previous = used.get(sourceId) ?? {quantity: 0n, net: 0n, tax: 0n, cost: 0n};
+      const originalQuantity = integer(source, 'quantity_milli', 1);
+      const portion = (amount: number) => roundRatio(BigInt(amount) * (previous.quantity + BigInt(quantity)), originalQuantity) -
+        roundRatio(BigInt(amount) * previous.quantity, originalQuantity);
+      if (subtotal !== portion(integer(source, sale ? 'subtotal_minor' : 'total_minor')) ||
+          (sale && (lineTax !== portion(integer(source, 'tax_minor')) ||
+            (carriesStock && value !== portion(integer(source, 'cost_minor')))))) unsupported('return_allocation_mismatch');
+      previous.quantity += BigInt(quantity);
+      previous.net += BigInt(subtotal);
+      previous.tax += BigInt(lineTax);
+      previous.cost += BigInt(value);
+      if (previous.quantity > BigInt(integer(source, 'quantity_milli', 1)) ||
+        previous.net > BigInt(integer(source, sale ? 'subtotal_minor' : 'total_minor')) ||
+        previous.tax > BigInt(integer(source, 'tax_minor')) ||
+        (sale && previous.cost > BigInt(integer(source, 'cost_minor')))) unsupported('return_exceeds_original');
+      used.set(sourceId, previous);
+      net += BigInt(subtotal);
+      tax += BigInt(lineTax);
+      cost += BigInt(value);
+      if (carriesStock) {
+        const effect = stock.get(item) ?? {quantity: 0n, value: 0n};
+        const direction = sale ? 1n : -1n;
+        effect.quantity += BigInt(quantity) * direction;
+        effect.value += BigInt(value) * direction;
+        stock.set(item, effect);
+      }
+      add(sale ? 'sales_return_items' : 'purchase_return_items', { id: id(line), business_id: businessId,
+        return_id: documentId, quantity_milli: quantity, total_minor: subtotal + lineTax,
+        ...(sale ? {invoice_item_id: sourceId, subtotal_minor: subtotal, tax_minor: lineTax, cost_minor: value, restockable: restock}
+          : {purchase_item_id: sourceId}) });
+    }
+    if (net + tax !== total) unsupported('return_total_mismatch');
+    returns.set(operation, {id: documentId, operation, kind, original, date: transactionDate, created, number, total, net, tax, cost, stock});
+  }
+  return returns;
+}
+
+function verifyReturnJournal(returned: RecoveredReturn, lines: Row[], ledgers: ReadonlySet<string>) {
+  const sale = returned.kind === 'sales_return';
+  const control = sale ? 'accounts_receivable' : 'accounts_payable';
+  const advance = sale ? 'customer_advances' : 'supplier_advances';
+  const adjustment = returned.cost > returned.total ? 'inventory_losses' : 'other_income';
+  const amounts = sale ? new Map([['sales_returns', returned.net], ['sales_tax_payable', returned.tax],
+    ['inventory', returned.cost], ['cost_of_goods_sold', -returned.cost]])
+    : new Map([['inventory', -returned.cost], [adjustment, returned.cost - returned.total]]);
+  let partyAmount = 0n;
+  for (const line of lines) {
+    const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
+    const effect = BigInt(debit) - BigInt(credit);
+    if (!ledgers.has(key) || line.financial_account_id !== null || (debit > 0) === (credit > 0)) unsupported('return_journal_mismatch');
+    if (key === control || key === advance) {
+      if (line.party_id !== returned.original.party || line.party_type !== (sale ? 'customer' : 'supplier') ||
+          (sale ? effect >= 0n : effect <= 0n)) unsupported('return_journal_party_mismatch');
+      partyAmount += effect;
+      continue;
+    }
+    const left = amounts.get(key);
+    if (line.party_type !== null || line.party_id !== null || left === undefined ||
+        (effect > 0n ? left < effect : left > effect)) unsupported('return_journal_mismatch');
+    amounts.set(key, left! - effect);
+  }
+  if (partyAmount !== (sale ? -returned.total : returned.total) || [...amounts.values()].some(value => value !== 0n)) unsupported('return_journal_mismatch');
 }
 
 function projectStock(
   businessId: string, rows: (table: string) => Row[], documents: ReadonlyMap<string, ProjectedDocument>,
   add: (table: string, row: Record<string, Value>, keys?: string[]) => void,
+  cancellations: ReadonlyMap<string, RecoveredCancellation>,
+  returns: ReadonlyMap<string, RecoveredReturn>,
 ) {
   const byOperation = new Map<string, StockEffect>();
   const positions = new Map<string, StockEffect & { updated: string }>();
@@ -178,23 +299,38 @@ function projectStock(
   const warehouses = new Set(rows('warehouses').map(row => row.id));
   for (const row of rows('stock_movements')) {
     const operation = derivedUuid(row), item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
-    const document = documents.get(operation);
+    const cancellation = cancellations.get(operation);
+    const returned = returns.get(operation);
+    const document = documents.get(operation) ?? cancellation?.document;
     const quantity = integer(row, 'quantity_delta_milli', -Number.MAX_SAFE_INTEGER), value = integer(row, 'value_delta_minor', -Number.MAX_SAFE_INTEGER);
     const movementDate = date(row, 'transaction_date');
     if (!quantity || (quantity > 0 ? value < 0 : value > 0)) unsupported('stock_movement_projection_mismatch');
     let movementType: string, sourceType: string, sourceId: string, created: string, reason = '';
     if (document) {
-      if (!document.stock.has(item) || document.warehouse !== warehouse || document.transactionDate !== movementDate ||
-        (document.kind === 'purchase' ? quantity < 0 : quantity > 0)) unsupported('stock_movement_projection_mismatch');
+      if (!document.stock.has(item) || document.warehouse !== warehouse ||
+        (cancellation?.date ?? document.transactionDate) !== movementDate ||
+        ((document.kind === 'purchase') !== !!cancellation ? quantity < 0 : quantity > 0)) unsupported('stock_movement_projection_mismatch');
       const operationKey = `${operation}:${item}`;
       const effect = byOperation.get(operationKey) ?? { quantity: 0n, value: 0n };
       effect.quantity += BigInt(quantity);
       effect.value += BigInt(value);
       byOperation.set(operationKey, effect);
-      movementType = document.kind === 'purchase' ? 'purchase' : 'sale';
-      sourceType = document.kind;
+      movementType = cancellation ? 'reversal' : document.kind === 'purchase' ? 'purchase' : 'sale';
+      sourceType = cancellation ? 'transaction_correction' : document.kind;
       sourceId = document.id;
-      created = document.capturedAt;
+      created = cancellation?.created ?? document.capturedAt;
+      reason = cancellation?.reason ?? '';
+    } else if (returned) {
+      if (!returned.stock.has(item) || returned.original.warehouse !== warehouse || returned.date !== movementDate ||
+        (returned.kind === 'sales_return' ? quantity < 0 : quantity > 0)) unsupported('return_stock_mismatch');
+      const key = `${operation}:${item}`;
+      const effect = byOperation.get(key) ?? { quantity: 0n, value: 0n };
+      effect.quantity += BigInt(quantity);
+      effect.value += BigInt(value);
+      byOperation.set(key, effect);
+      movementType = sourceType = returned.kind;
+      sourceId = returned.id;
+      created = returned.created;
     } else {
       if (!row.stock_recovery_v1) unsupported('unsupported_stock_operation');
       const evidence = jsonObject(row.stock_recovery_v1);
@@ -245,6 +381,14 @@ function projectStock(
   for (const [operation, document] of documents) for (const [item, expected] of document.stock) {
     const actual = byOperation.get(`${operation}:${item}`);
     if (actual?.quantity !== expected.quantity || actual.value !== expected.value) unsupported('stock_movement_projection_mismatch');
+  }
+  for (const [operation, { document }] of cancellations) for (const [item, expected] of document.stock) {
+    const actual = byOperation.get(`${operation}:${item}`);
+    if (actual?.quantity !== -expected.quantity || actual.value !== -expected.value) unsupported('cancellation_stock_mismatch');
+  }
+  for (const [operation, returned] of returns) for (const [item, expected] of returned.stock) {
+    const actual = byOperation.get(`${operation}:${item}`);
+    if (actual?.quantity !== expected.quantity || actual.value !== expected.value) unsupported('return_stock_mismatch');
   }
   for (const row of rows('stock_balances')) {
     const item = id(row, 'catalog_item_id'), warehouse = id(row, 'warehouse_id');
@@ -385,7 +529,7 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     rows.push(row); grouped.set(record.table_name, rows);
   }
   const rows = (table: string) => grouped.get(table) ?? [];
-  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'financial_documents', 'financial_document_items', 'payments', 'payment_allocations', 'stock_movements', 'stock_balances', 'journal_entries', 'journal_lines', 'accounting_periods', ...EVIDENCE_TABLES]);
+  const supported = new Set(['businesses', ...Object.keys(MASTER_COLUMNS), 'catalog_variant_links', 'business_settings', 'ledger_accounts', 'financial_accounts', 'financial_documents', 'financial_document_items', 'payments', 'payment_allocations', 'stock_movements', 'stock_balances', 'journal_entries', 'journal_lines', 'accounting_periods', 'financial_corrections', ...EVIDENCE_TABLES]);
   for (const [table, records] of grouped) if (records.length && !supported.has(table)) unsupported(`unsupported_projection:${table}`);
   if (rows('businesses').length !== 1) unsupported('single_business_required');
   const business = rows('businesses')[0];
@@ -448,8 +592,38 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     add('chart_of_accounts', { id: cashLedgerId(accountId), business_id: scope.businessId, code: `F:${accountId}`, name: text(row, 'name', false), account_type: 'asset', normal_side: 'debit', system_key: `financial:${accountId}` });
     add('financial_accounts', { id: accountId, business_id: scope.businessId, name: text(row, 'name', false), account_type: type, currency_code: currency, ledger_account_id: cashLedgerId(accountId), is_default: defaultAccount === accountId ? 1 : 0, created_at: timestamp(row, 'created_at'), updated_at: timestamp(row, 'updated_at'), archived_at: nullableText(row, 'archived_at') });
   }
-  const documents = planTradeDocuments(scope, currency, rows, add);
-  const inventory = projectStock(scope.businessId, rows, documents, add);
+  const correctionRows = rows('financial_corrections');
+  const cancelledDates = new Map<string, string>();
+  for (const row of correctionRows) {
+    const target = id(row, 'original_id');
+    if (!['invoice', 'purchase'].includes(text(row, 'original_type')) || cancelledDates.has(target)) unsupported('unsupported_financial_correction');
+    cancelledDates.set(target, timestamp(row, 'created_at'));
+  }
+  const documents = planTradeDocuments(scope, currency, rows, add, cancelledDates);
+  const documentsById = new Map([...documents.values()].map(document => [document.id, document]));
+  const journalsById = new Map(rows('journal_entries').map(row => [id(row), row]));
+  const cancellations = new Map<string, RecoveredCancellation>();
+  const allocated = new Set(rows('payment_allocations').map(row => row.document_id));
+  for (const row of correctionRows) {
+    const target = id(row, 'original_id');
+    const document = documentsById.get(target) ?? unsupported('cancellation_document_missing');
+    const operation = id(row, 'operation_id'), originalJournal = id(row, 'original_journal_id'), reversal = id(row, 'reversal_journal_id');
+    const original = journalsById.get(originalJournal) ?? unsupported('cancellation_original_journal_missing');
+    const entry = journalsById.get(reversal) ?? unsupported('cancellation_reversal_missing');
+    const reversalDate = date(entry, 'transaction_date');
+    const created = timestamp(row, 'created_at'), reason = text(row, 'reason', false);
+    const originalDocument = rows('financial_documents').find(row => row.id === target);
+    if (cancellations.has(operation) || documents.has(operation) || allocated.has(target) || document.walkIn ||
+        originalDocument?.operation_id !== original.operation_id || original.source_type !== document.kind ||
+        document.kind !== row.original_type || entry.operation_id !== operation || entry.reversal_of_id !== originalJournal ||
+        entry.source_type !== 'correct' || reversalDate < document.transactionDate) unsupported('cancellation_projection_mismatch');
+    const correction = { id: id(row), operation, originalJournal, reversal, date: reversalDate, created, reason, document };
+    cancellations.set(operation, correction);
+    add('operations', { id: operation, business_id: scope.businessId, operation_type: 'server.correction_import',
+      entity_type: 'transaction_correction', entity_id: correction.id, state: 'completed', result_json: null, created_at: created, completed_at: null });
+  }
+  const returns = projectReturns(scope.businessId, rows, documents, cancelledDates, add);
+  const inventory = projectStock(scope.businessId, rows, documents, add, cancellations, returns);
   const payments = projectPayments(scope.businessId, currency, rows, documents, financial, add);
   const expenses = new Map<string, Row>();
   for (const row of rows('financial_documents')) if (row.kind === 'expense') {
@@ -473,11 +647,42 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     const journalId = id(row), operationId = command === 'invoice' || command === 'receipt' ? derivedUuid(row) : id(row, 'operation_id');
     const document = documents.get(operationId);
     const payment = payments.get(operationId);
-    if (row.state !== 'posted' || row.reversal_of_id !== null || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
+    const cancellation = cancellations.get(operationId);
+    if (row.state !== 'posted' || (!cancellation && row.reversal_of_id !== null) || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
     journals.set(journalId, row);
     operationIds.add(operationId);
     const transactionDate = date(row, 'transaction_date');
     const journalLines = linesByJournal.get(journalId) ?? [];
+    if (cancellation) {
+      const originalLines = linesByJournal.get(cancellation.originalJournal) ?? [];
+      const signatures = (rows: Row[], reverse: boolean) => rows.map(line => canonicalJson([
+        text(line, 'account_key'), integer(line, reverse ? 'credit_minor' : 'debit_minor'),
+        integer(line, reverse ? 'debit_minor' : 'credit_minor'), nullableText(line, 'party_type'),
+        nullableText(line, 'party_id'), nullableText(line, 'financial_account_id'),
+      ])).sort();
+      if (cancellation.reversal !== journalId || originalLines.length < 2 ||
+        canonicalJson(signatures(originalLines, true)) !== canonicalJson(signatures(journalLines, false))) {
+        unsupported('cancellation_journal_mismatch');
+      }
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
+        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: cancellation.reason,
+        source_type: 'transaction_correction', source_id: cancellation.document.id, reversal_of_id: cancellation.originalJournal,
+        state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      add('transaction_corrections', { id: cancellation.id, business_id: scope.businessId, original_type: cancellation.document.kind,
+        original_id: cancellation.document.id, correction_type: 'cancellation', reason: cancellation.reason,
+        operation_id: operationId, correction_journal_id: journalId, created_at: cancellation.created });
+      continue;
+    }
+    const returned = returns.get(operationId);
+    if (returned) {
+      if (returned.kind !== command || returned.date !== transactionDate) unsupported('return_journal_mismatch');
+      verifyReturnJournal(returned, journalLines, ledgerKeys);
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
+        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: returned.number,
+        source_type: command, source_id: returned.id, state: 'draft', currency_code: currency,
+        created_at: timestamp(row, 'created_at'), posted_at: null });
+      continue;
+    }
     const stock = inventory.get(operationId);
     if (stock) {
       const value = stock.moves.get(stock.warehouse)!.value;
@@ -571,6 +776,7 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.journal_import', entity_type: 'journal', entity_id: journalId, state: 'completed', result_json: null, created_at: timestamp(row, 'created_at'), completed_at: null });
     add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: text(row, 'source_type'), source_id: operationId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
   }
+  if ([...returns.keys()].some(operation => !operationIds.has(operation))) unsupported('return_journal_missing');
   if (documents.size) unsupported('missing_invoice_journal');
   if (expenses.size) unsupported('missing_expense_journal');
   if (payments.size) unsupported('missing_payment_journal');
@@ -696,10 +902,16 @@ export function createBusinessRecovery(requestedScope: DownloadScope, assertCurr
         const columns = Object.keys(insert.row);
         await tx.runAsync(`INSERT INTO ${insert.table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...columns.map(key => insert.row[key]));
       };
-      for (const insert of plan) if (insert.table !== 'accounting_periods') await insertPlanned(insert);
-      // Lines are inserted while the parent is a draft. Normal production balance
-      // and immutability triggers validate the transition; none are disabled.
-      for (const insert of plan.filter(item => item.table === 'journal_entries')) await tx.runAsync("UPDATE journal_entries SET state='posted',posted_at=? WHERE business_id=? AND id=? AND state='draft'", insert.row.created_at, scope.businessId, insert.row.id);
+      const reversalIds = new Set(plan.filter(item => item.table === 'journal_entries' && item.row.reversal_of_id).map(item => item.row.id));
+      const isDeferred = (item: Insert) => item.table === 'transaction_corrections' ||
+        (item.table === 'journal_entries' && reversalIds.has(item.row.id)) ||
+        (item.table === 'journal_lines' && reversalIds.has(item.row.journal_entry_id));
+      const post = (insert: Insert) => tx.runAsync("UPDATE journal_entries SET state='posted',posted_at=? WHERE business_id=? AND id=? AND state='draft'", insert.row.created_at, scope.businessId, insert.row.id);
+      for (const insert of plan) if (insert.table !== 'accounting_periods' && !isDeferred(insert)) await insertPlanned(insert);
+      // SQLite enforces a posted original before inserting its reversal.
+      for (const insert of plan) if (insert.table === 'journal_entries' && !isDeferred(insert)) await post(insert);
+      for (const insert of plan) if (isDeferred(insert)) await insertPlanned(insert);
+      for (const insert of plan) if (insert.table === 'journal_entries' && isDeferred(insert)) await post(insert);
       // Import exact locks after historical journals have passed posting
       // triggers. Both are written within the same transaction.
       for (const insert of plan) if (insert.table === 'accounting_periods') await insertPlanned(insert);

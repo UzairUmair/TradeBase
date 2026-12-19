@@ -12,7 +12,7 @@ const identities = new Map(Object.entries({
   businesses: 'business', categories: 'category', units: 'unit', customers: 'customer', suppliers: 'supplier',
   warehouses: 'warehouse', catalog_items: 'catalog_item', financial_accounts: 'financial_account',
   journal_entries: 'journal', payments: 'payment', accounting_periods: 'accounting_period',
-  financial_document_items: 'document_item',
+  financial_document_items: 'document_item', financial_corrections: 'transaction_correction',
 }));
 const compositeKeys = new Map(Object.entries({
   business_members: ['business_id', 'user_id'], ledger_accounts: ['business_id', 'key'],
@@ -25,7 +25,7 @@ const scopedTables = [
   'business_settings', 'chart_of_accounts', 'financial_accounts', 'operations', 'accounting_periods',
   'journal_entries', 'journal_lines', 'payments', 'payment_allocations', 'invoices', 'invoice_items',
   'purchases', 'purchase_items', 'stock_movements', 'stock_balances', 'opening_balances', 'expenses',
-  'account_transfers', 'transaction_corrections', 'sales_returns', 'purchase_returns', 'quotations',
+  'account_transfers', 'transaction_corrections', 'sales_returns', 'purchase_returns', 'sales_return_items', 'purchase_return_items', 'quotations',
   'sync_outbox', 'sync_reconciliation_issues', 'sync_entity_mappings',
 ];
 function check(value: unknown): asserts value {

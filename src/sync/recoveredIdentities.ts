@@ -7,7 +7,7 @@ const identities = new Map(Object.entries({
   businesses: 'business', categories: 'category', units: 'unit', customers: 'customer', suppliers: 'supplier',
   warehouses: 'warehouse', catalog_items: 'catalog_item', financial_accounts: 'financial_account',
   journal_entries: 'journal', payments: 'payment', accounting_periods: 'accounting_period',
-  financial_document_items: 'document_item',
+  financial_document_items: 'document_item', financial_corrections: 'transaction_correction',
 }));
 
 /** Only the authenticated materialization path calls this after projection.
@@ -47,7 +47,7 @@ export async function writeRecoveredIdentities(tx: DatabaseTransaction, scope: D
     const row = JSON.parse(record.row_json);
     if (table === 'customers' && row.is_walk_in === true) continue;
     const kind = table === 'financial_documents' ? row.kind : identities.get(table);
-    if (table === 'financial_documents' && kind !== 'invoice' && kind !== 'purchase' && kind !== 'expense') throw new SyncFailure('integrity');
+    if (table === 'financial_documents' && !['invoice', 'purchase', 'expense', 'sales_return', 'purchase_return'].includes(kind)) throw new SyncFailure('integrity');
     if (!kind) continue;
     if (typeof row.id !== 'string' || canonicalJson({ id: row.id }) !== record.record_key ||
       (table === 'businesses' ? row.id : row.business_id) !== scope.businessId) throw new SyncFailure('integrity');
