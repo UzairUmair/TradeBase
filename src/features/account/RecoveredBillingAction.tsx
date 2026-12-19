@@ -11,7 +11,7 @@ export function RecoveredBillingAction({ businessId, disabled }: { businessId: s
   const [action, setAction] = useState<Action | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<'billingRecoveryFailed' | 'billingRecoveryCloudChanged' | null>(null);
   const controller = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
   useEffect(() => {
@@ -20,7 +20,7 @@ export function RecoveredBillingAction({ businessId, disabled }: { businessId: s
     void readRecoveredBillingAction(businessId).then(value => {
       if (!scope.signal.aborted) setAction(value);
     }).catch(() => {
-      if (!scope.signal.aborted) setFailed(true);
+      if (!scope.signal.aborted) setFailed('billingRecoveryFailed');
     });
     return () => scope.abort();
   }, [businessId]);
@@ -30,14 +30,15 @@ export function RecoveredBillingAction({ businessId, disabled }: { businessId: s
     if (disabled || !scope || scope.signal.aborted || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     try {
       await task(scope.signal);
       const next = await readRecoveredBillingAction(businessId);
       if (!scope.signal.aborted) setAction(next);
-    } catch {
+    } catch (error) {
       if (!scope.signal.aborted) {
-        setFailed(true);
+        setFailed(error instanceof Error && 'code' in error && error.code === 'recovery_cloud_records_changed'
+          ? 'billingRecoveryCloudChanged' : 'billingRecoveryFailed');
         const next = await readRecoveredBillingAction(businessId).catch(() => null);
         if (next && !scope.signal.aborted) setAction(next);
       }
@@ -56,7 +57,7 @@ export function RecoveredBillingAction({ businessId, disabled }: { businessId: s
           if (!signal.aborted) setConfirmation(prepared);
         }
       })} />
-    {failed ? <AppText accessibilityRole="alert" color="warning">{t('billingRecoveryFailed')}</AppText> : null}
+    {failed ? <AppText accessibilityRole="alert" color="warning">{t(failed)}</AppText> : null}
     <BottomSheet visible={!!confirmation} title={t('billingRecoveryUsePhone')}
       onClose={() => { if (!inFlight.current) setConfirmation(null); }}>
       <AppText color="textSecondary">{t('billingRecoveryExplanation')}</AppText>

@@ -27,6 +27,20 @@ export async function listAttachments(businessId: string, entityType: Attachment
     return db.getAllAsync<AttachmentRecord>(`SELECT * FROM attachments WHERE business_id=? AND entity_type=? AND entity_id=? ${includeArchived ? '' : 'AND archived_at IS NULL'} ORDER BY created_at,id`, businessId, entityType, entityId);
   });
 }
+export async function readAttachmentRecovery(businessId: string, entityType: AttachmentEntity, entityId: string) {
+  return inReadTransaction(async db => {
+    await assertAttachmentEntity(db, businessId, entityType, entityId);
+    const files = await db.getAllAsync<AttachmentRecord>(`SELECT * FROM attachments WHERE business_id=? AND entity_type=?
+      AND entity_id=? AND archived_at IS NULL ORDER BY created_at,id`, businessId, entityType, entityId);
+    const counts = await db.getFirstAsync<{ pending: number; needsReview: number }>(`SELECT
+      COUNT(*) FILTER (WHERE status IN ('pending','transferring','retry_scheduled')) AS pending,
+      COUNT(*) FILTER (WHERE status IN ('authorization_required','requires_review')) AS needsReview
+      FROM attachment_sync_intents WHERE business_id=? AND direction='download'
+        AND json_extract(local_metadata_json,'$.entity_type')=? AND json_extract(local_metadata_json,'$.entity_id')=?`,
+    businessId, entityType, entityId);
+    return { files, pending: counts?.pending ?? 0, needsReview: counts?.needsReview ?? 0 };
+  });
+}
 export async function addAttachment(businessId: string, entityType: AttachmentEntity, entityId: string, file: { name: string; bytes: Uint8Array }): Promise<string> {
   const type = attachmentType(file.bytes); const name = attachmentName(file.name, type.extension);
   const sha256 = await attachmentHash(file.bytes); const id = newUuid();

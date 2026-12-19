@@ -1,5 +1,5 @@
 import { cloudAuth } from '@/cloud/runtime';
-import { assertAccountScope, inReadTransaction, inWriteTransaction, requireAccountScope } from '@/database/client';
+import { assertAccountScope, inReadTransaction, inWriteTransaction, requireAccountScope, type DatabaseTransaction } from '@/database/client';
 import { newUuid } from '@/database/ids';
 import { assertAccountAccess, captureAccountAccess } from '@/services/accountAccessEpoch';
 import { useAccountSessionStore } from '@/stores/accountSessionStore';
@@ -9,6 +9,11 @@ import { publishRecoveredWorkspace } from './recoveredWorkspace';
 import { SyncFailure } from './types';
 import { applyCloudSnapshotPage } from './snapshotRecovery';
 import { bounded } from './worker';
+import { assertRecoveredProjectionReady } from './recoveryReadiness';
+import { writeRecoveredIdentities } from './recoveredIdentities';
+import { canonicalJson } from './canonical';
+
+type PublishedScope = Parameters<typeof assertRecoveredProjectionReady>[1];
 
 export const recoveredSections = ['customers', 'catalog_items', 'financial_documents', 'purchases', 'payments', 'stock_balances'] as const;
 export type RecoveredSection = typeof recoveredSections[number];
@@ -78,17 +83,45 @@ async function publishAvailableWorkspace(access: ReturnType<typeof recoveryAcces
 /** Download confirmed history and publish a normal read workspace when the
  * complete financial snapshot passes the stricter transactional checks. */
 export function recoverCloudBusiness(businessId: string, refresh = false): Promise<void> {
-  const access = recoveryAccess(businessId);
-  const key = `${access.epoch}:${businessId}`;
+  return downloadRecovery(businessId, refresh);
+}
+
+export async function refreshPublishedRecovery(previous: PublishedScope, signal: AbortSignal) {
+  return downloadRecovery(previous.businessId, true, { previous, signal });
+}
+
+async function verifyRefreshSource(tx: DatabaseTransaction, previous: PublishedScope) {
+  const { projectUrl, accountId, businessId, snapshotId } = previous;
+  const marker = await tx.getFirstAsync(`SELECT 1 FROM sync_recovery_state r
+    WHERE r.project_url=? AND r.account_id=? AND r.business_id=? AND r.snapshot_id=?
+      AND json_extract(r.manifest_json,'$.publishedSnapshotId')=r.snapshot_id
+      AND NOT EXISTS (SELECT 1 FROM sync_billing_activation WHERE business_id=r.business_id)`,
+  projectUrl, accountId, businessId, snapshotId);
+  if (!marker) throw new DownloadIntegrityError('recovery_refresh_unavailable');
+  await assertRecoveredProjectionReady(tx, previous);
+}
+
+function downloadRecovery(businessId: string, refresh: boolean, published?: { previous: PublishedScope; signal: AbortSignal }): Promise<void> {
+  const access = recoveryAccess(businessId, Boolean(published));
+  const key = `${access.epoch}:${businessId}${published ? ':billing' : ''}`;
   const running = active.get(key);
   if (running) return running;
   const recovery = (async () => {
+    if (published) await inReadTransaction(async tx => {
+      access.check();
+      if (published.signal.aborted) throw new SyncFailure('network');
+      await verifyRefreshSource(tx, published.previous);
+    });
     if (!refresh && await cached(access)) {
       await publishAvailableWorkspace(access, businessId);
       return;
     }
     const account = cloudAuth.captureAccount();
-    const check = () => { access.check(); cloudAuth.assertAccount(account); };
+    const check = () => {
+      access.check();
+      if (published?.signal.aborted) throw new SyncFailure('network');
+      cloudAuth.assertAccount(account);
+    };
     // The server binds recovery readers to the exchanged session. A token
     // refresh can rotate that session without changing the signed-in account.
     const sessionRevision = await cloudAuth.preparePilotSession(account);
@@ -121,7 +154,7 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
     reader.requestId = requestId;
     let limit = PAGE_SIZE;
     async function fetchPage(snapshotId: string | null, cursor: string): Promise<Record<string, unknown>> {
-      return bounded(new AbortController().signal, 25_000, async signal => {
+      return bounded(published?.signal ?? new AbortController().signal, 25_000, async signal => {
         for (;;) {
           check();
           const response = await cloudAuth.requestRecoverySnapshot(account, { businessId, registrationId, requestId, snapshotId, cursor, limit }, signal, sessionRevision);
@@ -154,7 +187,7 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
     if (!saved) {
       await inWriteTransaction(async tx => {
         check();
-        if (await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
+        if (!published && await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
         for (const table of tables) {
           await tx.runAsync(`DELETE FROM ${table} WHERE project_url=? AND account_id=? AND business_id=?`, ...stage);
         }
@@ -174,7 +207,7 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
     // Keep the previous offline copy visible until every page has passed validation.
     await inWriteTransaction(async tx => {
       check();
-      if (await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
+      if (!published && await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', businessId)) throw new DownloadIntegrityError('existing_local_business_requires_reconciliation');
       const sql = 'SELECT cursor FROM sync_download_checkpoints WHERE project_url=? AND account_id=? AND business_id=?';
       const old = await tx.getFirstAsync<{cursor:string}>(sql,...access.params);
       const next = await tx.getFirstAsync<{cursor:string}>(sql,...stage);
@@ -182,16 +215,40 @@ export function recoverCloudBusiness(businessId: string, refresh = false): Promi
       const manifest: RecoveryManifest = ready ? JSON.parse(ready.manifest_json) : {};
       if (manifest.snapshotRequest?.id !== requestId || !manifest.download?.complete || !manifest.snapshot || manifest.snapshot.ordinal !== manifest.snapshot.rowCount) throw new DownloadIntegrityError('snapshot_request_changed');
       if (!next || BigInt(decimalCursor(next.cursor)) < BigInt(decimalCursor(old?.cursor ?? '0'))) throw new DownloadIntegrityError('snapshot_frontier_regression');
+      if (published) {
+        await verifyRefreshSource(tx, published.previous);
+        const records = `SELECT table_name,record_key,revision,row_json FROM sync_server_records
+          WHERE project_url=? AND account_id=? AND business_id=?`;
+        const different = `SELECT 1 FROM (${records} EXCEPT ${records}) LIMIT 1`;
+        if (next.cursor !== published.previous.frontier || generation !== published.previous.generation ||
+          published.previous.accountId !== account.userId || published.previous.projectUrl !== account.url ||
+          await tx.getFirstAsync(different, ...stage, ...access.params) ||
+          await tx.getFirstAsync(different, ...access.params, ...stage)) {
+          throw new DownloadIntegrityError('recovery_cloud_records_changed');
+        }
+        const previousState = await tx.getFirstAsync<{ manifest_json: string }>(
+          'SELECT manifest_json FROM sync_recovery_state WHERE project_url=? AND account_id=? AND business_id=?', ...access.params);
+        if (!previousState) throw new DownloadIntegrityError('recovery_refresh_unavailable');
+        manifest.projection = (JSON.parse(previousState.manifest_json) as RecoveryManifest).projection;
+        manifest.publishedSnapshotId = manifest.snapshot.id;
+      }
       for (const table of tables) {
         await tx.runAsync('DELETE FROM '+table+' WHERE project_url=? AND account_id=? AND business_id=?',...access.params);
         await tx.runAsync('UPDATE '+table+' SET project_url=? WHERE project_url=? AND account_id=? AND business_id=?',account.url,...stage);
+      }
+      if (published) {
+        await tx.runAsync(`UPDATE sync_recovery_state SET state='verifying',manifest_json=?
+          WHERE project_url=? AND account_id=? AND business_id=?`, canonicalJson(manifest), ...access.params);
+        await tx.runAsync('DELETE FROM sync_recovered_identities WHERE project_url=? AND account_id=? AND business_id=?', ...access.params);
+        await writeRecoveredIdentities(tx, scope);
+        await assertRecoveredProjectionReady(tx, { ...scope, snapshotId: manifest.snapshot.id, frontier: next.cursor });
       }
       check();
     });
     reader.live.push(reader.expiresAt);
     reader.requestId = undefined;
     reader.expiresAt = undefined;
-    await publishAvailableWorkspace(access, businessId);
+    if (!published) await publishAvailableWorkspace(access, businessId);
   })().finally(() => active.delete(key));
   active.set(key, recovery);
   return recovery;

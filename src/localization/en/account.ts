@@ -83,5 +83,6 @@ export default {
   billingRecoveryResume: 'Resume billing activation',
   billingRecoveryConfirm: 'Confirm billing transfer',
   billingRecoveryExplanation: 'If the previous billing phone is available, connect it and wait for pending records to sync. Records saved only on that phone will need reconciliation. Continuing removes its billing authority.',
-  billingRecoveryFailed: 'Billing activation needs attention. Try again online. If your snapshot is out of date, contact support before changing billing devices.',
+  billingRecoveryFailed: 'Billing activation could not finish. Reconnect and try again.',
+  billingRecoveryCloudChanged: 'New cloud records arrived after this business was restored. Your saved records are still available. Contact support to reconcile the newer records before moving billing.',
 };

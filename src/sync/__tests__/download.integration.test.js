@@ -47,7 +47,7 @@ const db = require('@/database/client');
 const { createDownloadStore, validateDownloadPage, DOWNLOAD_TABLES } = require('../download');
 const { createBusinessRecovery } = require('../recovery');
 const { createProductionDelivery } = require('../productionDelivery');
-const { readRecoveredBusiness, readRecoveredInvoice, recoverCloudBusiness } = require('../recoveredBusiness');
+const { readRecoveredBusiness, readRecoveredInvoice, recoverCloudBusiness, refreshPublishedRecovery } = require('../recoveredBusiness');
 const { getFinancialReport } = require('@/services/reportService');
 const now = '2026-12-08T10:00:00.000Z';
 let scope;
@@ -488,6 +488,38 @@ test('complete cloud workspace opens normally while billing remains gated', asyn
     {attachment_id:fileId,direction:'download',status:'pending'},
   ]);
   expect(await read(tx => tx.getFirstAsync('SELECT 1 FROM attachments'))).toBeNull();
+
+  // A new Firebase/Worker session can replace the reader evidence without
+  // changing the already-open business, attachment intent, or financial rows.
+  const renewed = snapshotTransport(records, [records.length]);
+  const newDevice = uuid();
+  mockCloudAuth.preparePilotSession.mockResolvedValue(2);
+  mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) =>
+    new Response(JSON.stringify({ ...renewed.reply({ p_from_cursor: input.cursor }), deviceId: newDevice }),
+      { headers: { 'Content-Type': 'application/json' } }));
+  const signal = new AbortController().signal;
+  await refreshPublishedRecovery({ ...scope, snapshotId: fixture.snapshotId, frontier: fixture.frontier }, signal);
+  expect(await read(tx => tx.getFirstAsync('SELECT snapshot_id, state FROM sync_recovery_state WHERE project_url=?', scope.projectUrl)))
+    .toEqual({ snapshot_id: renewed.snapshotId, state: 'verifying' });
+  expect(await read(tx => tx.getAllAsync('SELECT DISTINCT snapshot_id,device_id FROM sync_recovered_identities')))
+    .toEqual([{ snapshot_id: renewed.snapshotId, device_id: newDevice }]);
+  expect(await read(tx => tx.getAllAsync('SELECT attachment_id,direction,status FROM attachment_sync_intents')))
+    .toEqual([{ attachment_id: fileId, direction: 'download', status: 'pending' }]);
+  await expect(read(tx => assertBusinessWritable(tx, businessId))).rejects.toMatchObject({ code: 'WORKSPACE_RECOVERY_REQUIRED' });
+
+  const conflictingRecords = records.map(record => record.table === 'businesses'
+    ? { ...record, row: { ...record.row, name: 'Changed after publication' } } : record);
+  const conflict = snapshotTransport(conflictingRecords, [conflictingRecords.length]);
+  mockCloudAuth.preparePilotSession.mockResolvedValue(3);
+  mockCloudAuth.requestRecoverySnapshot.mockImplementation(async (_scope, input) =>
+    new Response(JSON.stringify(conflict.reply({ p_from_cursor: input.cursor })), { headers: { 'Content-Type': 'application/json' } }));
+  await expect(refreshPublishedRecovery({ ...scope, deviceId: newDevice, snapshotId: renewed.snapshotId, frontier: renewed.frontier }, signal))
+    .rejects.toMatchObject({ code: 'recovery_cloud_records_changed' });
+  expect(await read(tx => tx.getFirstAsync('SELECT snapshot_id FROM sync_recovery_state WHERE project_url=?', scope.projectUrl)))
+    .toEqual({ snapshot_id: renewed.snapshotId });
+  expect(await read(tx => tx.getFirstAsync('SELECT name FROM businesses WHERE id=?', businessId)))
+    .toEqual({ name: capital.business.name });
+  expect(await read(tx => tx.getAllAsync('SELECT operation_id FROM sync_outbox'))).toEqual([]);
 });
 
 test('fresh account SQLite opens recovered customers, products and original invoice numbers without a writer', async () => {

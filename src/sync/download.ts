@@ -24,6 +24,7 @@ export interface DownloadCheckpoint {
   cursor: string; schema_version: number; device_id: string; device_generation: number;
 }
 export interface RecoveryManifest {
+  publishedSnapshotId?: string;
   download?: { complete: boolean; deviceId: string; generation: number; cursor: string; snapshotCursor?: string };
   projection?: { version: 1; status: 'blocked' | 'projected'; blockers: string[]; records?: number };
   snapshot?: { id: string; frontier: string; rowCount: string; ordinal: string; expiresAt: string };
@@ -269,7 +270,7 @@ export function createDownloadStore(requestedScope: DownloadScope, assertCurrent
       if (request && (snapshot ? Date.parse(snapshot.expiresAt) > now : request.startedAt + SNAPSHOT_LIFETIME_MS > now)) {
         return { complete: false as const, requestId: request.id, snapshotId: snapshot?.id ?? null, afterOrdinal: snapshot?.ordinal ?? '0' };
       }
-      if (await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', scope.businessId)) fail('existing_local_business_requires_reconciliation');
+      if (!staging && await tx.getFirstAsync('SELECT id FROM businesses WHERE id=?', scope.businessId)) fail('existing_local_business_requires_reconciliation');
       if (!request && snapshot && Date.parse(snapshot.expiresAt) > now) fail('snapshot_in_progress');
       const candidate = allocateId();
       if (!UUID.test(candidate)) fail('invalid_snapshot_request');

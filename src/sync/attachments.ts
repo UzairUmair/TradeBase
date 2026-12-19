@@ -287,6 +287,7 @@ export class AutomaticAttachmentSync {
           const stamp = new Date(this.options.now?.() ?? Date.now()).toISOString();
           await tx.runAsync(`UPDATE attachment_sync_intents SET status='confirmed',failure=NULL,next_retry_at=0,verified_at=?,updated_at=?
             WHERE project_url=? AND account_id=? AND business_id=? AND attachment_id=?`, stamp, stamp, this.scope.projectUrl, this.scope.accountId, row.business_id, row.attachment_id);
+          if (row.direction === 'download') markCommandChanged(tx);
         });
       } catch (error) {
         this.check(); // Account changes leave old work recoverable; never touch the next account's database.
@@ -301,9 +302,12 @@ export class AutomaticAttachmentSync {
     return nextAt === null ? null : Math.max(0, nextAt - (this.options.now?.() ?? Date.now()));
   }
   private state(row: AttachmentIntent, status: AttachmentIntent['status'], failure: AttachmentIntent['failure'], nextRetryAt: number) {
-    return this.transaction(tx => tx.runAsync(`UPDATE attachment_sync_intents SET status=?,failure=?,attempt_count=?,next_retry_at=?,updated_at=?
-      WHERE project_url=? AND account_id=? AND business_id=? AND attachment_id=?`, status, failure, row.attempt_count, nextRetryAt,
-    new Date(this.options.now?.() ?? Date.now()).toISOString(), this.scope.projectUrl, this.scope.accountId, row.business_id, row.attachment_id));
+    return this.transaction(async tx => {
+      await tx.runAsync(`UPDATE attachment_sync_intents SET status=?,failure=?,attempt_count=?,next_retry_at=?,updated_at=?
+        WHERE project_url=? AND account_id=? AND business_id=? AND attachment_id=?`, status, failure, row.attempt_count, nextRetryAt,
+      new Date(this.options.now?.() ?? Date.now()).toISOString(), this.scope.projectUrl, this.scope.accountId, row.business_id, row.attachment_id);
+      if (row.direction === 'download' && (status === 'authorization_required' || status === 'requires_review')) markCommandChanged(tx);
+    });
   }
   private async assertEntity(tx: Database, row: AttachmentRecord) {
     if (!Object.hasOwn(ATTACHMENT_ENTITIES, row.entity_type)) throw new TransferError('integrity');

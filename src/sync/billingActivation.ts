@@ -16,6 +16,10 @@ function check(ok: unknown): asserts ok {
 
 type RecoveredBillingScope = Parameters<typeof assertRecoveredProjectionReady>[1];
 
+export class BillingSnapshotNeedsRefresh extends SyncFailure {
+  constructor() { super('authorization'); }
+}
+
 /** Obtain the previous writer from the server and bind confirmation to this
  * account, reader, generation and snapshot. A pending intent resumes separately. */
 export async function prepareRecoveredBillingConfirmation(auth: CloudAuthClient, account: CloudAccountScope,
@@ -37,6 +41,7 @@ export async function prepareRecoveredBillingConfirmation(auth: CloudAuthClient,
     { businessId: scope.businessId, snapshotId: scope.snapshotId }, signal, revision);
   if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     await response.body?.cancel();
+    if (response.status === 403 || response.status === 409) throw new BillingSnapshotNeedsRefresh();
     throw new SyncFailure(response.status >= 500 ? 'server' : 'authorization');
   }
   const previousDeviceId = validateBillingRecoveryPreview(scope, await readReceipt(response.body, signal, current, 2048));
