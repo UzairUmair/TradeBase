@@ -1,10 +1,10 @@
 # Current development checkpoint
 
-## Build 18 recovery candidate
+## Build 18 recovery verification
 
 The production recovery snapshot adds immutable operation evidence to authorized inventory rows. The client checks opening stock, adjustments, counts, paired warehouse transfers and their financial effects before publishing a writable candidate. Returns and corrections now appear in Cloud History. Full writable projection of return and correction effects and legacy records without authoritative evidence still require coverage.
 
-The attachment scheduler now uploads new managed files from a verified billing device after confirming their parent records. Firebase sign-in retries one transient cloud session failure during the exchange or account lookup. Native and hosted acceptance is recorded separately below.
+The attachment scheduler now uploads new managed files from a verified billing device after confirming their parent records. Firebase sign-in retries one transient cloud session failure during the exchange or account lookup. The signed Build 18 APK installed over Build 17. After clearing the dedicated Android QA installation, the same Firebase sign-in opened the normally published synthetic workspace. Android transferred billing to generation 2 and automatically uploaded one managed PDF, which Neon recorded as client_verified. Full writable recovery of corrections, returns and older unsupported rows remains open. See [deployment and test evidence](CLOUD_RECOVERY_LIVE.md).
 
 ## Build 17 recovery verification
 
