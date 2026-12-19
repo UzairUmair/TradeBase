@@ -1,4 +1,10 @@
 export default {
+  missingDocument: 'Document not found',
+  openEstimates: 'View price estimates',
+  openBills: 'View bills',
+  estimateCreated: 'Price estimate created',
+  billCreated: 'Bill created',
+  missingCustomer: 'Customer not found',
   convertEstimate: 'Convert to invoice', convertedBill: 'View converted invoice',
   salesTitle: 'Sales',
   salesRecorded: 'Total sales recorded',

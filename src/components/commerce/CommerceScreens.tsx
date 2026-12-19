@@ -94,7 +94,7 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
   const [conversionId] = useState(newUuid); const converting = useRef(false);
   const [conversionBusy, setConversionBusy] = useState(false); const [conversionError, setConversionError] = useState('');
   const d = quotation ? db.quotations.find(q => q.id === id) : db.invoices.find(i => i.id === id);
-  if(!d) return <Page title="Document not found"><EmptyState compact /><AppButton label="View invoices" onPress={() => go('/invoices')} /></Page>;
+  if(!d) return <Page title={t('missingDocument')}><EmptyState compact /><AppButton label={quotation ? t('openEstimates') : t('openBills')} onPress={() => go(quotation ? '/quotations' : '/invoices')} /></Page>;
   const totals = docTotals(d); const v = 'state' in d ? invoiceView(db, d) : null;
   const documentProps = { business: toDocBusiness(db.business), customer: db.customers.find(c => c.id === d.customerId) ?? { name: 'Walk-in customer' }, number: d.number, date: d.date, lines: toDocLines(d.items), totals, notes: d.notes, terms: d.terms, currency: db.business.currency, taxRate: d.taxRate };
   const convert = async () => {
@@ -122,12 +122,12 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
     </Card>
     {mode === 'preview' && <DocumentPreview>{'validUntil' in d ? <QuotationDocument {...documentProps} validUntil={d.validUntil} statusLabel={d.status} /> : null}</DocumentPreview>}
     {mode === 'receipt' && v && 'state' in d && d.state === 'final' && <DocumentPreview size="thermal80"><ThermalReceipt {...documentProps} width={80} received={v.paid} change={0} method="Cash" customerName={v.customerName} footerNote="Recorded locally · no electronic payment initiated" /></DocumentPreview>}
-    {mode === 'activity' ? <><Row title="Document created" detail={`${date(d.date)} · ${d.number}`} />{db.payments.filter(p => p.allocations.some(a => a.docId === d.id)).map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.status}`} />)}</> : mode === 'detail' ? <>
+    {mode === 'activity' ? <><Row title={quotation ? t('estimateCreated') : t('billCreated')} detail={`${date(d.date)} · ${d.number}`} />{db.payments.filter(p => p.allocations.some(a => a.docId === d.id)).map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.status}`} />)}</> : mode === 'detail' ? <>
       {d.items.map(i => <Card key={i.id}>
         <KeyValueRow label={i.name} hint={`${i.qty} × ${money(i.unitPrice)}${i.discountPct ? ' − ' + i.discountPct + '%' : ''}`} value={money(lineTotal(i))} />
       </Card>)}
       <Card>
-        <KeyValueRow label={t('sumLabel')} value={money(totals.subtotal)} />
+        {!!(totals.discount || totals.tax || totals.shipping || totals.otherCharges) && <KeyValueRow label={t('sumLabel')} value={money(totals.subtotal)} />}
         {!!totals.discount && <KeyValueRow label={t('lessLabel')} value={money(totals.discount)} />}
         {!!totals.tax && <KeyValueRow label={t('taxLabel')} value={money(totals.tax)} />}
         {!!(totals.shipping + totals.otherCharges) && <KeyValueRow label={t('extrasLabel')} value={money(totals.shipping + totals.otherCharges)} />}
@@ -267,6 +267,7 @@ export function CustomerList() {
   return <PartyList kind="customer" />;
 }
 export function CustomerForm({ edit = false }: { edit?: boolean }) {
+  const { t } = useTranslation();
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const actions = useDataActions(); const existing = db.customers.find(c => c.id === id);
   const [name, setName] = useState(edit ? existing?.name ?? '' : ''); const [phone, setPhone] = useState(edit ? existing?.phone ?? '' : ''); const [email, setEmail] = useState(edit ? existing?.email ?? '' : ''); const [address, setAddress] = useState(edit ? existing?.address ?? '' : ''); const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -284,14 +285,14 @@ export function CustomerForm({ edit = false }: { edit?: boolean }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save customer.'); }
     finally { setSaving(false); }
   };
-  if(edit && !existing) return <Page title="Customer not found"><EmptyState compact /></Page>;
+  if(edit && !existing) return <Page title={t('commerceV2:missingCustomer')}><EmptyState compact /></Page>;
   return <Page title={edit ? 'Edit customer' : 'New customer'} footer={<StickyFooter><AppButton label="Save customer" loading={saving} onPress={save} /></StickyFooter>}><AppTextInput label="Customer name" value={name} onChangeText={setName} /><AppTextInput label="Phone" keyboardType="phone-pad" value={phone} onChangeText={setPhone} /><AppTextInput label="Email (optional)" keyboardType="email-address" autoCapitalize="none" value={email} onChangeText={setEmail} /><AppTextInput label="Address" value={address} onChangeText={setAddress} />{error ? <AppText color="danger">{error}</AppText> : null}</Page>;
 }
 export function CustomerDetail({ mode = 'detail' }: { mode?: 'detail' | 'ledger' | 'statement' | 'payments' | 'advance' | 'credit' }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const { money, date } = useFormatters(); const c = db.customers.find(c => c.id === id);
   const { t } = useTranslation();
   const [contactError,setContactError]=useState(false);
-  if(!c) return <Page title="Customer not found"><EmptyState compact /></Page>;
+  if(!c) return <Page title={t('commerceV2:missingCustomer')}><EmptyState compact /></Page>;
   const summary = customerSummary(db, c.id);
   const entries = customerLedger(db, id);
   return <Page title={mode === 'detail' ? c.name : `${c.name} · ${mode}`}>

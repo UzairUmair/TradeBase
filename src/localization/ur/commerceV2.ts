@@ -1,4 +1,10 @@
 export default {
+  missingDocument: 'دستاویز نہیں ملی',
+  openEstimates: 'قیمت کے تخمینے دیکھیں',
+  openBills: 'بل دیکھیں',
+  estimateCreated: 'قیمت کا تخمینہ بنایا گیا',
+  billCreated: 'بل بنایا گیا',
+  missingCustomer: 'گاہک نہیں ملا',
   convertEstimate: 'انوائس میں تبدیل کریں', convertedBill: 'بنائی گئی انوائس دیکھیں',
   salesTitle: 'فروخت',
   salesRecorded: 'درج شدہ کل فروخت',
