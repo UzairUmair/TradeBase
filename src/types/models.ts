@@ -247,7 +247,7 @@ export interface Payment {
   partyId: ID | null;
   date: ISODate;
   amount: number;
-  method: PaymentMethod;
+  method: PaymentMethod | 'unknown';
   /** e.g. "Easypaisa", "JazzCash", cheque number. */
   methodLabel?: string;
   accountId: ID;

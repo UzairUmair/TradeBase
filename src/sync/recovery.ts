@@ -439,11 +439,14 @@ function projectPayments(
     const journal = journalDates.get(operation) ?? unsupported('missing_payment_journal');
     const created = timestamp(journal, 'created_at');
     add('operations', { id: operation, business_id: business, operation_type: 'server.payment_import', entity_type: 'payment', entity_id: payment, state: 'completed', result_json: null, created_at: created, completed_at: null });
-    // Legacy snapshots omit tender. SQLite requires a real method; 'other' is not an unknown sentinel.
-    const method = storedPaymentMethods.find(value => value === row.payment_method) ?? unsupported('missing_or_invalid_payment_method');
+    // Old receipts can prove the posting without recording the tender. Retain that
+    // distinction through the required storage enum, presentation and later corrections.
+    const missingMethod = row.payment_method == null;
+    const method = missingMethod ? 'other' :
+      storedPaymentMethods.find(value => value === row.payment_method) ?? unsupported('missing_or_invalid_payment_method');
     add('payments', { id: payment, business_id: business, payment_number: text(row, 'document_number', false), operation_id: operation,
       direction: partyType === 'customer' ? 'in' : 'out', party_type: walkIn ? 'other' : partyType, party_id: walkIn ? null : party, financial_account_id: account,
-      currency_code: currency, payment_method: method, transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
+      currency_code: currency, payment_method: method, historical_method_missing: missingMethod ? 1 : 0, transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
     let allocated = 0n;
     const linkedDocuments = new Set<string>();
     for (const allocation of allocations.get(payment) ?? []) {

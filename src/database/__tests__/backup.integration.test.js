@@ -154,6 +154,7 @@ test('migration row tampering is rejected even when the maximum version matches'
 async function legacyBackup(archive, version) {
   const source = await require('expo-sqlite').deserializeDatabaseAsync(archive);
   try {
+    if (version < 16) await source.execAsync('ALTER TABLE payments DROP COLUMN historical_method_missing;');
     if (version < 15) await source.execAsync('DROP TABLE sync_billing_activation;');
     if (version < 14) await source.execAsync('DROP TABLE sync_recovered_identities;');
     if (version < 13) await source.execAsync('DROP TABLE invoice_template_defaults;');
@@ -167,7 +168,7 @@ async function legacyBackup(archive, version) {
   } finally { await source.closeAsync(); }
 }
 
-test.each([11, 12, 13, 14])('schema %i backup upgrades on preview and restore', async version => {
+test.each([11, 12, 13, 14, 15])('schema %i backup upgrades on preview and restore', async version => {
   const bytes = await legacyBackup(await createBackup(), version);
   expect((await previewBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
   expect((await restoreBackup(bytes)).schemaVersion).toBe(CURRENT_SCHEMA_VERSION);

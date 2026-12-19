@@ -985,4 +985,12 @@ export const migrations: readonly Migration[] = [
         BEGIN SELECT RAISE(ABORT,'Invalid billing intent'); END;
     `,
   },
+  {
+    version: 16,
+    name: 'historical_payment_tender',
+    sql: `
+      ALTER TABLE payments ADD COLUMN historical_method_missing INTEGER NOT NULL DEFAULT 0
+        CHECK(historical_method_missing IN (0,1) AND (historical_method_missing=0 OR payment_method='other'));
+    `,
+  },
 ];

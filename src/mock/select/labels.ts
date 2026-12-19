@@ -2,12 +2,13 @@ import type {
   BusinessType, PaymentMethod, PermissionKey, ReturnReason, Role, StockAdjustmentReason,
 } from '@/types';
 
-export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod | 'unknown', string> = {
   cash: 'Cash',
   bank: 'Bank transfer',
   card: 'Card',
   cheque: 'Cheque',
   wallet: 'Mobile wallet',
+  unknown: 'Method not recorded',
 };
 
 export const RETURN_REASON_LABELS: Record<ReturnReason, string> = {

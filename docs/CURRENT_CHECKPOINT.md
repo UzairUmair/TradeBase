@@ -1,5 +1,9 @@
 # Current development checkpoint
 
+## Build 20 recovery candidate
+
+Older cloud payments with verified financial effects can restore without recorded tender. SQLite preserves the absence separately from its existing payment-method enum, and payment lists and reports display Method not recorded. Reissuing a cancelled invoice's payment still requires the actual source tender. Schema 15 backups upgrade through the existing validation path.
+
 ## Build 19 recovery candidate
 
 The recovery projection verifies original document and line links, stock effects and return credit journals before publishing supported sales and purchase returns. It restores invoice and purchase cancellations when the original unpaid document, exact reversal journal and any reversing stock agree. The isolated PostgreSQL and clean SQLite test confirmed a posted credit note and invoice cancellation, followed by a new posting after billing transfer. Other correction types and historical payment rows without recorded tender remain gated.

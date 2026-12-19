@@ -323,14 +323,12 @@ test.each([
   const store = createDownloadStore(scope);
   const recovery = createBusinessRecovery(scope);
   const payment = rows.find(([table]) => table === 'payments')[1];
-  for (const method of [undefined, 'invalid']) {
-    if (method !== undefined) payment.payment_method = method;
-    await store.applyPage(page(rows));
-    expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, writable: false, blockers: ['missing_or_invalid_payment_method'] });
-    expect(await read(tx => tx.getAllAsync('SELECT * FROM payments'))).toEqual([]);
-    await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
-  }
-  payment.payment_method = 'card';
+  payment.payment_method = 'invalid';
+  await store.applyPage(page(rows));
+  expect(await recovery.projectSupportedSnapshot()).toMatchObject({ projected: false, writable: false, blockers: ['missing_or_invalid_payment_method'] });
+  expect(await read(tx => tx.getAllAsync('SELECT * FROM payments'))).toEqual([]);
+  await db.inWriteTransaction(tx => tx.execAsync('DELETE FROM sync_server_records; DELETE FROM sync_download_checkpoints; DELETE FROM sync_recovery_state;'));
+  payment.payment_method = untracked ? null : 'card';
   purchaseHeader.due_date = '2027-01-31';
   const bad = structuredClone(rows);
   bad.find(([table, row]) => table === 'journal_lines' && row.account_key === 'accounts_receivable')[1].party_id = uuid();
@@ -361,8 +359,8 @@ test.each([
     .toEqual({ description_snapshot: 'Original Service', sku_snapshot: 'OLD' });
   expect(await read(tx => tx.getFirstAsync('SELECT SUM(debit_minor-credit_minor) AS balance FROM journal_lines WHERE party_type=? AND party_id=?', 'customer', customer)))
     .toEqual({ balance: walkIn ? null : 600 });
-  expect(await read(tx => tx.getFirstAsync('SELECT payment_number, payment_method, amount_minor, party_type, party_id FROM payments WHERE id=?', receipt)))
-    .toEqual({ payment_number: 'REC-000001', payment_method: 'card', amount_minor: received, party_type: walkIn ? 'other' : 'customer', party_id: walkIn ? null : customer });
+  expect(await read(tx => tx.getFirstAsync('SELECT payment_number, payment_method, historical_method_missing, amount_minor, party_type, party_id FROM payments WHERE id=?', receipt)))
+    .toEqual({ payment_number: 'REC-000001', payment_method: untracked ? 'other' : 'card', historical_method_missing: untracked ? 1 : 0, amount_minor: received, party_type: walkIn ? 'other' : 'customer', party_id: walkIn ? null : customer });
   expect(await read(tx => tx.getFirstAsync('SELECT invoice_id, amount_minor FROM payment_allocations WHERE payment_id=?', receipt)))
     .toEqual({ invoice_id: document, amount_minor: received });
   if (walkIn) {
