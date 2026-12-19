@@ -11,13 +11,17 @@ import { defaultInvoiceTemplate, type InvoicePrintModel } from '@/services/invoi
 import { useAppStore } from '@/stores/appStore';
 import { formatDate } from '@/utils/format';
 import { useInvoiceTemplateChoice } from '@/hooks/useInvoiceTemplateChoice';
+import { openBusiness } from '@/services/accountCoordinator';
+import { useAccountAction } from './useAccountAction';
 
 type Page = NonNullable<Awaited<ReturnType<typeof readRecoveredBusiness>>>;
 
 export function RecoveredBusinessScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { t } = useTranslation('account');
-  const business = useAccountSessionStore(s => s.businesses.find(row => row.id === id && !row.archivedAt && !row.localAvailable));
+  const membership = useAccountSessionStore(s => s.businesses.find(row => row.id === id && !row.archivedAt));
+  const business = membership?.localAvailable ? undefined : membership;
+  const { busy: opening, error: openError, run } = useAccountAction();
   const { choice: templateChoice } = useInvoiceTemplateChoice(business?.id);
   const userId = useAccountSessionStore(s => s.user?.id);
   const online = useAccountSessionStore(s => s.online);
@@ -59,6 +63,15 @@ export function RecoveredBusinessScreen() {
     })().catch(() => { if (current) setContent({ key, failed: true }); });
     return () => { current = false; };
   }, [userId, business?.id, online, section, after, key]);
+
+  if (membership?.localAvailable && userId) return <AccountFrame title={membership.name} subtitle={t('availableLocally')}>
+    <AppButton label={t('openBusiness')} loading={opening} onPress={() => void run(async () => {
+      await openBusiness(membership.id);
+      router.replace('/(tabs)');
+    }, 'open:' + membership.id)} />
+    {openError ? <AppText accessibilityRole="alert" color="danger">{openError}</AppText> : null}
+    <AppButton variant="secondary" label={t('businessesTitle')} disabled={opening} onPress={() => router.replace('/businesses')} />
+  </AccountFrame>;
 
   if (business && userId && invoiceId) return <AccountFrame title={(invoice?.key === invoiceKey ? invoice.model?.number : undefined) ?? t('cloudHistory')} subtitle={t('cloudHistoryReadOnly')}>
     <AppButton variant="secondary" label={t('common:actions.back')} onPress={() => setInvoiceId(undefined)} />

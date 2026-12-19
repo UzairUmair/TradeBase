@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Production Android billing acceptance
+
+Build 16 restored a populated business after clearing data on the second dedicated Android QA installation and signing in with the same Firebase account. Android confirmed billing transfer and created offline invoice `INV-000258`. Neon recorded one matching invoice and receipt after reconnect and retained both counts across a cold restart and another reconnect. Production Worker `d359efc2-f88b-421f-925e-b2606d71f717` enables billing transfer for eligible owners. [Deployment and Android evidence](CLOUD_RECOVERY_LIVE.md).
+
+The next recovery work is safe refresh of a published snapshot and authoritative reconciliation for incomplete historical workspaces. The two older QA registrations had no initialization receipts or confirmed financial documents.
+
 ## Billing receipt recovery checkpoint · 18 December 2026
 
 Production Neon billing replacement functions are present and the matching Cloudflare Worker serves production with the public replacement route disabled. Native PostgreSQL verifies the exact receipt after Firebase bearer expiry. Confirmed file references now stage downloads during workspace publication. See [deployment and acceptance evidence](CLOUD_RECOVERY_LIVE.md). General release remains gated on installed Android testing and remaining recovery cases.

@@ -152,7 +152,13 @@ const isId = value => typeof value === 'string' && uuid.test(value);
 const positiveCounter = value => typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value)
   && Number.isSafeInteger(Number(value));
 
-async function replaceBilling(request, access, v2 = false) {
+function assertBillingBusiness(pilotBusiness, businessId) {
+  if (pilotBusiness !== undefined && (!isId(pilotBusiness) || pilotBusiness.toLowerCase() !== businessId.toLowerCase())) {
+    throw new RequestError(404, 'operation_not_supported');
+  }
+}
+
+async function replaceBilling(request, access, v2 = false, pilotBusiness) {
   const body = await readObject(request, 1024);
   const { businessId, deviceId, snapshotId, expectedGeneration, expectedFrontier, confirmedPreviousDevice } = body;
   if (Object.keys(body).length !== (v2 ? 8 : 6)
@@ -162,6 +168,7 @@ async function replaceBilling(request, access, v2 = false) {
       || !positiveCounter(expectedGeneration) || Number(expectedGeneration) >= Number.MAX_SAFE_INTEGER
       || !positiveCounter(expectedFrontier)) throw new RequestError(400, 'invalid_request');
 
+  if (v2) assertBillingBusiness(pilotBusiness, businessId);
   const result = v2 ? await access.replaceRecoveredBillingDeviceV2(body) : await access.replaceRecoveredBillingDevice(body);
   if (v2 && (result?.schemaVersion !== 2 || Object.keys(result).length !== 7 || !isId(result.accountId)
       || result.operationId !== body.operationId.toLowerCase() || result.snapshotId !== snapshotId.toLowerCase()
@@ -268,13 +275,14 @@ export function createWorker({ verify = verifyFirebaseIdentity, issue = issueSes
             ![businessId, snapshotId].every(id => typeof id === 'string' && uuid.test(id))) {
             throw new RequestError(400, 'invalid_request');
           }
+          assertBillingBusiness(env.BILLING_DEVICE_REPLACEMENT_V2_PILOT_BUSINESS, businessId);
           return json(200, await access.previewRecoveredBillingDevice({ businessId, snapshotId }));
         }
         if (url.pathname === '/recovery/v2/replace-billing') {
           if (env.BILLING_DEVICE_REPLACEMENT_V2 !== 'true' || request.method !== 'POST' || url.search) {
             throw new RequestError(404, 'operation_not_supported');
           }
-          return json(200, await replaceBilling(request, access, true));
+          return json(200, await replaceBilling(request, access, true, env.BILLING_DEVICE_REPLACEMENT_V2_PILOT_BUSINESS));
         }
         if (url.pathname === '/recovery/v1/replace-billing') {
           if (env.BILLING_DEVICE_REPLACEMENT !== 'true' || request.method !== 'POST' || url.search) {

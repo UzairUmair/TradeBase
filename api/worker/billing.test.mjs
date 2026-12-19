@@ -116,3 +116,25 @@ test('billing preview accepts only a session and a business snapshot pair', asyn
   assert.deepEqual(await response.json(), preview);
   assert.equal(calls, 1);
 });
+
+test('a staged billing pilot limits both V2 routes to its configured business', async () => {
+  const { businessId, snapshotId } = input;
+  const env = { BILLING_DEVICE_REPLACEMENT_V2: 'true', BILLING_DEVICE_REPLACEMENT_V2_PILOT_BUSINESS: businessId };
+  const seen = [];
+  const worker = withAccess({ accessFor: () => ({
+    previewRecoveredBillingDevice() { seen.push('preview'); throw { code: '42501' }; },
+    replaceRecoveredBillingDeviceV2() { seen.push('replace'); throw { code: '42501' }; },
+  }) });
+  const attempt = async (id, settings) => Promise.all([
+    worker.fetch(new Request('https://worker.invalid/recovery/v2/billing-preview', {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ businessId: id, snapshotId }),
+    }), settings),
+    post(worker, { ...input, businessId: id, operationId: crypto.randomUUID(), deviceKey: token }, settings, token, '', 'v2'),
+  ]).then(results => results.map(result => result.status));
+  assert.deepEqual(await attempt(crypto.randomUUID(), env), [404, 404]);
+  assert.deepEqual(await attempt(businessId, { ...env, BILLING_DEVICE_REPLACEMENT_V2_PILOT_BUSINESS: '' }), [404, 404]);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(await attempt(businessId, env), [403, 403]);
+  assert.deepEqual(seen.sort(), ['preview', 'replace']);
+});
