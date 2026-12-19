@@ -192,6 +192,7 @@ test('financial terms roundtrip',async()=>{
    const first=snapshot(randomUUID(),null,'0',1);
    scope.deviceId=first.deviceId;
    expect(scope.deviceId).not.toBe(device.deviceId);
+
  }
  const result=await require('../src/sync/snapshotRecovery').recoverSnapshot(scope,async args=>{
    if(!replacement)return callRpc('sync_snapshot',args);
@@ -199,6 +200,24 @@ test('financial terms roundtrip',async()=>{
    return page;
  },()=>{},new AbortController().signal);
  if(!result.recovery?.projected) throw Error(JSON.stringify(result));
+ if(replacement){
+   const {planProjection}=require('../src/sync/recovery');
+   const staged=await read(tx=>tx.getAllAsync('SELECT table_name,record_key,row_json,revision FROM sync_server_records WHERE business_id=?',businessId));
+   expect(planProjection(scope,staged)).toEqual(expect.arrayContaining([
+     expect.objectContaining({table:'sales_returns'}),
+     expect.objectContaining({table:'transaction_corrections'}),
+   ]));
+   const corrupt=(table, matches, fields)=>staged.map(record=>{
+     const row=JSON.parse(record.row_json);
+     return record.table_name===table && matches(row)
+       ? {...record,row_json:JSON.stringify({...row,...fields})} : record;
+   });
+   expect(()=>planProjection(scope,corrupt('financial_document_items', row=>row.original_item_id!==null,
+     {original_item_id:randomUUID()}))).toThrow('return_original_line_missing');
+   expect(()=>planProjection(scope,corrupt('financial_corrections', ()=>true,
+     {original_journal_id:randomUUID()}))).toThrow('cancellation_original_journal_missing');
+
+ }
  expect(result.recovery.writable).toBe(false);
  await require('../src/sync/recoveredIdentities').recordRecoveredIdentities(scope,()=>{});
  const get=(sql,id)=>read(tx=>tx.getFirstAsync(sql,id));
