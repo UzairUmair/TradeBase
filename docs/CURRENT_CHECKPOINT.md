@@ -1,8 +1,10 @@
 # Current development checkpoint
 
-## Build 20 recovery candidate
+## Build 20 Android recovery verification
 
 Older cloud payments with verified financial effects can restore without recorded tender. SQLite preserves the absence separately from its existing payment-method enum, and payment lists and reports display Method not recorded. Reissuing a cancelled invoice's payment still requires the actual source tender. Schema 15 backups upgrade through the existing validation path.
+
+The [signed Build 20 APK](https://expo.dev/artifacts/eas/CiOoA9wfo-u_GHhnlaRuiWZZscL8qEkFbCNH7WuFUeY.apk) passed the dedicated Android reset and recovery test. The previously uploaded PDF opened in Android sharing with networking disabled. The combined history business initially opened in Cloud History and published on the subsequent sign-in. Android restored credit note SRN-000130, cancelled invoice INV-000002 and legacy receipt REC-000002, then transferred billing and issued offline invoice INV-000131. Neon held one invoice, one cash-sale operation and one receipt after reconnect and another reconnect following a cold restart. See the [release evidence](CLOUD_RECOVERY_LIVE.md).
 
 ## Build 19 recovery candidate
 
