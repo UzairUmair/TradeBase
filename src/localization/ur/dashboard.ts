@@ -24,6 +24,7 @@ export default {
   cashFlow: 'نقد کی آمد و رفت',
   netCash: 'خالص نقد بہاؤ',
   stockAlerts: 'اسٹاک الرٹس',
+  requestingUploadCheck: 'اپ لوڈ کی جانچ کی درخواست ہو رہی ہے۔ تصدیق تک باقی ریکارڈ یہیں رہے گا۔',
   refreshFailedTitle: 'ریکارڈ تازہ نہیں ہو سکے',
   refreshFailedBody: 'آپ کا محفوظ ریکارڈ ابھی بھی موجود ہے۔ تیار ہوں تو دوبارہ کوشش کریں۔',
   lowStock: 'کم اسٹاک',

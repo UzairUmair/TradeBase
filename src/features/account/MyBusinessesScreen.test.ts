@@ -2,6 +2,7 @@
 import { needsMembershipRefresh, prepareHistory } from './MyBusinessesScreen';
 import { recoverCloudBusiness } from '@/sync/recoveredBusiness';
 
+jest.mock('@/components/brand/SceneArt', () => ({ SceneArt: () => null }));
 jest.mock('lucide-react-native', () => ({}));
 jest.mock('@/sync/recoveredBusiness', () => ({ recoverCloudBusiness: jest.fn() }));
 jest.mock('@/sync/recoveredBillingAction', () => ({ readRecoveredBillingAction: jest.fn() }));

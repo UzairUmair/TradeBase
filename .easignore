@@ -1,0 +1,83 @@
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+example
+
+# generated native folders
+/ios
+/android
+
+# hoplite
+.hoplite/
+
+# Local financial data, recovery files and secrets
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.backup
+*.tbbackup
+*.tbworkspace
+/api/supabase/.temp/
+/api/supabase/.branches/
+.env
+.env.*
+!.env.example
+*.apk
+*.aab
+
+# Windows-encrypted private audit captures and Python runtime cache
+*.dpapi
+__pycache__/
+.neon
+/api/worker/.wrangler/
+
+# Local verification bundles and scratch files
+.tmp/
+
+# EAS local signing configuration
+/credentials.json
+
+# Development-only artwork and screenshots
+/design-references/
+/docs/evidence/
+/.claude/
+/.codex/
+*.mp4
+*.keystore

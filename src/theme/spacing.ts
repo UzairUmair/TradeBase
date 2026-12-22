@@ -8,6 +8,10 @@ export const spacing = {
   '2xl': 24,
   '3xl': 32,
   '4xl': 40,
+  section: 28,
+  '5xl': 48,
+  '6xl': 56,
+  '7xl': 64,
 } as const;
 export type SpacingToken = keyof typeof spacing;
 
@@ -17,7 +21,8 @@ export const radius = {
   md: 12,
   lg: 16,
   xl: 20,
-  sheet: 24,
+  sheet: 28,
+  panel: 32,
   pill: 999,
 } as const;
 

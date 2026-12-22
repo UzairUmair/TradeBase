@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppButton, AppText, AppTextInput, Card, DateField } from '@/components/ui';
+import { useTranslation } from 'react-i18next';
+import { useEffect, useRef, useState } from 'react';
+import { AppButton, AppText, AppTextInput, Card, DateField, LoadingState } from '@/components/ui';
 import { newUuid } from '@/database/ids';
 import { closeAccountingPeriod, listAccountingPeriods, periodConfirmation, reopenAccountingPeriod, type AccountingPeriod } from '@/services/accountingPeriodService';
 import { assertDate } from '@/services/postingSupport';
@@ -9,9 +10,12 @@ import { todayLocal } from '@/utils/localDate';
 type Request = Parameters<typeof closeAccountingPeriod>[0] & { periodId?: string };
 
 export function AccountingPeriodsPanel() {
+  const { i18n } = useTranslation();
+  const text = (en: string, ur: string) => i18n.language.startsWith('ur') ? ur : en;
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const activeBusinessId = useAppStore(state => state.activeBusinessId);
   const [businessId] = useState(activeBusinessId);
-  const [periods, setPeriods] = useState<AccountingPeriod[]>([]);
+  const [periods, setPeriods] = useState<AccountingPeriod[] | null | undefined>(undefined);
   const [selected, setSelected] = useState<AccountingPeriod | null>(null);
   const [startDate, setStartDate] = useState(todayLocal);
   const [endDate, setEndDate] = useState(todayLocal);
@@ -24,17 +28,25 @@ export function AccountingPeriodsPanel() {
   const [error, setError] = useState('');
   const writing = useRef(false);
   const changed = activeBusinessId !== businessId;
+  const [lastBusiness, setLastBusiness] = useState(activeBusinessId);
+  if (lastBusiness !== activeBusinessId) {
+    setLastBusiness(activeBusinessId);
+    setPeriods(undefined);
+  }
   const action = selected?.status === 'closed' ? 'reopen' : 'close';
   const expected = periodConfirmation(action, startDate, endDate);
-  const reload = useCallback(async () => { if (businessId) setPeriods(await listAccountingPeriods(businessId)); }, [businessId]);
+  const refresh = () => {
+    setPeriods(undefined);
+    setLoadAttempt(value => value + 1);
+  };
   useEffect(() => {
     let active = true;
-    if (businessId) void listAccountingPeriods(businessId).then(rows => { if (active) setPeriods(rows); }).catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Could not load periods.'); });
+    if (!changed && businessId) void listAccountingPeriods(businessId).then(rows => { if (active) setPeriods(rows); }).catch(() => { if (active) setPeriods(null); });
     return () => { active = false; };
-  }, [businessId]);
+  }, [businessId, changed, loadAttempt]);
 
   const submit = async () => {
-    if (writing.current || changed || !businessId) return;
+    if (writing.current || !periods || changed || !businessId) return;
     writing.current = true; setBusy(true); setError(''); setMessage('');
     try {
       let request = pending;
@@ -48,7 +60,7 @@ export function AccountingPeriodsPanel() {
       }
       if (request.periodId) await reopenAccountingPeriod({ ...request, periodId: request.periodId });
       else await closeAccountingPeriod(request);
-      await reload();
+      refresh();
       setPending(null); setSelected(null); setReason(''); setConfirmation('');
       setMessage('Accounting period updated. The change and your reason are recorded in audit history.');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not update the accounting period.'); }
@@ -65,7 +77,12 @@ export function AccountingPeriodsPanel() {
       <AppText>Closed dates include both the start and end day. New accounting and stock postings dated in the period are blocked, including backdated entries, opening balances and corrections. Post corrections on an open date, or reopen the period deliberately.</AppText>
       <AppText>Only the local business owner or a bookkeeper authorized by them should close or reopen periods. Entering your name acknowledges that local authority; it is recorded with your reason on this device.</AppText>
     </Card>
-    {changed && <AppText color="danger">The business changed. Reopen this screen before making changes.</AppText>}
+    {changed || !businessId ? <AppText color="danger">{text('Reopen this screen with the correct business selected.', 'درست کاروبار منتخب کر کے یہ صفحہ دوبارہ کھولیں۔')}</AppText>
+      : periods === undefined ? <LoadingState compact label={text('Loading accounting periods…', 'حسابی ادوار لوڈ ہو رہے ہیں…')} />
+      : periods === null ? <Card>
+        <AppText color="danger">{text('Could not load accounting periods.', 'حسابی ادوار لوڈ نہیں ہو سکے۔')}</AppText>
+        <AppButton label={text('Try again', 'دوبارہ کوشش کریں')} onPress={refresh} />
+      </Card> : <>
     {periods.map(period => <Card key={period.id}>
       <AppText variant="title">{period.startDate} — {period.endDate}</AppText>
       <AppText>{period.status === 'closed' ? 'Closed' : 'Reopened'} · {period.authorityName}</AppText>
@@ -73,9 +90,9 @@ export function AccountingPeriodsPanel() {
       <AppText>Last changed: {period.updatedAt}</AppText>
       <AppButton label={period.status === 'closed' ? 'Review reopening' : 'Review closing again'} disabled={busy || !!pending || changed} onPress={() => choose(period)} />
     </Card>)}
-    {!periods.length && <AppText>No closed accounting periods yet.</AppText>}
+    {!busy && !periods.length && <AppText>{text('No closed accounting periods yet.', 'ابھی کوئی حسابی دور بند نہیں ہوا۔')}</AppText>}
     <AppText variant="title">{selected ? `${action === 'close' ? 'Close again' : 'Reopen'} selected period` : 'Close a period'}</AppText>
-    {selected ? <AppText>{startDate} through {endDate}, inclusive</AppText> : <>
+    {selected || pending ? <AppText>{startDate} through {endDate}, inclusive</AppText> : <>
       <DateField label="Start date" value={startDate} onChange={value => { if (!pending) setStartDate(value); }} />
       <DateField label="End date" value={endDate} onChange={value => { if (!pending) setEndDate(value); }} />
     </>}
@@ -85,8 +102,11 @@ export function AccountingPeriodsPanel() {
     <AppTextInput label="Period confirmation" value={confirmation} editable={!pending && !busy} onChangeText={setConfirmation} autoCapitalize="none" />
     {!!error && <AppText color="danger">{error}</AppText>}
     {!!message && <AppText>{message}</AppText>}
-    {!!pending && <AppText>This attempt is preserved. Retry uses the same operation and safely reloads a change that already completed.</AppText>}
-    <AppButton label={pending ? 'Retry saved attempt' : action === 'close' ? 'Close period' : 'Reopen period'} disabled={busy || changed || !businessId} onPress={() => { void submit(); }} />
+    {!!pending && !busy && <AppText>{text('Retry uses the same saved details and operation ID.', 'دوبارہ کوشش میں وہی محفوظ تفصیلات اور کارروائی کی شناخت استعمال ہوں گی۔')}</AppText>}
+    <AppButton loading={busy} label={busy ? text('Updating period…', 'حسابی دور تبدیل ہو رہا ہے…')
+      : pending ? text('Retry saved attempt', 'محفوظ کوشش دہرائیں')
+      : action === 'close' ? text('Close period', 'دور بند کریں') : text('Reopen period', 'دور دوبارہ کھولیں')} disabled={busy || changed || !businessId} onPress={() => { void submit(); }} />
     <AppButton label="Start a new review" variant="secondary" disabled={busy || changed} onPress={() => choose(null)} />
+    </>}
   </>;
 }

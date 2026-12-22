@@ -43,7 +43,7 @@ export function PressableScale({
   const pressed = useSharedValue(0);
   const reduced = useReducedMotion();
   const animated = useAnimatedStyle(() => ({
-    opacity: 1 - 0.14 * pressed.value,
+    opacity: disabled ? 0.55 : 1 - 0.14 * pressed.value,
     transform: [{ scale: reduced ? 1 : 1 - (1 - pressedScale) * pressed.value }],
   }));
   return (
@@ -121,8 +121,8 @@ export function AppButton({
         styles.button,
         {
           minHeight: BUTTON_HEIGHT[size],
-          backgroundColor: v.bg,
-          borderColor: v.border ?? v.bg,
+          backgroundColor: disabled && !loading && variant === 'primary' ? colors.disabled : v.bg,
+          borderColor: disabled && !loading && variant === 'primary' ? colors.disabled : v.border ?? v.bg,
           borderWidth: v.border ? 1 : 0,
           paddingHorizontal: size === 'sm' ? spacing.md : spacing.xl,
         },
@@ -138,7 +138,7 @@ export function AppButton({
       <AppText
         variant={size === 'sm' ? 'buttonSm' : 'button'}
         align="center"
-        style={{ color: v.fg, flexShrink: 1 }}>
+        style={{ color: disabled && !loading && variant === 'primary' ? colors.textSecondary : v.fg, flexShrink: 1 }}>
         {label}
       </AppText>
       {IconRight && !loading && <IconRight size={iconSize} color={v.fg} strokeWidth={2.2} />}
@@ -246,11 +246,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.sm,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
   },
   block: { alignSelf: 'stretch' },
   disabled: { opacity: 0.45 },
-  iconButton: { alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
+  iconButton: { alignItems: 'center', justifyContent: 'center', borderRadius: radius.lg },
   outlined: { borderWidth: 1, borderColor: colors.border },
   dot: {
     position: 'absolute',

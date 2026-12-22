@@ -1,3 +1,4 @@
+import { Logo, Wordmark } from '@/components/brand/Logo';
 import { router } from 'expo-router';
 import type { LucideIcon } from 'lucide-react-native';
 import {
@@ -16,6 +17,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  useWindowDimensions,
   KeyboardAvoidingView,
   Platform,
   RefreshControl,
@@ -179,6 +181,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
   const { gutter } = useResponsive();
   const openDrawer = useUIStore((s) => s.openDrawer);
   const business = useBusiness();
+  const { width, height, fontScale } = useWindowDimensions();
   const unread = useData().notifications.some((n) => !n.read);
   const pad = Math.max(spacing.sm, gutter - spacing.md);
   return (
@@ -188,11 +191,14 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
         { paddingTop: insets.top, paddingHorizontal: pad },
         transparent && { backgroundColor: 'transparent', borderBottomWidth: 0 },
       ]}>
+      {variant==='stack' && width<768 && height>=680 && fontScale<=1.25 &&
+        <Logo size={24} style={{marginStart:12,marginTop:12,marginBottom:2}}/>}
       <View style={styles.headerBar}>
         {variant === 'root' ? (
           <>
-            <PressableScale accessibilityLabel={t('actions.menu')} onPress={openDrawer}>
-              <Image source={require('../../../assets/branding/icon.png')} style={{ width: 44, height: 44, borderRadius: 11 }} />
+            <PressableScale accessibilityLabel={t('actions.menu')} onPress={openDrawer} style={{flexDirection:'row',alignItems:'center',gap:4,minHeight:44}}>
+              <Image source={require('../../../assets/branding/icon.png')} style={{ width: 36, height: 36, borderRadius: 9 }} />
+              {!title && width>=390 && fontScale<=1.1 && <Wordmark size={15}/>}
             </PressableScale>
             <View style={{flex:1,minWidth:0,paddingHorizontal:10}}>
               {title ? <><AppText variant="h3">{t('appName')}</AppText><AppText color="textSecondary" numberOfLines={1}>{business.name}</AppText></> : <BusinessSwitcher />}
@@ -221,7 +227,7 @@ export function AppHeader({ title, subtitle, variant = 'stack', right, onBack, h
               />
             )}
             <View style={{ flex: 1, minWidth: 0 }}>
-              <AppText variant="h3" numberOfLines={2} accessibilityRole="header">
+              <AppText variant="h2" numberOfLines={2} accessibilityRole="header">
                 {title}
               </AppText>
               {subtitle ? (
@@ -322,14 +328,14 @@ export function ScreenContainer({
 }
 
 /** Pinned bottom action area. Put a total on the left and the primary action on the right. */
-export function StickyFooter({ children, summary, style }: { children: ReactNode; summary?: ReactNode; style?: StyleProp<ViewStyle> }) {
+export function StickyFooter({ children, summary, style, stacked }: { children: ReactNode; stacked?:boolean; summary?: ReactNode; style?: StyleProp<ViewStyle> }) {
   const insets = useSafeAreaInsets();
   const { gutter } = useResponsive();
   return (
     <View style={[styles.footer, { paddingHorizontal: gutter, paddingBottom: Math.max(insets.bottom, spacing.md) }, style]}>
-      <View style={styles.footerInner}>
+      <View style={[styles.footerInner,stacked && {flexDirection:'column',alignItems:'stretch',gap:spacing.sm}]}>
         {summary ? <View style={{ flexShrink: 1, minWidth: 0 }}>{summary}</View> : null}
-        <View style={{ flex: 1, flexDirection: 'row', gap: spacing.md, justifyContent: 'flex-end' }}>{children}</View>
+        <View style={{ flex: stacked ? undefined : 1, flexDirection: !summary || stacked ? 'column' : 'row', gap: spacing.md, justifyContent: 'flex-end' }}>{children}</View>
       </View>
     </View>
   );

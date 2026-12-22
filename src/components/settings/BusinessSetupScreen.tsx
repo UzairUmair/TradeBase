@@ -1,6 +1,8 @@
+import { View } from 'react-native';
+import { Ribbons } from '@/components/brand/BrandMotion';
 import { useRef, useState } from 'react';
 import { router, type Href } from 'expo-router';
-import { AppButton, AppHeader, AppText, AppTextInput, ScreenContainer, SelectField, StickyFooter } from '@/components/ui';
+import { Avatar, AppButton, AppHeader, AppText, AppTextInput, ScreenContainer, SelectField, StickyFooter } from '@/components/ui';
 import { createBusiness, listBusinesses, updateBusiness } from '@/services/businessService';
 import { useAppStore } from '@/stores/appStore';
 import { useDataStore } from '@/stores/dataStore';
@@ -88,6 +90,10 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
   return <ScreenContainer hideBanner header={<AppHeader title={t(edit ? 'profile' : addAnother ? 'addBusiness' : 'setup')} />}
     footer={<StickyFooter><AppButton block style={{ flex: 1 }} label={t(committed ? 'retry' : edit ? 'save' : 'create')} loading={saving} disabled={logoProcessing} onPress={save} /></StickyFooter>}>
 
+    {edit && <View style={{alignItems:'center',paddingVertical:12,overflow:'hidden'}}>
+      <Ribbons soft height={92}/>
+      <Avatar name={name || business.name} brand size={80}/>
+    </View>}
     {!edit && <AppText color="textSecondary">{t('setupDetail')}</AppText>}
     {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label={t('attachments')} variant="secondary" onPress={() => router.push('/settings/attachments' as Href)}/></>}
     <AppTextInput label={t('name')} placeholder={t('namePlaceholder')} required value={name} editable={editable} onChangeText={setName} autoCapitalize="words" />

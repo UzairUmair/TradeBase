@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { Mail } from 'lucide-react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { AppButton, AppText, AppTextInput } from '@/components/ui';
@@ -50,10 +51,10 @@ export function AccountRecoveryScreen() {
       } finally { clear(); }
     });
   };
-  return <AccountFrame title={t('recoveryTitle')} subtitle={t('recoverySubtitle')}>
+  return <AccountFrame illustration={step === 'waiting' ? 'mail' : 'lock'} title={t('recoveryTitle')} subtitle={t('recoverySubtitle')}>
     {callback ? <><AppText>{t('callbackInstructions')}</AppText><AppButton label={t('backToLogin')} onPress={() => router.replace('/(auth)/sign-in')} /></> : !available ? <AppText accessibilityRole="alert">{t('recoveryUnavailable')}</AppText> : <>
-      {step !== 'done' ? <AppTextInput label={t('email')} value={email} onChangeText={setEmail} autoComplete="email" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} editable={!busy && step === 'ready'} /> : null}
-      {step === 'ready' ? <><AppText>{t(firebaseEnabled ? 'firebaseRecoveryInstructions' : cloudRecoveryCallback ? 'recoveryLinkInstructions' : 'recoveryCodeInstructions')}</AppText><AppButton label={t('sendRecovery')} loading={busy} disabled={busy} onPress={send} /></> : null}
+      {step !== 'done' ? <AppTextInput compactLabel icon={Mail} label={t('email')} value={email} onChangeText={setEmail} autoComplete="email" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} editable={!busy && step === 'ready'} /> : null}
+      {step === 'ready' ? <>{!firebaseEnabled && <AppText>{t(cloudRecoveryCallback ? 'recoveryLinkInstructions' : 'recoveryCodeInstructions')}</AppText>}<AppButton label={t('sendRecovery')} loading={busy} disabled={busy} onPress={send} /></> : null}
       {step === 'waiting' && firebaseEnabled ? <AppText>{t('firebaseRecoveryInstructions')}</AppText> : null}
       {step === 'waiting' && !firebaseEnabled ? <>
         <AppText>{t(firebaseEnabled ? 'firebaseRecoveryInstructions' : cloudRecoveryCallback ? 'pasteInstructions' : 'recoveryCodeInstructions')}</AppText>

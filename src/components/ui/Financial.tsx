@@ -32,7 +32,7 @@ function useAnimatedNumber(target: number, enabled: boolean, duration = 480): nu
     const tick = () => {
       const p = Math.min(1, (Date.now() - t0) / duration);
       const eased = 1 - (1 - p) ** 3;
-      const next = start + (target - start) * eased;
+      const next = p === 1 ? target : start + (target - start) * eased;
       from.current = next;
       setShown(next);
       if (p < 1) raf = requestAnimationFrame(tick);
@@ -87,7 +87,7 @@ export function FinancialAmount({
   const decimals = useAppStore((s) => s.decimals);
   const hidden = useAppStore((s) => s.hideAmounts) && maskable;
   const shown = useAnimatedNumber(value, animate);
-  const display = animate ? Math.round(shown) : value;
+  const display = shown;
 
   const resolved: ColorToken =
     color ?? (tone === 'auto' ? (value < 0 ? 'danger' : value > 0 ? 'success' : 'textPrimary') : 'textPrimary');

@@ -24,6 +24,7 @@ export default {
   cashFlow: 'Cash movement',
   netCash: 'Net cash flow',
   stockAlerts: 'Stock alerts',
+  requestingUploadCheck: 'Requesting an upload check. Pending records stay here until confirmed.',
   refreshFailedTitle: 'Could not refresh your records',
   refreshFailedBody: 'Your saved records are still shown. Try again when you are ready.',
   lowStock: 'Low stock',

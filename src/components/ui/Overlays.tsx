@@ -110,7 +110,7 @@ export function BottomSheet({
       },
       onPanResponderRelease: (_, g) => {
         if (g.dy > 110 || g.vy > 0.9) onClose();
-        else drag.set(withSpring(0, motion.spring));
+        drag.set(withSpring(0, motion.spring));
       },
       onPanResponderTerminate: () => {
         drag.set(withSpring(0, motion.spring));

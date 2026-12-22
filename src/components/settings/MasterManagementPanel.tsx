@@ -1,7 +1,8 @@
+import { SceneArt } from '@/components/brand/SceneArt';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { router, useFocusEffect } from 'expo-router';
-import { AppButton, AppText, AppTextInput, Card, EmptyState, SelectField } from '@/components/ui';
+import { AppButton, AppText, AppTextInput, Card, EmptyState, SegmentedControl, SelectField } from '@/components/ui';
 import { useDataActions } from '@/hooks/useData';
 import {
   archiveCatalogItem, restoreCatalogItem, archiveCategory, restoreCategory,
@@ -60,6 +61,9 @@ export function MasterManagementPanel({ businessId }: { businessId: string }) {
   const disabled = busy || !data;
   return <>
 
+    {(section === 'product' || section === 'service') && <SegmentedControl value={section}
+      options={[{value:'product',label:t('productsLabel')},{value:'service',label:t('servicesLabel')}]}
+      onChange={value=>{ if(!lock.current){setSection(value);setConfirmId(null);setEditor(emptyEditor());} }}/>}
     <SelectField label={t('manageLabel')} value={section} options={[
       { value: 'product', label: t('productsLabel') }, { value: 'service', label: t('servicesLabel') },
       { value: 'category', label: t('categoriesLabel') }, { value: 'unit', label: t('unitsLabel') },
@@ -79,7 +83,8 @@ export function MasterManagementPanel({ businessId }: { businessId: string }) {
           {confirmId === row.id && <AppButton label="Keep item" variant="secondary" disabled={busy} onPress={() => setConfirmId(null)} />}
         </>}
       </Card>)}
-      {!data.items.some(row => row.itemType === section) && <EmptyState compact illustration="products" title={section === 'product' ? 'No products yet' : 'No services yet'} />}
+      {!data.items.some(row => row.itemType === section) && <EmptyState artwork={<SceneArt kind="products"/>} message="" title={t(section==='product'?'emptyProducts':'emptyServices')} />}
+      <AppButton label={t(section==='product'?'nav:create.addProduct':'newServiceAction')} disabled={disabled} onPress={()=>router.push(section==='product'?'/products/new':'/services/new')}/>
     </>}
     {data && (section === 'category' || section === 'unit') && <>
       <AppText>{section === 'category' ? 'Used categories cannot change kind. Reassign active references before archiving. Restore a category before restoring its items.' : 'Used units cannot change abbreviation. Unit archiving is not available; units are retained for existing records.'}</AppText>

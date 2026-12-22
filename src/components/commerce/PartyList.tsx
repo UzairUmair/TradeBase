@@ -6,6 +6,7 @@ import {
   AppButton, AppHeader, CustomerCard, EmptyState, ListGroup, NoResults,
   ScreenContainer, SearchBar, SegmentedControl, StickyFooter, SupplierCard,
 } from '@/components/ui';
+import { SceneArt } from '@/components/brand/SceneArt';
 import { useData } from '@/hooks/useData';
 import { customerSummary, supplierSummary } from '@/mock';
 import { partyRows } from './partyRows';
@@ -28,7 +29,7 @@ export function PartyList({ kind }: { kind: 'customer' | 'supplier' }) {
         onPress={() => router.push(`${base}/new` as Href)} /></StickyFooter>}
     >
       <SearchBar value={search} onChangeText={setSearch}
-        placeholder={t(customers ? 'commerceV2:findCustomer' : 'common:actions.search')} />
+        placeholder={t(customers ? 'commerceV2:findCustomer' : 'commerceV2:searchSupplier')} />
       <SegmentedControl value={due ? 'due' : 'all'} onChange={value => setDue(value === 'due')}
         options={[
           { value: 'all', label: t('common:all') },
@@ -41,7 +42,7 @@ export function PartyList({ kind }: { kind: 'customer' | 'supplier' }) {
           onPress={() => router.push(`${base}/${party.id}` as Href)} />
       ))}</ListGroup> : search.trim() || due ? (
         <NoResults query={search.trim()} onClear={() => { setSearch(''); setDue(false); }} />
-      ) : <EmptyState compact illustration="customers" />}
+      ) : <EmptyState title={t(customers?'commerceV2:noCustomers':'commerceV2:noSuppliers')} message="" artwork={<SceneArt kind={customers?'customers':'shop'}/>} />}
     </ScreenContainer>
   );
 }

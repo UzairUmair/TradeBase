@@ -16,7 +16,7 @@ import { AppText } from './AppText';
 /** One clock per indicator. Stop continuous decoration while the app is backgrounded. */
 export function useLoadingPulse() {
   const reduced = useReducedMotion();
-  const [active, setActive] = useState(AppState.currentState !== 'background');
+  const [active, setActive] = useState(AppState.currentState === 'active');
   const phase = useSharedValue(0);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setActive(state === 'active'));

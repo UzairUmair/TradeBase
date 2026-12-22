@@ -343,6 +343,7 @@ type SpotKind = Parameters<typeof SpotIllustration>[0]['kind'];
 export interface EmptyStateProps {
   title?: string;
   message?: string;
+  artwork?: ReactNode;
   illustration?: SpotKind;
   actionLabel?: string;
   onAction?: () => void;
@@ -357,7 +358,7 @@ export interface EmptyStateProps {
 export function EmptyState({
   title,
   message,
-  illustration = 'generic',
+  artwork, illustration = 'generic',
   actionLabel,
   onAction,
   secondaryLabel,
@@ -369,14 +370,14 @@ export function EmptyState({
   const { t } = useTranslation();
   return (
     <View style={[styles.empty, compact && { paddingVertical: spacing.xl }, style]}>
-      <SpotIllustration kind={illustration} size={compact ? 64 : 96} />
+      {artwork ?? <SpotIllustration kind={illustration} size={compact ? 64 : 96} />}
       <View style={{ gap: spacing.xs, alignItems: 'center' }}>
         <AppText variant={compact ? 'title' : 'h3'} align="center">
           {title ?? t('states.emptyTitle')}
         </AppText>
-        <AppText variant="body" color="textSecondary" align="center" style={{ maxWidth: 300 }}>
+        {message !== '' && <AppText variant="body" color="textSecondary" align="center" style={{ maxWidth: 300 }}>
           {message ?? t('states.emptyBody')}
-        </AppText>
+        </AppText>}
       </View>
       {children}
       {actionLabel && onAction ? <AppButton label={actionLabel} onPress={onAction} size={compact ? 'sm' : 'md'} /> : null}

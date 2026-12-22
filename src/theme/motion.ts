@@ -1,7 +1,10 @@
 import { Easing } from 'react-native-reanimated';
 
 export const motion = {
-  press: 100,
+  press: 110,
+  stagger: 60,
+  entrance: 340,
+  auth: 500,
   fast: 160,
   base: 220,
   screen: 260,

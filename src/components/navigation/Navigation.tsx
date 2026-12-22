@@ -7,6 +7,7 @@ import { Modal, PanResponder, Pressable, ScrollView, StyleSheet, View, useWindow
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Reveal } from '@/components/brand/BrandMotion';
 import { Logo, LogoMark } from '@/components/brand/Logo';
 import { AppText } from '@/components/ui/AppText';
 import { BusinessSwitcher } from '@/components/ui/Layout';
@@ -60,9 +61,9 @@ export function BottomNavigation({ state, emitter, navigateToTab, rail }: TabBar
           }
         }}
         style={rail ? styles.railItem : styles.tab}>
-        <View style={[styles.tabIcon, focused && styles.tabIconOn]}>
+        <Reveal key={String(focused)} duration={220} scale={0.86} y={0} style={[styles.tabIcon, focused && styles.tabIconOn]}>
           <Icon size={21} color={focused ? colors.primaryDeep : colors.textMuted} strokeWidth={focused ? 2.3 : 2} />
-        </View>
+        </Reveal>
         <AppText variant="caption" weight={focused ? 'semibold' : 'medium'} color={focused ? 'primaryDeep' : 'textMuted'} numberOfLines={1} align="center">
           {t(meta.labelKey)}
         </AppText>

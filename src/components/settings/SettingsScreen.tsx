@@ -1,3 +1,5 @@
+import { Reveal, Ribbons, RisingMark } from '@/components/brand/BrandMotion';
+import { Wordmark } from '@/components/brand/Logo';
 import { useState } from "react";
 import { Switch, View } from "react-native";
 import { Redirect, router } from "expo-router";
@@ -85,7 +87,7 @@ function SettingsContent({ page }: { page: string }) {
   const [done, setDone] = useState(false);
   const link = (label: string, path: string) => (
     <AppButton
-      key={path}
+      key={label}
       label={label}
       variant="secondary"
       onPress={() => router.push(path as never)}
@@ -161,21 +163,18 @@ function SettingsContent({ page }: { page: string }) {
       {page === "invoices" && (
         <>
           <AppTextInput
-            label="Default invoice notes"
+            label={t('commerceV2:defaultNote')}
             value={notes}
             onChangeText={setNotes}
             multiline
           />
-          <AppText>
-            Prefix: {business.invoicePrefix} · Default tax:{" "}
-            {business.defaultTaxRate}%
-          </AppText>
-          <AppButton label="Save preferences" onPress={async () => {
+          {link(`${t('commerceV2:prefixLabel')} · ${business.invoicePrefix}`, '/settings/business')}
+          {link(`${t('commerceV2:defaultRate')} · ${business.defaultTaxRate}%`, '/settings/business')}
+          {link(t('commerceV2:paymentConfig'), '/settings/document-preferences')}
+          <AppButton label={t('commerceV2:saveNotes')} disabled={notes===business.defaultNotes} onPress={async () => {
             try { await actions.patchBusiness({ defaultNotes: notes }); toast.success('Invoice notes saved on this device'); }
             catch (cause) { toast.error(cause instanceof Error ? cause.message : 'Could not save invoice notes'); }
           }} />
-          {link('Edit prefix and default tax', '/settings/business')}
-          {link('Payment methods and document numbering', '/settings/document-preferences')}
         </>
       )}
       {["language", "preferences"].includes(page) && (
@@ -255,9 +254,15 @@ function SettingsContent({ page }: { page: string }) {
       )}
       {page === "about" && (
         <>
-          <Logo />
-          <AppText variant="h2">{brand.tagline}</AppText>
-          <AppText>Version {brand.version} · Local functionality in progress</AppText>
+          <View style={{alignItems:'center',paddingVertical:32,gap:8,overflow:'hidden'}}>
+            <Ribbons soft height={180}/>
+            <RisingMark size={90}/>
+            <Wordmark size={36}/>
+            <AppText>{t('commerceV2:aboutLine')}</AppText>
+            <AppText color="textSecondary">v{brand.version}</AppText>
+          </View>
+          <Reveal delay={100}>{link(t('settings.help'), '/settings/help')}</Reveal>
+          <Reveal delay={160}>{link(t('settings.privacy'), '/settings/privacy')}</Reveal>
           <AppText>
             Built for a clearer view of your business. Local financial workflows are still under development; do not rely on the app for bookkeeping yet.
           </AppText>

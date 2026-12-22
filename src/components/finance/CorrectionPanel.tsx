@@ -1,13 +1,18 @@
+import { useTranslation } from 'react-i18next';
+import { TriangleAlert } from 'lucide-react-native';
+import { colors } from '@/theme';
 import { useEffect, useRef, useState } from 'react';
 import { inReadTransaction } from '@/database/client';
-import { AppButton, AppText, AppTextInput, Card } from '@/components/ui';
+import { AppButton, AppText, AppTextInput, BottomSheet, Card } from '@/components/ui';
 import { newUuid } from '@/database/ids';
 import { useData, useDataActions } from '@/hooks/useData';
 import { correctTransaction, type CorrectionType } from '@/services/correctionService';
+import { assertDate } from '@/services/postingSupport';
 import { todayLocal } from '@/utils/localDate';
 
-export function CorrectionPanel({ originalType, originalId }: { originalType: CorrectionType; originalId: string }) {
+export function CorrectionPanel({ originalType, originalId, invoiceNumber, partial, close }: { invoiceNumber?:string; partial?:boolean; close?:()=>void; originalType: CorrectionType; originalId: string }) {
   const db = useData(); const { refresh } = useDataActions();
+  const { t } = useTranslation('commerceV2');
   const [reason, setReason] = useState(''); const [date, setDate] = useState(todayLocal);
   const [retainAdvance, setRetainAdvance] = useState(false);
   const [confirming, setConfirming] = useState(false); const [busy, setBusy] = useState(false);
@@ -38,16 +43,21 @@ export function CorrectionPanel({ originalType, originalId }: { originalType: Co
   if (history?.dataset !== db) return <AppText>Loading correction history…</AppText>;
   if (history.reason) return <Card><AppText variant="title">{cancel ? 'Document cancelled' : 'Transaction reversed'}</AppText><AppText>{history.reason}</AppText><AppText>The original record and its history are retained.</AppText></Card>;
   if (history.error) return <AppText color="danger">{history.error}</AppText>;
-  return <Card>
-    <AppText variant="title">{cancel ? 'Cancel document' : 'Reverse transaction'}</AppText>
+  let validDate = true;
+  try { assertDate(date); } catch { validDate = false; }
+  const form = <Card style={{gap:12}}>
+    {close && <TriangleAlert color={colors.warning}/>}
+    <AppText variant="title">{invoiceNumber ?? (cancel ? 'Cancel document' : 'Reverse transaction')}</AppText>
     <AppText>{cancel ? 'Documents without returns or later stock movements can be cancelled. Paid documents require a supported settlement choice.' : 'The transaction will be offset and its history retained. Dependent activity may prevent reversal.'}</AppText>
     {originalType === 'invoice' && <><AppButton label={retainAdvance ? 'Retain customer advance: yes' : 'Retain customer advance: no'} variant="secondary" disabled={busy || wasCommitted} onPress={() => { setRetainAdvance(value => !value); setConfirming(false); }}/><AppText>{retainAdvance ? 'For one receipt partially paying only this invoice: preserve the original receipt and allocations as reversed history, and create a replacement receipt as reusable customer advance. Cash stays unchanged. Returns, multiple receipts and later dependent activity are rejected.' : 'Default: only unpaid invoices can be cancelled. For a partially paid invoice, you may explicitly retain its receipt as customer advance.'}</AppText></>}
     <AppTextInput label="Correction date (YYYY-MM-DD)" value={date} editable={!busy && !wasCommitted} onChangeText={value => { setDate(value); setConfirming(false); }}/>
     <AppTextInput label="Reason" required multiline value={reason} editable={!busy && !wasCommitted} onChangeText={value => { setReason(value); setConfirming(false); }}/>
     {confirming && <AppText>Confirm this correction? The original transaction will remain in your records with an offsetting entry.</AppText>}
     {!!error && <AppText color="danger">{error}</AppText>}
-    <AppButton label={wasCommitted ? 'Reload corrected records' : confirming ? 'Confirm correction' : cancel ? 'Cancel document…' : 'Reverse transaction…'} variant="dangerOutline" disabled={!reason.trim()} loading={busy} onPress={() => { if (confirming || committed.current) void save(); else setConfirming(true); }}/>
+    {close && !wasCommitted && <AppButton label={t('keepBill')} disabled={busy} onPress={close}/>}
+    <AppButton label={wasCommitted ? 'Reload corrected records' : confirming ? 'Confirm correction' : cancel ? 'Cancel document…' : 'Reverse transaction…'} variant="dangerOutline" disabled={!wasCommitted && (!reason.trim() || !validDate || (close !== undefined && Boolean(partial)!==retainAdvance))} loading={busy} onPress={() => { if (confirming || committed.current) void save(); else setConfirming(true); }}/>
   </Card>;
+  return close ? <BottomSheet visible title={t('cancelTitle')} onClose={()=>{if(!lock.current && !committed.current) close();}}>{form}</BottomSheet> : form;
 }
 
 /** Transfer and owner postings have no document detail route; expose them on the account. */

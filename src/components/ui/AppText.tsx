@@ -54,7 +54,7 @@ export function AppText({
         {
           fontFamily: (isUrdu && !numeric ? URDU : LATIN)[w],
           fontSize: t.fontSize,
-          // Naskh needs taller lines than Inter to avoid clipped diacritics.
+          // Naskh needs taller lines than Plus Jakarta Sans to avoid clipped diacritics.
           lineHeight: isUrdu && !numeric ? Math.round(t.lineHeight * 1.3) : t.lineHeight,
           letterSpacing: isUrdu ? 0 : t.letterSpacing,
           color: colors[color],

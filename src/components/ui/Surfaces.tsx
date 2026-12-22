@@ -32,7 +32,7 @@ export interface CardProps {
 }
 
 /** Bordered surface. Hierarchy comes from borders and spacing, not shadows. */
-export function Card({ children, tone = 'surface', padding = 'lg', corner = 'lg', onPress, accessibilityLabel, style }: CardProps) {
+export function Card({ children, tone = 'surface', padding = 'lg', corner = 'xl', onPress, accessibilityLabel, style }: CardProps) {
   const s = SURFACE[tone];
   const base: StyleProp<ViewStyle> = [
     { backgroundColor: s.bg, borderColor: s.border, borderWidth: 1, borderRadius: radius[corner], padding: spacing[padding] },

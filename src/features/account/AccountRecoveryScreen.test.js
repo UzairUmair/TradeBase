@@ -32,6 +32,7 @@ jest.mock('@/services/accountCoordinator', () => ({ loadPendingBusinessCreation:
 jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: (selector) => selector(mockSession) }));
 jest.mock('@/stores/appStore', () => ({ useAppStore: (selector) => selector({ activeBusinessId: mockActiveBusinessId }) }));
 jest.mock('@/components/settings/BusinessLogoField', () => ({ BusinessLogoField: () => null }));
+jest.mock('@/components/brand/SceneArt', () => ({ SceneArt: () => null }));
 jest.mock('lucide-react-native', () => ({ Building2: () => null, Plus: () => null }));
 jest.mock('@/theme', () => ({ colors: { primary: '#087A5C' } }));
 jest.mock('./AccountFrame', () => ({ AccountFrame: ({ children }) => require('react').createElement('main', null, children) }));

@@ -1,4 +1,4 @@
-import { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, useFonts } from '@expo-google-fonts/inter';
+import { PlusJakartaSans_400Regular, PlusJakartaSans_500Medium, PlusJakartaSans_600SemiBold, PlusJakartaSans_700Bold, useFonts } from '@expo-google-fonts/plus-jakarta-sans';
 import { NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from '@expo-google-fonts/noto-naskh-arabic';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -24,7 +24,7 @@ SplashScreen.preventAutoHideAsync().catch(() => undefined);
 const financialRoutes = ['(tabs)', '(setup)', '(onboarding)', 'accounting-periods', 'accounts', 'activity', 'backup', 'customers', 'expenses', 'import-export', 'inventory', 'invoices', 'notifications', 'payments', 'pos', 'products', 'purchases', 'quotations', 'reports', 'returns', 'security', 'services', 'settings', 'suppliers', 'warehouses', 'search', 'design-system'];
 
 export default function RootLayout() {
-  const [fontsLoaded, fontError] = useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold });
+  const [fontsLoaded, fontError] = useFonts({ PlusJakartaSans_400Regular, PlusJakartaSans_500Medium, PlusJakartaSans_600SemiBold, PlusJakartaSans_700Bold, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold });
   const language = useAppStore(state => state.language);
   const phase = useAccountSessionStore(state => state.phase);
   const user = useAccountSessionStore(state => state.user);

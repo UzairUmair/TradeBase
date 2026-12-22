@@ -12,7 +12,7 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withTiming, interpolateColor } from 'react-native-reanimated';
 
 import { useAppStore, useIsRTL } from '@/stores/appStore';
 import { colors, fonts, motion, radius, sizes, spacing } from '@/theme';
@@ -64,6 +64,7 @@ export interface AppTextInputProps extends Omit<TextInputProps, 'style'> {
   error?: string;
   helper?: string;
   icon?: LucideIcon;
+  compactLabel?: boolean;
   /** Fixed text before the value, e.g. "PKR" or "+92". */
   prefix?: string;
   suffix?: string;
@@ -77,6 +78,7 @@ export function AppTextInput({
   required,
   error,
   helper,
+  compactLabel,
   icon: Icon,
   prefix,
   suffix,
@@ -91,11 +93,24 @@ export function AppTextInput({
 }: AppTextInputProps) {
   const [focused, setFocused] = useState(false);
   const isUrdu = useAppStore((s) => s.language === 'ur');
+  const state = useSharedValue(0);
+  const shake = useSharedValue(0);
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    state.value = withTiming(error ? 2 : focused ? 1 : 0, {duration: reduced ? 0 : 190});
+  }, [state,error,focused,reduced]);
+  useEffect(() => {
+    if (error && !reduced) shake.value = withSequence(withTiming(-3,{duration:55}),withTiming(3,{duration:70}),withTiming(0,{duration:55}));
+  }, [error,shake,reduced]);
+  const fieldMotion = useAnimatedStyle(() => ({
+    borderColor: interpolateColor(state.value,[0,1,2],[colors.borderStrong,colors.primary,colors.danger]),
+    transform: [{translateX:shake.value}],
+  }));
   return (
-    <FieldShell label={label} required={required} error={error} helper={helper} style={containerStyle}>
-      <View
+    <FieldShell label={compactLabel ? undefined : label} required={required} error={error} helper={helper} style={containerStyle}>
+      <Animated.View
         style={[
-          styles.input,
+          styles.input, fieldMotion,
           multiline && styles.inputMultiline,
           focused && styles.inputFocused,
           !!error && styles.inputError,
@@ -110,6 +125,7 @@ export function AppTextInput({
         <TextInput
           ref={ref}
           accessibilityLabel={label}
+          placeholder={compactLabel ? label : undefined}
           placeholderTextColor={colors.textMuted}
           selectionColor={colors.primary}
           multiline={multiline}
@@ -136,7 +152,7 @@ export function AppTextInput({
           </AppText>
         ) : null}
         {right}
-      </View>
+      </Animated.View>
     </FieldShell>
   );
 }
@@ -742,13 +758,13 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     minHeight: sizes.input,
     paddingHorizontal: spacing.md + 2,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
   },
   inputMultiline: { alignItems: 'flex-start', paddingVertical: 2 },
-  inputFocused: { borderColor: colors.primary, borderWidth: 1.5 },
+  inputFocused: { borderColor: colors.primary, backgroundColor: colors.mintSoft },
   inputError: { borderColor: colors.danger },
   inputDisabled: { backgroundColor: colors.surfaceAlt, opacity: 0.7 },
   inputText: {
@@ -765,7 +781,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
@@ -778,7 +794,7 @@ const styles = StyleSheet.create({
     height: sizes.touch,
     paddingStart: spacing.md + 2,
     paddingEnd: spacing.xs,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
@@ -797,7 +813,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     height: 40,
     paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
@@ -824,7 +840,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 3,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.surfaceAlt,
   },
   segmentIndicator: {
@@ -842,7 +858,7 @@ const styles = StyleSheet.create({
   optionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 52, paddingVertical: spacing.sm },
   optionBoxed: {
     paddingHorizontal: spacing.lg,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,

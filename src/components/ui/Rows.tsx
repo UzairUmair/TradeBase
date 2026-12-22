@@ -436,9 +436,9 @@ export interface SettingsRowProps {
 export function SettingsRow({ label, description, icon: Icon, value, toggle, right, destructive, onPress }: SettingsRowProps) {
   const body = (
     <>
-      {Icon ? <IconTile icon={Icon} size={36} tone={destructive ? 'danger' : 'neutral'} /> : null}
+      {Icon ? <IconTile icon={Icon} size={36} tone={destructive ? 'danger' : 'brand'} /> : null}
       <View style={styles.rowBody}>
-        <AppText variant="bodyMedium" color={destructive ? 'danger' : 'textPrimary'} numberOfLines={1}>
+        <AppText variant="bodyMedium" color={destructive ? 'danger' : 'textPrimary'} numberOfLines={2}>
           {label}
         </AppText>
         {description ? (

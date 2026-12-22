@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
 import { useAppStore } from '@/stores/appStore';
 import { useDataStore, type CollectionKey, type RecordOf } from '@/stores/dataStore';
@@ -123,33 +123,6 @@ export function useFormatters() {
     }),
     [currency, decimals, dateFormat],
   );
-}
-
-/**
- * Stands in for an async query so screens can show their skeleton, error and
- * retry states. `failFirst` forces one failure to demonstrate the error state.
- */
-export function useSimulatedLoad(delay = 420, failFirst = false) {
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ attempt: number; delay: number; failFirst: boolean; status: 'ready' | 'error' } | null>(null);
-  const status = result?.attempt === attempt && result.delay === delay && result.failFirst === failFirst
-    ? result.status : 'loading';
-  useEffect(() => {
-    const t = setTimeout(() => setResult({ attempt, delay, failFirst, status: failFirst && attempt === 0 ? 'error' : 'ready' }), delay);
-    return () => clearTimeout(t);
-  }, [attempt, delay, failFirst]);
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { loading: status === 'loading', error: status === 'error', ready: status === 'ready', retry };
-}
-
-/** Pull-to-refresh that resolves after a short simulated delay. */
-export function useSimulatedRefresh(delay = 700) {
-  const [refreshing, setRefreshing] = useState(false);
-  const onRefresh = useCallback(() => {
-    setRefreshing(true);
-    setTimeout(() => setRefreshing(false), delay);
-  }, [delay]);
-  return { refreshing, onRefresh };
 }
 
 let seq = 0;

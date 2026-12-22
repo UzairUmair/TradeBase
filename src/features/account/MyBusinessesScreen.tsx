@@ -9,6 +9,7 @@ import { useAppStore } from '@/stores/appStore';
 import { cloudConfig } from '@/cloud/config';
 import { recoverCloudBusiness } from '@/sync/recoveredBusiness';
 import { colors } from '@/theme';
+import { SceneArt } from '@/components/brand/SceneArt';
 import { AccountFrame } from './AccountFrame';
 import { useAccountAction } from './useAccountAction';
 import { AccountRetryScreen } from './AccountRetryScreen';
@@ -95,7 +96,7 @@ export function MyBusinessesScreen() {
   const mayConfirm = !!change && !!selected && online && mayManage(selected.role) && (!change.archived || selected.id !== activeBusinessId) && !!selected.archivedAt !== change.archived;
   const closeConfirmation = () => { if (!busy) { setChange(null); setReason(''); setError(''); } };
   if (phase === 'error') return <AccountRetryScreen />;
-  return <AccountFrame title={t('businessesTitle')} subtitle={t('businessesSubtitle')}>
+  return <AccountFrame title={t('businessesTitle')} subtitle="">
     {user?.fullName ? <AppText variant="bodyMedium">{t('greeting', { name: user.fullName })}</AppText> : null}
     {!online ? <AppText color="textSecondary">{t('offlineBusinesses')}</AppText> : null}
     {!businesses.length && pending !== 'refresh' && !error ? <Card tone="mint" style={{ gap: 10 }}><Building2 color={colors.primary} size={32} /><AppText variant="h2">{t('emptyTitle')}</AppText><AppText color="textSecondary">{t('emptySubtitle')}</AppText></Card> : null}
@@ -104,6 +105,7 @@ export function MyBusinessesScreen() {
       const lifecycle = t(business.archivedAt ? 'restoreBusiness' : 'archiveBusiness');
       return <Card key={business.id} style={{ gap: 12 }}>
       <Building2 color={colors.primary} size={24} />
+      <SceneArt kind="shop" size={146}/>
       <AppText variant="h2">{business.name}</AppText>
       <AppText color="textSecondary">{t('businessMetadata', { currency: business.currencyCode, role: t(`roles.${business.role}`, { defaultValue: t('roles.member') }) })}</AppText>
       <AppText variant="caption" color={business.archivedAt ? 'warning' : business.localAvailable ? 'primary' : 'textMuted'}>{t(business.archivedAt ? 'archived' : business.localAvailable ? 'availableLocally' : 'cloudOnly')}</AppText>

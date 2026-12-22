@@ -1,11 +1,14 @@
+import { itemPreview } from './itemPreview';
+import { SceneArt } from '@/components/brand/SceneArt';
+import { Reveal } from '@/components/brand/BrandMotion';
 import { PartyList } from '@/components/commerce/PartyList';
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Linking, View } from 'react-native';
-import { FileText, Plus, Receipt, Users } from 'lucide-react-native';
+import { Banknote, FileText, Plus, Receipt, SlidersHorizontal, UserRound, Users } from 'lucide-react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import {
-  Avatar, AppButton, AppHeader, AppText, AppTextInput, Card, ChipRow,
+  BottomSheet, Avatar, AppButton, AppHeader, AppText, AppTextInput, Card, ChipRow,
   EmptyState, FilterChip, FinancialAmount, InvoiceCard, KeyValueRow,
   ListGroup, ListRow, NoResults, ScreenContainer, SearchBar, SectionHeader,
   SelectField, StatusBadge, StickyFooter, } from '@/components/ui';
@@ -18,7 +21,7 @@ import { CorrectionPanel } from '@/components/finance/CorrectionPanel';
 import { customerSummary, customerLedger, invoiceView } from '@/mock';
 import { docTotals, lineTotal } from '@/utils/calc';
 import { toast } from '@/stores/uiStore';
-import { spacing } from '@/theme';
+import { colors, spacing } from '@/theme';
 import { newUuid } from '@/database/ids';
 import { priceDocumentEntry } from '@/domain/money/documentEntry';
 import { parseMinorUnits } from '@/domain/money';
@@ -84,12 +87,13 @@ export function DocumentList({ quotation = false, root = false }: { quotation?: 
       const partyName = db.customers.find(c => c.id === d.customerId)?.name ?? t('commerceV2:walkIn');
       const view = 'state' in d ? invoiceView(db, d) : null;
       return <InvoiceCard key={d.id} number={d.number} partyName={partyName} date={date(d.date)} total={docTotals(d).total} balance={view?.balance} status={'state' in d ? view!.status : d.status} onPress={() => go(`${base}/${d.id}`)} />;
-    })}</ListGroup> : month || query || filter !== 'all' ? <NoResults query={search || undefined} onClear={() => { setMonth(false); setSearch(''); setFilter('all'); }} /> : <EmptyState illustration="invoices" title={t(quotation ? 'commerceV2:noQuotations' : 'commerceV2:noInvoices')} message={t(quotation ? 'commerceV2:noQuotationsHelp' : 'commerceV2:noInvoicesHelp')}  />}
+    })}</ListGroup> : month || query || filter !== 'all' ? <NoResults query={search || undefined} onClear={() => { setMonth(false); setSearch(''); setFilter('all'); }} /> : <EmptyState artwork={<SceneArt kind={quotation?"quote":"invoices"}/>} title={t(quotation ? 'commerceV2:noQuotations' : 'commerceV2:noInvoices')} message=""  />}
   </Page>;
 }
 export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotation?: boolean; mode?: 'detail' | 'preview' | 'activity' | 'receipt' }) {
   const { id } = useLocalSearchParams<{ id: string }>(); const db = useData(); const actions = useDataActions(); const { money, date } = useFormatters();
   const { t } = useTranslation('commerceV2');
+  const [breakdown,setBreakdown] = useState(false);
   const [correcting,setCorrecting] = useState(false);
   const [conversionId] = useState(newUuid); const converting = useRef(false);
   const [conversionBusy, setConversionBusy] = useState(false); const [conversionError, setConversionError] = useState('');
@@ -111,7 +115,7 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
   return <Page title={mode === 'receipt' ? 'Sale receipt' : d.number}>
     {quotation && <ExportDocumentButton kind='quotation' id={d.id}/>}
     <Card tone="mint">
-      <AppText variant="h3">{money(totals.total)}</AppText>
+      <AppText variant="amountXl">{money(totals.total)}</AppText>
       <AppText>{d.customerId ? (db.customers.find(c => c.id === d.customerId)?.name ?? t('customer')) : t('walkIn')}</AppText>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm }}>
         <AppText>{date(d.date)}</AppText>
@@ -122,19 +126,21 @@ export function DocumentDetail({ quotation = false, mode = 'detail' }: { quotati
     {mode === 'receipt' && v && <DocumentPreview size="thermal80"><ThermalReceipt {...documentProps} width={80} received={v.paid} change={0} method="Cash" customerName={v.customerName} footerNote="Recorded locally · no electronic payment initiated" /></DocumentPreview>}
     {mode === 'activity' ? <><Row title="Document created" detail={`${date(d.date)} · ${d.number}`} />{db.payments.filter(p => p.allocations.some(a => a.docId === d.id)).map(p => <Row key={p.id} title={p.number} detail={`${date(p.date)} · ${money(p.amount)} · ${p.status}`} />)}</> : <>
       {d.items.map(i => <Row key={i.id} title={i.name} detail={`${i.qty} × ${money(i.unitPrice)}${i.discountPct ? ` · ${i.discountPct}% discount` : ''} = ${money(lineTotal(i))}`} />)}
-      <Card>
-        <Row title={t('sumLabel')} detail={money(totals.subtotal)} />
-        {!!totals.discount && <Row title={t('lessLabel')} detail={money(totals.discount)} />}
-        {!!totals.tax && <Row title={t('taxLabel')} detail={money(totals.tax)} />}
-        {!!(totals.shipping + totals.otherCharges) && <Row title={t('extrasLabel')} detail={money(totals.shipping + totals.otherCharges)} />}
-        <AppText variant="h3">{t('total')} {money(totals.total)}</AppText>
-        {v && <><Row title={t('collectedLabel')} detail={money(v.paid)} /><AppText variant="h3">{t('dueLabel')} {money(v.balance)}</AppText></>}
+      <Card style={{gap:8}}>
+        <KeyValueRow label={t('sumLabel')} value={money(totals.subtotal)}/>
+        {(breakdown || !!totals.discount) && <KeyValueRow label={t('lessLabel')} value={money(totals.discount)}/>}
+        {(breakdown || !!totals.tax) && <KeyValueRow label={t('taxLabel')} value={money(totals.tax)}/>}
+        {(breakdown || !!(totals.shipping + totals.otherCharges)) && <KeyValueRow label={t('extrasLabel')} value={money(totals.shipping+totals.otherCharges)}/>}
+        <KeyValueRow strong label={t('total')} value={money(totals.total)}/>
+        {v && <><KeyValueRow label={t('collectedLabel')} value={money(v.paid)}/><KeyValueRow strong label={t('dueLabel')} value={money(v.balance)} valueColor="primary"/></>}
+        {(!totals.discount || !totals.tax || !(totals.shipping+totals.otherCharges)) &&
+          <AppButton variant="tonal" accessibilityState={{expanded:breakdown}} label={t('breakdown')} onPress={()=>setBreakdown(!breakdown)}/>}
       </Card>
       {d.notes ? <Row title="Notes" detail={d.notes} /> : null}{d.terms ? <Row title="Terms" detail={d.terms} /> : null}
     </>}
     {mode === 'detail' && <><AppButton label={quotation ? 'Document preview' : t('viewBill')} onPress={() => go(`/${quotation ? 'quotations' : 'invoices'}/${d.id}/preview`)} />{!quotation && <AppButton variant="secondary" label={t('activity')} onPress={() => go(`/invoices/${d.id}/activity`)} />}</>}
     {conversionError ? <AppText color="danger">{conversionError}</AppText> : null}
-    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && !hasSaleReturn(d.id, db.returns) && (v?.status === 'paid' ? <AppText color="textSecondary">{t('fullyPaidHelp')}</AppText> : <><AppButton variant="ghost" label={t('corrections')} onPress={()=>setCorrecting(!correcting)} />{correcting && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id}/>}</>)}
+    {!quotation && mode === 'detail' && 'state' in d && d.state === 'final' && !hasSaleReturn(d.id, db.returns) && (v?.status === 'paid' ? <AppText color="textSecondary">{t('fullyPaidHelp')}</AppText> : <><AppButton variant="ghost" label={t('corrections')} onPress={()=>setCorrecting(!correcting)} />{correcting && <CorrectionPanel key={`${db.business.id}:${d.id}`} originalType="invoice" originalId={d.id} invoiceNumber={d.number} partial={!!v?.paid} close={()=>setCorrecting(false)}/>}</>)}
     {'status' in d && !['converted', 'rejected', 'expired'].includes(d.status) && <AppButton label="Convert to invoice" loading={conversionBusy} disabled={!db.warehouses.length} onPress={convert} />}
     {'status' in d && d.convertedInvoiceId && <AppButton label="View converted invoice" onPress={() => go(`/invoices/${d.convertedInvoiceId}`)} />}
   </Page>;
@@ -158,16 +164,29 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
   try { priced = priceDocumentEntry({ items, discount, tax }); } catch { /* Input errors are shown on save. */ }
   const total = priced ? priced.totals.totalMinor / 100 : NaN;
   const catalog = [...db.products.map(p => ({ id: p.id, name: p.name, sku: p.sku, price: p.retailPrice, status: p.status, kind: 'product' as const })), ...db.services.map(s => ({ id: s.id, name: s.name, sku: s.code, price: s.rate, status: s.status, kind: 'service' as const }))];
-  const add = (id: string) => {
+  const [chosen, choose] = useState<string|null>(null);
+  const [quantity,setQuantity] = useState('1');
+  const item = catalog.find(row => row.id === chosen && row.status === 'active');
+  const preview = item && itemPreview(item,quantity);
+  const add = (id: string, qty = 1) => {
     const p = catalog.find(p => p.id === id); if (!p) return;
     try {
       const selection = (item: LineItem) => ({ ...item, catalogItemId: item.refId, quantityMilli: parseMinorUnits(String(item.qty), 3), unitPriceMinor: parseMinorUnits(String(item.unitPrice)), discount: { kind: 'percentage' as const, value: parseMinorUnits(String(item.discountPct)) } });
-      const next = mergeCatalogSelection(items.map(selection), selection({ id: newId('line'), kind: p.kind, refId: p.id, name: p.name, sku: p.sku, qty: 1, unitPrice: p.price, discountPct: 0 }));
+      const next = mergeCatalogSelection(items.map(selection), selection({ id: newId('line'), kind: p.kind, refId: p.id, name: p.name, sku: p.sku, qty, unitPrice: p.price, discountPct: 0 }));
       const updated = next.map(item => ({ ...item, qty: item.quantityMilli / 1000 }));
+      if (updated.some(row => parseMinorUnits(String(row.qty),3)!==row.quantityMilli)) throw new Error(t('commerceV2:invalidQuantity'));
       priceDocumentEntry({ items: updated, discount, tax });
-      setItems(updated); setError('');
+      setItems(updated); setError(''); choose(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not add item.'); }
   };
+  let invalidPayment = '';
+  if (!quotation && !hasPosted && priced && items.length) {
+    try {
+      invoicePaymentPlan(payment, priced.totals.totalMinor, received, customer, db.accounts.find(a=>a.type==='cash')?.id);
+    } catch (cause) {
+      invalidPayment = t(`commerceV2:errors.${cause instanceof PaymentPlanError ? cause.code : 'partialAmount'}`);
+    }
+  }
   const save = async () => {
     if (quickItem) return;
     if (db.business.id !== formBusinessId) { setError('The active business changed. Reopen this form before saving.'); return; }
@@ -201,25 +220,42 @@ export function DocumentComposer({ quotation = false, pos = false }: { quotation
     }
 
   };
-  return <Page title={pos ? t('nav:items.pos') : quotation ? t('nav:create.newQuotation') : t('nav:create.newInvoice')} footer={<StickyFooter summary={<><AppText variant="caption">{t('commerceV2:total')}</AppText><AppText variant="bodyMedium">{Number.isFinite(total) ? money(total) : '—'}</AppText></>}><AppButton label={hasPosted ? t('commerceV2:retrySave') : t(quotation ? 'commerceV2:saveQuotation' : 'commerceV2:saveBill')} loading={saving} disabled={saving || !items.length || quickItem} onPress={save} /></StickyFooter>}>
+  return <Page title={pos ? t('nav:items.pos') : quotation ? t('nav:create.newQuotation') : t('nav:create.newInvoice')} footer={<StickyFooter stacked style={{backgroundColor:colors.mint}} summary={<><AppText variant="caption">{t('commerceV2:total')}</AppText><AppText variant="amountLg">{Number.isFinite(total) ? money(total) : '—'}</AppText></>}><AppButton block label={hasPosted ? t('commerceV2:retrySave') : t(quotation ? 'commerceV2:saveQuotation' : 'commerceV2:saveBill')} loading={saving} disabled={saving || quickItem || (!hasPosted && (!items.length || !priced || total<=0 || !!invalidPayment || (quotation && !customer)))} onPress={save} /></StickyFooter>}>
     <View pointerEvents={saving || hasPosted ? 'none' : 'auto'} style={{ gap: spacing.md }}>
     <AppText variant="h3">{t('commerceV2:customer')}</AppText>
-    <Row title={db.customers.find(c => c.id === customer)?.name ?? t(quotation ? 'commerceV2:selectCustomer' : 'commerceV2:walkIn')} detail={t('commerceV2:changeCustomer')} onPress={() => setChoosingCustomer(!choosingCustomer)} />
+    <ListGroup><ListRow icon={UserRound} iconTone="brand" chevron title={db.customers.find(c => c.id === customer)?.name ?? t(quotation ? 'commerceV2:selectCustomer' : 'commerceV2:walkIn')} onPress={() => setChoosingCustomer(!choosingCustomer)} /></ListGroup>
     {choosingCustomer && <><AppTextInput label={t('commerceV2:findCustomer')} value={customerSearch} onChangeText={setCustomerSearch} />{!quotation && <AppButton variant="secondary" label={t('commerceV2:walkIn')} onPress={() => { setCustomer(null); setPayment('paid'); setChoosingCustomer(false); }} />}{db.customers.filter(c => c.status === 'active' && c.name.toLowerCase().includes(customerSearch.toLowerCase())).map(c => <Row key={c.id} title={c.name} detail={c.phone} onPress={() => { setCustomer(c.id); setChoosingCustomer(false); }} />)}</>}
-    <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap'}}><AppText variant="h3">{t('commerceV2:items')}</AppText>{!pos && <AppButton variant="ghost" icon={Plus} label={t(picking?"common:actions.close":"common:daily.add")} onPress={()=>{if(!quickItem)setPicking(!picking)}} disabled={quickItem}/>}</View>
+    <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap'}}><AppText variant="h3">{t('commerceV2:items')}</AppText>{!pos && <AppButton variant="ghost" icon={Plus} label={t(picking?"common:actions.close":"commerceV2:pickItems")} onPress={()=>{if(!quickItem)setPicking(!picking)}} disabled={quickItem}/>}</View>
     {(picking || pos) && <>
     <AppTextInput label={t('commerceV2:findItems')} value={search} onChangeText={setSearch} placeholder={t('commerceV2:itemSearch')} />
     {!quickItem && <AppButton variant="secondary" label={t('commerceV2:newItem')} onPress={() => setQuickItem(true)} />}
     {quickItem && <QuickCatalogForm onSaved={(_, name) => { setQuickItem(false); setSearch(name); }} onCancel={() => setQuickItem(false)} />}
-    {catalog.filter(p => p.status === 'active' && `${p.name} ${p.sku}`.toLowerCase().includes(search.toLowerCase())).slice(0, search ? 30 : 5).map(p => <Row key={p.id} title={t('commerceV2:addItem', { name: p.name })} detail={`${t(p.kind === 'product' ? 'commerceV2:catalogProduct' : 'commerceV2:catalogService')} · ${money(p.price)}`} onPress={() => add(p.id)} />)}
+    {catalog.filter(p => p.status === 'active' && `${p.name} ${p.sku}`.toLowerCase().includes(search.toLowerCase())).slice(0, search ? 30 : 5).map(p => <Row key={p.id} title={t('commerceV2:addItem', { name: p.name })} detail={`${t(p.kind === 'product' ? 'commerceV2:catalogProduct' : 'commerceV2:catalogService')} · ${money(p.price)}`} onPress={() => {if(pos) add(p.id); else {setQuantity("1"); choose(p.id);}}} />)}
     <AppText variant="caption" color="textSecondary">{t('commerceV2:searchHelp')}</AppText></>}
-    <AppText variant="h3">{t('commerceV2:cart', { count: items.reduce((s, i) => s + i.qty, 0) })}</AppText>{!items.length && <Row title={t('commerceV2:emptyCart')} detail={t('commerceV2:emptyCartHelp')} />}
-    {items.map(i => <Card key={i.id} style={{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:8}}><View style={{flexGrow:1,flexBasis:100}}><AppText variant="title">{i.name}</AppText><AppText color="textSecondary">{money(i.unitPrice)}</AppText></View><View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'center' }}><AppButton label="−" accessibilityLabel={`Remove one ${i.name}`} variant="secondary" size="sm" onPress={() => setItems(old => old.map(x => x.id === i.id ? { ...x, qty: x.qty - 1 } : x).filter(x => x.qty > 0))} /><AppText>{i.qty}</AppText><AppButton label="+" accessibilityLabel={`Add one ${i.name}`} variant="secondary" size="sm" onPress={() => add(i.refId)} /></View><FinancialAmount value={lineTotal(i)} /></Card>)}
-    {!quotation && <><SelectField label={t('commerceV2:payment')} value={payment} onChange={setPayment} options={[{ value: 'paid', label: t('commerceV2:paid') }, { value: 'partial', label: t('commerceV2:partial') }, { value: 'later', label: t('commerceV2:later') }]} />{payment === 'partial' && <AppTextInput label={t('commerceV2:received')} keyboardType="decimal-pad" value={received} onChangeText={setReceived} />}{payment !== 'paid' && <><AppText variant="caption">{t('commerceV2:namedBalance')}</AppText><AppTextInput label={t('commerceV2:dueDate')} value={dueDate} onChangeText={setDueDate} /></>}</>}
-    <AppButton variant="ghost" label={t(advanced ? 'commerceV2:hideDetails' : 'commerceV2:moreDetails')} onPress={() => setAdvanced(!advanced)} />
+    {item && <BottomSheet visible onClose={()=>choose(null)} title={t('commerceV2:pickItem')}>
+      <View style={{gap:16}}>
+        <KeyValueRow strong label={item.name} value={money(item.price)}/>
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+          <AppButton variant="tonal" label="−" accessibilityLabel={t('common:actions.decrease')} disabled={!preview || Number(quantity)<=1}
+            onPress={()=>setQuantity(String((parseMinorUnits(quantity,3)-1000)/1000))}/>
+          <AppTextInput compactLabel label={t('commerceV2:itemQty')} value={quantity} containerStyle={{flex:1}} onChangeText={setQuantity} keyboardType="decimal-pad"/>
+          <AppButton variant="tonal" label="+" accessibilityLabel={t('common:actions.increase')} disabled={!preview}
+            onPress={()=>setQuantity(String((parseMinorUnits(quantity,3)+1000)/1000))}/>
+        </View>
+        {!preview ? <AppText color="danger">{t('commerceV2:invalidQuantity')}</AppText> :
+          <KeyValueRow strong label={t('commerceV2:sumLabel')} value={money(preview.subtotal)}/>}
+        <AppButton label={t(quotation?'commerceV2:addQuote':'commerceV2:addInvoice')} disabled={!preview || saving || hasPosted}
+          onPress={()=>{if(preview){choose(null);add(item.id,preview.qty);}}}/>
+      </View>
+    </BottomSheet>}
+    {!items.length && <EmptyState compact title={t('commerceV2:emptyItems')} message="" illustration="products"/>}
+    {items.map(i => <Reveal key={i.id}><Card style={{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:8}}><View style={{flexGrow:1,flexBasis:100}}><AppText variant="title">{i.name}</AppText><AppText color="textSecondary">{money(i.unitPrice)}</AppText></View><View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'center' }}><AppButton label="−" accessibilityLabel={`Remove one ${i.name}`} variant="secondary" size="sm" onPress={() => setItems(old => old.map(x => x.id === i.id ? { ...x, qty: (parseMinorUnits(String(x.qty),3)-1000)/1000 } : x).filter(x => x.qty > 0))} /><AppText>{i.qty}</AppText><AppButton label="+" accessibilityLabel={`Add one ${i.name}`} variant="secondary" size="sm" onPress={() => add(i.refId)} /></View><FinancialAmount value={lineTotal(i)} /></Card></Reveal>)}
+    {!quotation && <><SelectField icon={Banknote} label={t('commerceV2:payment')} value={payment} onChange={setPayment} options={[{ value: 'paid', label: t('commerceV2:paid') }, { value: 'partial', label: t('commerceV2:partial') }, { value: 'later', label: t('commerceV2:later') }]} />{payment === 'partial' && <AppTextInput label={t('commerceV2:received')} keyboardType="decimal-pad" value={received} onChangeText={setReceived} />}{payment !== 'paid' && <><AppText variant="caption">{t('commerceV2:namedBalance')}</AppText><AppTextInput label={t('commerceV2:dueDate')} value={dueDate} onChangeText={setDueDate} /></>}</>}
+    {!!invalidPayment && <AppText color="danger" accessibilityLiveRegion="polite">{invalidPayment}</AppText>}
+    <AppButton icon={SlidersHorizontal} variant="secondary" accessibilityState={{expanded:advanced}} label={t(advanced ? 'commerceV2:hideDetails' : 'commerceV2:moreDetails')} onPress={() => setAdvanced(!advanced)} />
     {advanced && <><AppTextInput label={t('commerceV2:date')} value={transactionDate} onChangeText={setTransactionDate} /><AppTextInput label={t('commerceV2:discount')} keyboardType="decimal-pad" value={discount} onChangeText={setDiscount} /><AppTextInput label={t('commerceV2:tax')} keyboardType="decimal-pad" value={tax} onChangeText={setTax} /><AppTextInput label={t('commerceV2:notes')} value={notes} onChangeText={setNotes} /></>}
     {quotation && <AppTextInput label={t('commerceV2:validUntil')} value={dueDate} onChangeText={setDueDate} />}
-    <Card tone="mint"><AppText variant="h3">{t('commerceV2:total')} {Number.isFinite(total) ? money(total) : '—'}</AppText><AppText>{quotation ? t('commerceV2:noQuotationPayment') : payment === 'paid' ? t('commerceV2:exactCash') : payment === 'partial' ? t('commerceV2:paymentSummary', { received: received || '0', balance: Number.isFinite(total) && Number.isFinite(Number(received)) ? money(Math.max(0, total - Number(received))) : '—' }) : t('commerceV2:balanceLater')}</AppText>{!advanced && <AppText variant="caption">{t('commerceV2:taxDiscount', { tax, discount })}</AppText>}</Card>
+    <Card tone="mint"><AppText>{quotation ? t('commerceV2:noQuotationPayment') : payment === 'paid' ? t('commerceV2:exactCash') : payment === 'partial' ? t('commerceV2:paymentSummary', { received: received || '0', balance: Number.isFinite(total) && Number.isFinite(Number(received)) ? money(Math.max(0, total - Number(received))) : '—' }) : t('commerceV2:balanceLater')}</AppText>{!advanced && <AppText variant="caption">{t('commerceV2:taxDiscount', { tax, discount })}</AppText>}</Card>
     </View>{error ? <AppText color="danger" accessibilityLiveRegion="polite">{error}</AppText> : null}
   </Page>;
 }

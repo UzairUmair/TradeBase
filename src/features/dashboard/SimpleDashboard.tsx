@@ -1,12 +1,14 @@
+import Svg, { Path } from 'react-native-svg';
+import { Reveal } from '@/components/brand/BrandMotion';
 import { useSyncStatus } from '@/sync/status';
 import { requestAutomaticSyncCheck } from '@/sync/runtime';
 import { SyncStatusIndicator } from '@/components/ui/Layout';
 import { router, type Href } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Store, Plus, Banknote, FileText, PackagePlus, ShoppingCart, Users, Wallet } from 'lucide-react-native';
+import { Plus, Banknote, FileText, PackagePlus, ShoppingCart, Users, Wallet } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { AppButton, AppHeader, AppText, Card, FinancialAmount, IconTile, InfoBanner, ListGroup, ListRow, MetricCard, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
+import { AppButton, AppHeader, AppText, Card, FinancialAmount, IconTile, InfoBanner, ListGroup, ListRow, PressableScale, ScreenContainer, SectionHeader, TransactionRow } from '@/components/ui';
 import { useData, useDataActions } from '@/hooks/useData';
 
 import { dashboardSnapshot, recentActivity } from '@/mock';
@@ -27,6 +29,7 @@ export function SimpleDashboard() {
   const { t } = useTranslation('beginner');
   const db = useData();
   const pending = useSyncStatus(state=>state.businessId===db.business.id && state.summary.pending ? state.summary : null);
+  const uploading = useSyncStatus(state => state.businessId === db.business.id && state.state === 'syncing');
   const first = pending?.firstKind?.split('.')[0];
   const waiting = first === 'opening' ? 'stockStart' : first === 'catalog' ? 'stockItem' : first === 'invoice' ? 'billUpload' : 'recordUpload';
   const dataActions = useDataActions();
@@ -47,28 +50,52 @@ export function SimpleDashboard() {
 
     {refreshFailed ? <InfoBanner tone="warning" title={t('dashboard:refreshFailedTitle')} message={t('dashboard:refreshFailedBody')} actionLabel={t('common:actions.retry')} onAction={() => void onRefresh()} /> : null}
 
-    <View style={{ gap: spacing.md }}>
-      <SectionHeader title={t('today')} />
-      <Card style={{flexDirection:"row",alignItems:"center"}}><View style={{flex:1}}><AppText color="textSecondary">{t('sales')}</AppText><FinancialAmount value={metrics.sales} variant="amountLg" /></View><IconTile icon={Store} size={48} tone="brand" /></Card>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md }}>
-        <MetricCard label={t('financeV2:received')} style={{flexGrow:1,flexBasis:'42%',minWidth:132}} value={metrics.cashReceived} onPress={() => router.push('/payments')} />
-        <MetricCard label={t('common:daily.collect')} style={{flexGrow:1,flexBasis:'42%',minWidth:132}} value={snapshot.receivables} onPress={() => router.push('/reports/receivables')} />
+    <Reveal>
+      <AppText variant="h1">{t('commerceV2:overview')}</AppText>
+    </Reveal>
+    <Reveal delay={60} style={{backgroundColor:colors.primaryDeep,overflow:'hidden',borderRadius:radius.xl,padding:spacing.xl,gap:spacing.md}}>
+      <View pointerEvents="none" style={{position:'absolute',top:0,end:0,width:'45%',height:78}}>
+        <Svg width="100%" height="100%" viewBox="0 0 200 80" preserveAspectRatio="none">
+          <Path d="M0 0C64 12 67 64 121 45S178 56 200 79V0Z" fill={colors.primary}/>
+          <Path d="M34 0C76 14 77 53 129 32S182 38 200 54V0Z" fill={colors.secondary}/>
+          <Path d="M61 0C100 19 98 37 141 19S186 16 200 31V0Z" fill={colors.accent}/>
+        </Svg>
       </View>
-    </View>
+      <View style={{gap:4}}>
+        <AppText color="onPrimary" variant="title" style={{maxWidth:'58%'}}>{t('sales')}</AppText>
+        <FinancialAmount value={metrics.sales} color="onPrimary" variant="amountXl" animate/>
+      </View>
+      <View style={{height:1,backgroundColor:colors.onPrimaryMuted}}/>
+      <View style={{flexDirection:'row',flexWrap:'wrap',gap:12}}>
+        <PressableScale style={{flexGrow:1,flexBasis:116}} onPress={()=>router.push('/payments')}>
+          <AppText variant="labelStrong" color="onPrimary">{t('financeV2:received')}</AppText>
+          <FinancialAmount color="onPrimary" value={metrics.cashReceived} variant="amountMd"/>
+        </PressableScale>
+        <PressableScale style={{flexGrow:1,flexBasis:116,borderStartWidth:1,borderColor:colors.onPrimaryMuted,paddingStart:12}} onPress={()=>router.push('/reports/receivables')}>
+          <AppText variant="labelStrong" color="onPrimary">{t('common:daily.collect')}</AppText>
+          <FinancialAmount color="onPrimary" value={snapshot.receivables} variant="amountMd"/>
+        </PressableScale>
+      </View>
+    </Reveal>
+    <Reveal delay={120} style={{gap:12}}>
     <AppButton label={t('nav:create.newInvoice')} icon={Plus} onPress={() => router.push('/invoices/new')} />
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
       {actions.slice(1,3).map(action => <PressableScale key={action.key} accessibilityLabel={t(action.key)} onPress={() => router.push(action.href)} style={{ flexGrow: 1, flexBasis: '42%', flexDirection:'row', minWidth: 132, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, padding: spacing.sm, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg }}>
         <IconTile icon={action.icon} size={30} tone="brand" /><AppText style={{flexShrink:1}} variant="label" align="center">{t(action.key)}</AppText>
       </PressableScale>)}
     </View>
+    </Reveal>
+    <Reveal delay={180} style={{gap:12}}>
     <SectionHeader title={t('activity')} />
     {activity.length ? <ListGroup>{activity.map(item => <TransactionRow key={item.id} title={item.title} subtitle={item.subtitle} amount={item.amount} direction={item.direction} onPress={() => router.push(item.route as Href)} />)}</ListGroup> : <Card><AppText variant="h2">{t('noActivity')}</AppText><AppText color="textSecondary">{t('noActivityBody')}</AppText></Card>}
+    </Reveal>
     <SyncStatusIndicator showLabel />
     {pending && <Card>
       <AppText variant="bodyMedium">{t('account:waitingCloud',{amount:pending.pending,record:t('account:'+waiting)})}</AppText>
       <AppText color="warning">{t('account:keepPhone')}</AppText>
       {pending.firstError && <AppText variant="caption">{t('account:uploadIssue',{code:['network','server','integrity','authorization','unsupported','validation','rate_limited'].includes(pending.firstError) ? pending.firstError : 'review'})}</AppText>}
-      <AppButton variant="secondary" label={t('account:checkUpload')} loading={refreshing} onPress={()=>void onRefresh()} />
+      <AppButton variant="secondary" label={t(uploading ? 'common:sync.syncingShort' : 'account:checkUpload')} loading={uploading || refreshing} onPress={()=>void onRefresh()} />
+      {refreshing && !uploading ? <AppText variant="caption" color="textSecondary">{t('dashboard:requestingUploadCheck')}</AppText> : null}
     </Card>}
     <GettingStartedChecklist />
     <SectionHeader title={t('money')} />

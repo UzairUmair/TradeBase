@@ -15,6 +15,7 @@ const mockDataset = { business: { id: 'created' }, customers: [], products: [], 
 const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({ router: { replace: jest.fn(), push: jest.fn(), back: jest.fn() } }));
 jest.mock('react-native', () => ({ StyleSheet: { create: value => value }, View: ({ children }) => require('react').createElement('div', null, children) }));
+jest.mock('@/components/brand/BrandMotion', () => ({ Ribbons: () => null }));
 jest.mock('@/components/brand', () => ({ Logo: () => null }));
 jest.mock('@/theme', () => ({ spacing: { sm: 8, md: 12, lg: 16, '3xl': 32 } }));
 jest.mock('@/stores/experienceStore', () => ({
@@ -38,7 +39,7 @@ jest.mock('@/components/ui', () => {
   const wrapper = ({ children }) => React.createElement('section', null, children);
   return {
     ScreenContainer: ({ children, footer }) => React.createElement('main', null, children, footer),
-    AppHeader: () => null, Card: wrapper, StickyFooter: wrapper,
+    Avatar: () => null, AppHeader: () => null, Card: wrapper, StickyFooter: wrapper,
     AppText: ({ children }) => React.createElement('p', null, children),
     AppButton: ({ label, onPress, disabled, loading }) => React.createElement('button', { disabled: disabled || loading, onClick: onPress }, label),
     OptionRow: ({ label, onPress, selected }) => React.createElement('button', { onClick: onPress, 'aria-pressed': selected }, label),
