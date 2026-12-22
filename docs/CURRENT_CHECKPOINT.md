@@ -2,7 +2,7 @@
 
 ## Build 21 historical financial recovery
 
-The recovery plan now accepts verified historical purchase returns and cancellations, customer and supplier refunds, party opening balances and settlements, and supported payment, expense and owner-capital reversals. Reversed payments retain their old allocations alongside replacements, with both journals preserved. The isolated PostgreSQL snapshot restored the original identifiers, stock and payment effects and passed billing transfer. Single-business accounts automatically open a newly published workspace after sign-in. Android acceptance and the signed APK are tracked separately.
+The recovery plan now accepts verified historical purchase returns and cancellations, customer and supplier refunds, party opening balances and settlements, and supported payment, expense and owner-capital reversals. Reversed payments retain their old allocations alongside replacements, with both journals preserved. The isolated PostgreSQL snapshot restored the original identifiers, stock and payment effects and passed billing transfer. Single-business accounts automatically open a newly published workspace after sign-in. On the dedicated Android emulator, clearing app data and signing in to a single-business Firebase QA account opened the restored cloud dashboard without tapping a business. The [signed Build 21 APK](https://expo.dev/artifacts/eas/PAKs134eXSvg70oPokGQcamLBVNQdrnhg1c5oxFPuTI.apk) passed that test. The new financial history variants passed the separate isolated PostgreSQL and SQLite round trip.
 
 ## Build 20 Android recovery verification
 

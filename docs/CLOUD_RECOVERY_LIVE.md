@@ -127,3 +127,7 @@ The [Build 21 EAS job](https://expo.dev/accounts/uzairumair/projects/tradebase/b
 The live source check found no existing purchase returns, opening settlement or refund records to exercise using a hosted account. The separate single-business hosted QA test used an actual Firebase session and the production Worker to restore a populated business with stock and a private attachment. The production posting allowlist and business records belonging to other users were not changed during these checks.
 
 TypeScript, Expo lint, 724 app tests, 17 Worker tests, six SQLite checks, web export and source scans passed.
+
+### Build 21 installed Android acceptance
+
+The [signed APK](https://expo.dev/artifacts/eas/PAKs134eXSvg70oPokGQcamLBVNQdrnhg1c5oxFPuTI.apk) is app.tradebase.mobile 0.1.0 (21), SHA-256 `c3591bccdd1ed1ffbba94eff9055fec5eec8a0b5008cbb368a1dc196d6978d68`. The signing certificate matches Build 20. The APK installed over Build 20 on the dedicated recovery emulator. After clearing only that app installation, the same Firebase QA login opened the single restored business dashboard automatically. Android showed the restored business name, business dashboard and New invoice. No business selection or second sign-in was required. The Android fixture tests the production sign-in and automatic discovery and opening path. The purchase, settlement, refund and reversal types were tested on the separate historical PostgreSQL fixture, including billing transfer and a new confirmed posting.
