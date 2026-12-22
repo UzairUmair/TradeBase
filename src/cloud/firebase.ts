@@ -56,6 +56,18 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
     } finally { clearTimeout(timer); this.controllers.delete(controller); }
   }
   private endpoint(name: string) { return `https://identitytoolkit.googleapis.com/v1/accounts:${name}?key=${encodeURIComponent(this.config.apiKey)}`; }
+  private async readIdentity(endpoint: 'signInWithPassword' | 'lookup', body: Record<string, unknown>, revision: number) {
+    this.check(revision);
+    const url = this.endpoint(endpoint);
+    try {
+      return await this.call(url, body);
+    } catch (error) {
+      if (!(error instanceof AuthError) || ![0, 500, 502, 503, 504].includes(error.status)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      this.check(revision);
+      return this.call(url, body);
+    }
+  }
   private async saveCredential(revision: number) {
     this.check(revision);
     const current = this.session;
@@ -85,7 +97,7 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
     this.check(revision);
     const idToken = data.idToken ?? data.id_token, refreshToken = data.refreshToken ?? data.refresh_token, uid = data.localId ?? data.user_id;
     if (typeof idToken !== 'string' || !idToken || typeof refreshToken !== 'string' || !refreshToken || typeof uid !== 'string' || !uid) throw new Error('Invalid authentication session.');
-    const result = await this.call(this.endpoint('lookup'), { idToken });
+    const result = await this.readIdentity('lookup', { idToken }, revision);
     this.check(revision);
     if (!Array.isArray(result.users) || result.users.length !== 1) throw new Error('Account verification failed.');
     const user = object(result.users[0]);
@@ -128,7 +140,10 @@ export class FirebaseAuthProvider implements ExternalAuthProvider {
   async authenticate(email: string, password: string, signup: boolean, fullName?: string, legacy?: { email: string; password: string }) {
     const revision = this.invalidate();
     await this.persist(() => this.storage.clear()); await this.clearGoogleTransaction(); this.check(revision);
-    const data = await this.call(this.endpoint(signup ? 'signUp' : 'signInWithPassword'), { email, password, returnSecureToken: true });
+    const credentials = { email, password, returnSecureToken: true };
+    const data = signup
+      ? await this.call(this.endpoint('signUp'), credentials)
+      : await this.readIdentity('signInWithPassword', credentials, revision);
     const verified = await this.accept(data, revision, !legacy);
     this.check(revision);
     if (signup && fullName?.trim()) await this.updateProfile(fullName.trim());

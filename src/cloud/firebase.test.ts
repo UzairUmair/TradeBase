@@ -374,3 +374,25 @@ test('one temporary bridge and account verification failure recover without rest
   expect(backend).toHaveBeenCalledTimes(2);
   expect(h.transport.mock.calls.filter(([url]) => url.includes('signInWithPassword'))).toHaveLength(1);
 });
+
+test.each(['signInWithPassword', 'lookup'])('Firebase %s retries a transient connection interruption once', async endpoint => {
+  const h = fixture();
+  const send = h.transport.getMockImplementation()!;
+  let attempts = 0;
+  h.transport.mockImplementation((url, init) => {
+    if (url.includes('accounts:' + endpoint) && ++attempts === 1) return Promise.reject(new Error('Network request failed'));
+    return send(url, init);
+  });
+  await expect(h.provider.authenticate('synthetic@example.invalid', 'password', false)).resolves.toEqual(data);
+  expect(attempts).toBe(2);
+});
+
+test.each([['invalid password', false, 400], ['rate limited', false, 429], ['ambiguous signup', true, 503]] as const)(
+  'Firebase does not resend an authentication request after %s',
+  async (_case, signup, status) => {
+    const h = fixture();
+    h.transport.mockResolvedValueOnce(reply({}, status));
+    await expect(h.provider.authenticate('synthetic@example.invalid', 'password', signup)).rejects.toMatchObject({ status });
+    expect(h.transport).toHaveBeenCalledTimes(1);
+  },
+);
