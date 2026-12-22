@@ -32,7 +32,7 @@ jest.mock('@/database/client', () => ({
   setAuthorizedBusinesses: jest.fn(),
   inWriteTransaction: async (work: (tx: { runAsync: () => Promise<void> }) => Promise<unknown>) => work({ runAsync: async () => undefined }),
 }));
-jest.mock('./businessService', () => ({ listBusinesses: jest.fn(async (): Promise<{ id: string }[]> => []), switchBusiness: jest.fn(), createBusiness: jest.fn() }));
+jest.mock('./businessService', () => ({ getActiveBusinessId: jest.fn(async () => null), listBusinesses: jest.fn(async (): Promise<{ id: string }[]> => []), switchBusiness: jest.fn(), createBusiness: jest.fn() }));
 jest.mock('./preferenceService', () => ({ loadPreferences: jest.fn() }));
 jest.mock('./securityService', () => ({
   loadSecurityConfig: jest.fn(async () => ({ biometricEnabled: true, autoLockMinutes: 5 })),
@@ -391,4 +391,56 @@ test('an expired saved authorization cannot keep the open workspace accessible d
   await h.enforceAccountLifetime();
   expect(h.session.getState()).toMatchObject({ phase: 'auth_required', user: null, online: false });
   expect(h.db.detachAccountDatabase).toHaveBeenCalled();
+});
+
+test.each(['active', 'archived', 'missing'] as const)('cold restore rechecks the %s previous business after a network retry', async state => {
+  const h = harness('android');
+  const { cloudConfig } = jest.requireMock<{ cloudConfig: { workerUrl?: string } }>('@/cloud/config');
+  cloudConfig.workerUrl = project;
+  const { AuthError } = jest.requireActual<typeof import('@/cloud/client')>('@/cloud/client');
+  h.auth.restore.mockRejectedValueOnce(new AuthError(0)).mockResolvedValueOnce(undefined);
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  h.auth.getUser.mockResolvedValue(user);
+  const other = { ...business, id: '33333333-3333-4333-8333-333333333333' };
+  h.auth.listBusinesses.mockResolvedValue(state === 'missing' ? [other] : [other, {
+    ...business, archivedAt: state === 'archived' ? '2026-12-11T12:00:00.000Z' : null,
+  }]);
+  h.businesses.getActiveBusinessId.mockResolvedValue(business.id);
+  h.businesses.listBusinesses.mockResolvedValue([other, business] as unknown as Awaited<ReturnType<typeof h.businesses.listBusinesses>>);
+  await h.initializeAccount();
+  expect(h.auth.restore).toHaveBeenCalledTimes(2);
+  expect(h.session.getState().phase).toBe(state === 'active' ? 'ready' : 'business_selection');
+  expect(h.app.getState().activeBusinessId).toBe(state === 'active' ? business.id : '');
+  expect(h.businesses.switchBusiness).toHaveBeenCalledTimes(state === 'active' ? 1 : 0);
+});
+
+test('cold Worker outage offers retry without unlocking data or discarding credentials', async () => {
+  const h = harness('android');
+  const { cloudConfig } = jest.requireMock<{ cloudConfig: { workerUrl?: string } }>('@/cloud/config');
+  cloudConfig.workerUrl = project;
+  await h.initializeAccount();
+  expect(h.auth.restore).toHaveBeenCalledTimes(2);
+  expect(h.session.getState()).toMatchObject({ phase: 'error', error: 'networkFailure', online: false });
+  expect(h.auth.signOut).not.toHaveBeenCalled();
+  expect(h.db.openAccountDatabase).not.toHaveBeenCalled();
+  h.auth.restore.mockResolvedValueOnce(undefined);
+  h.auth.getStatus.mockReturnValue({ optedIn: true, user });
+  h.auth.getUser.mockResolvedValue(user);
+  h.auth.listBusinesses.mockResolvedValue([business]);
+  h.businesses.listBusinesses.mockResolvedValue([business] as unknown as Awaited<ReturnType<typeof h.businesses.listBusinesses>>);
+  await h.revalidateAccount();
+  expect(h.app.getState().activeBusinessId).toBe(business.id);
+  expect(h.session.getState().phase).toBe('ready');
+});
+
+test('revoked credentials cannot reopen the remembered business', async () => {
+  const h = harness('android');
+  const { cloudConfig } = jest.requireMock<{ cloudConfig: { workerUrl?: string } }>('@/cloud/config');
+  cloudConfig.workerUrl = project;
+  const { AuthError } = jest.requireActual<typeof import('@/cloud/client')>('@/cloud/client');
+  h.auth.restore.mockRejectedValueOnce(new AuthError(401));
+  await h.initializeAccount();
+  expect(h.auth.restore).toHaveBeenCalledTimes(1);
+  expect(h.session.getState().phase).toBe('auth_required');
+  expect(h.db.openAccountDatabase).not.toHaveBeenCalled();
 });

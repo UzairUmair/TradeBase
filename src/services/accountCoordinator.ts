@@ -13,7 +13,7 @@ import { useExperienceStore } from '@/stores/experienceStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useSecurityStore } from '@/stores/securityStore';
 import { loadDataset } from '@/repositories/localDatasetRepository';
-import { createBusiness, listBusinesses, switchBusiness } from './businessService';
+import { createBusiness, getActiveBusinessId, listBusinesses, switchBusiness } from './businessService';
 import { loadPreferences } from './preferenceService';
 import { assertAccountAccess, captureAccountAccess, invalidateAccountAccess } from './accountAccessEpoch';
 import { validateOfflineAuthorization, type OfflineAuthorization } from './offlineAccountPolicy';
@@ -118,11 +118,22 @@ export function initializeAccount(): Promise<void> {
     try {
       await cloudAuth.optIn();
       assertAccountAccess(epoch);
-      await cloudAuth.restore();
+      try {
+        await cloudAuth.restore();
+      } catch (error) {
+        assertAccountAccess(epoch);
+        // A cold launch may race network registration. Retry a transport or
+        // service failure once, never a denied credential or rate limit.
+        if (Platform.OS === 'web' || !cloudConfig.workerUrl || !(error instanceof AuthError) ||
+          (error.status !== 0 && error.status < 500)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 750));
+        assertAccountAccess(epoch);
+        await cloudAuth.restore();
+      }
       if (epoch !== captureAccountAccess()) return;
       const user = cloudAuth.getStatus().user;
       if (!user) { session.setState({ phase: 'auth_required' }); return; }
-      await acceptOnlineAccount(epoch);
+      await acceptOnlineAccount(epoch, true);
     } catch (error) {
       if (epoch !== captureAccountAccess()) return;
       if (Platform.OS !== 'web' && transientAuthFailure(error)) {
@@ -140,6 +151,10 @@ export function initializeAccount(): Promise<void> {
         } catch {
           if (epoch !== captureAccountAccess()) return;
           offline = null;
+          if (cloudConfig.workerUrl) {
+            session.setState({ phase: 'error', online: false, error: 'networkFailure' });
+            return;
+          }
         }
       }
       if (error instanceof AuthFlowError && ['canonical_identity', 'local_workspace', 'memberships'].includes(error.stage)) {
@@ -152,7 +167,7 @@ export function initializeAccount(): Promise<void> {
   return initialization;
 }
 
-async function acceptOnlineAccount(epoch: number) {
+async function acceptOnlineAccount(epoch: number, resume = false) {
   const user = await cloudAuth.getUser();
   assertAccountAccess(epoch);
   verifiedIdentity(user);
@@ -191,7 +206,7 @@ async function acceptOnlineAccount(epoch: number) {
       assertAccountAccess(epoch);
     }
   }
-  try { await publishBusinessAvailability(epoch, memberships); }
+  try { await publishBusinessAvailability(epoch, memberships, resume); }
   catch {
     assertAccountAccess(epoch);
     session.setState({ phase: 'error', error: 'workspaceFailed' });
@@ -240,13 +255,26 @@ async function fetchBusinessMemberships(epoch: number) {
   return memberships;
 }
 
-async function publishBusinessAvailability(epoch: number, cloudBusinesses: Awaited<ReturnType<typeof fetchBusinessMemberships>>) {
+async function publishBusinessAvailability(epoch: number, cloudBusinesses: Awaited<ReturnType<typeof fetchBusinessMemberships>>, resume = false) {
   await reconcileCloudArchives(epoch, cloudBusinesses);
   const local = await listBusinesses();
   assertAccountAccess(epoch);
   const businesses = cloudBusinesses.map(business => ({ ...business, localAvailable: !business.archivedAt && local.some(row => row.id === business.id) }));
   await persistOffline(epoch, businesses);
   assertAccountAccess(epoch);
+  if (resume && Platform.OS !== 'web' && businesses.some(b => b.localAvailable)) {
+    const previous = await getActiveBusinessId();
+    assertAccountAccess(epoch);
+    const active = businesses.filter(b => !b.archivedAt);
+    const target = previous ? active.find(b => b.id === previous) : active.length === 1 ? active[0] : undefined;
+    if (target?.localAvailable) {
+      session.setState({ businesses, online: true, phase: 'business_selection', error: null });
+      // Normal opening rechecks the local workspace and advances the epoch.
+      // On a blocked workspace it already returns to the business picker.
+      await openBusiness(target.id).catch(() => undefined);
+      return;
+    }
+  }
   session.setState({ businesses, online: true, phase: businesses.length ? 'business_selection' : 'no_businesses', error: null });
 }
 
@@ -404,7 +432,13 @@ export function revalidateAccount() {
 
 async function revalidateOnlineAccount() {
   const epoch = captureAccountAccess();
-  try { if (!cloudAuth.getStatus().user) await cloudAuth.restore(); assertAccountAccess(epoch); await acceptOnlineAccount(epoch); }
+  const resume = session.getState().phase === 'error' && !useAppStore.getState().activeBusinessId;
+  try {
+    if (!cloudAuth.getStatus().user) await cloudAuth.restore();
+    assertAccountAccess(epoch);
+    if (!cloudAuth.getStatus().user) { session.setState({ phase: 'auth_required' }); return; }
+    await acceptOnlineAccount(epoch, resume);
+  }
   catch (error) { assertAccountAccess(epoch); fail(error); throw error; }
 }
 

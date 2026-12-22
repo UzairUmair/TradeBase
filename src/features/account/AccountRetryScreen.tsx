@@ -11,7 +11,7 @@ export function AccountRetryScreen() {
   const { t } = useTranslation('account');
   const issue = useAccountSessionStore(state => state.error);
   const { pending, busy, error, run } = useAccountAction();
-  return <AccountFrame title={t('retryTitle')} subtitle={t(issue === 'businessLoadFailed' ? 'businessLoadFailed' : issue === 'workspaceFailed' ? 'workspaceFailed' : 'accountSetupFailed')}>
+  return <AccountFrame title={t('retryTitle')} subtitle={t(issue === 'networkFailure' ? 'networkFailure' : issue === 'businessLoadFailed' ? 'businessLoadFailed' : issue === 'workspaceFailed' ? 'workspaceFailed' : 'accountSetupFailed')}>
     {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
     <AppButton label={t('retry')} loading={pending === 'submit'} disabled={busy} onPress={() => void run(async () => {
       await revalidateAccount();
