@@ -190,7 +190,6 @@ test('financial terms roundtrip',async()=>{
    };
    const debt=await addParty('customer','Synthetic opening receivable');
    const advance=await addParty('supplier','Synthetic opening supplier credit');
-   const supplier=await addParty('supplier','Synthetic return supplier');
    const paymentParty=await addParty('customer','Synthetic corrected payment customer');
    const credited=await addParty('customer','Synthetic allocation replacement customer');
    const remoteCash=await createProductionPersistence().resolve({...accountScope,businessId},'financial_account',cash.id);
@@ -213,7 +212,7 @@ test('financial terms roundtrip',async()=>{
    historical.negative=post('opening',{party_type:'supplier',party_id:advance,amount_minor:-200});
    historical.refund=post('refund',{party_type:'supplier',party_id:advance,opening_id:historical.negative.id,
      financial_account_id:remoteCash,amount_minor:35});
-   const buy=()=>post('purchase',{party_id:supplier,warehouse_id:remoteWarehouse,
+   const buy=()=>post('purchase',{party_id:advance,warehouse_id:remoteWarehouse,
      items:[{catalog_item_id:product,quantity_milli:2000,unit_price_minor:100}]});
    historical.bill=buy();
    const line=query(`SELECT id FROM public.financial_document_items WHERE business_id='${businessId}' AND document_id='${historical.bill.id}'`);
@@ -221,6 +220,10 @@ test('financial terms roundtrip',async()=>{
    historical.cancelled=buy();
    const correct=(type,id)=>post('correct',{original_type:type,original_id:id,reason:'Synthetic historical correction'});
    historical.purchaseCorrection=correct('purchase',historical.cancelled.id);
+   historical.application=post('advance_application',{party_type:'supplier',party_id:advance,
+     opening_id:historical.negative.id,amount_minor:25,
+     allocations:[{document_id:historical.bill.id,amount_minor:25}]});
+
    const remoteService=await createProductionPersistence().resolve({...accountScope,businessId},'catalog_item',service);
    historical.correctedInvoice=post('invoice',{party_id:credited,warehouse_id:remoteWarehouse,
       items:[{catalog_item_id:remoteService,quantity_milli:1000,unit_price_minor:200}]});
@@ -271,6 +274,11 @@ test('financial terms roundtrip',async()=>{
      {original_item_id:randomUUID()}))).toThrow('return_original_line_missing');
    expect(()=>planProjection(scope,corrupt('financial_corrections', ()=>true,
      {original_journal_id:randomUUID()}))).toThrow('cancellation_original_journal_missing');
+   expect(()=>planProjection(scope,corrupt('payments', row=>row.id===historical.settlement.id,
+     {opening_id:historical.negative.id}))).toThrow('settlement_opening_mismatch');
+   expect(()=>planProjection(scope,corrupt('payments', row=>row.id===historical.settlement.id,
+     {amount_minor:301}))).toThrow('settlement_exceeds_opening');
+
 
  }
  expect(result.recovery.writable).toBe(false);
@@ -293,6 +301,11 @@ test('financial terms roundtrip',async()=>{
  if(replacement){
    expect(await get('SELECT amount_minor FROM opening_balances WHERE id=?',historical.opening.id)).toEqual({amount_minor:300});
    expect(await get('SELECT source_type FROM journal_entries WHERE source_id=?',historical.settlement.id)).toEqual({source_type:'opening_settlement'});
+   expect(await get('SELECT source_type FROM journal_entries WHERE source_id=?',historical.application.id)).toEqual({source_type:'opening_advance_application'});
+   const restoredOpenings=await require('../src/services/openingSettlementService').listOpeningSettlements(businessId);
+   expect(restoredOpenings.find(row=>row.id===historical.opening.id).remainingMinor).toBe(225);
+   expect(restoredOpenings.find(row=>row.id===historical.negative.id).remainingMinor).toBe(140);
+
    expect(await get('SELECT direction,amount_minor FROM payments WHERE id=?',historical.refund.id)).toEqual({direction:'in',amount_minor:35});
    expect(await get('SELECT direction,amount_minor FROM payments WHERE id=?',historical.cashRefund.id)).toEqual({direction:'out',amount_minor:15});
    expect(await get('SELECT purchase_id,total_minor FROM purchase_returns WHERE id=?',historical.returned.id)).toEqual({purchase_id:historical.bill.id,total_minor:100});
