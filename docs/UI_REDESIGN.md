@@ -43,3 +43,14 @@ Isolated component renders with synthetic data. These omit the outer app navigat
 - Build 22 was canceled after one failing test exposed an omitted settings loader. The corrected integration includes preferences, party and attachment readers, preserves the committed-command subscription and recovery notices, and keeps both sets of account tests. No backend or database schema changes were required.
 - Scanned 65 changed source/configuration files and the web and Android exports for selected credential patterns and reference assets, including 31 reference hashes. No matches.
 - The gallery above comes from the earlier browser design checks. It does not represent installed-device evidence. See [current checkpoint](CURRENT_CHECKPOINT.md) for signed build results.
+
+## Installed Android evidence
+
+[APK](https://expo.dev/artifacts/eas/41nfW9uaE364FYerNxA9Buea7wS08sJLkIKW7LZblfM.apk) for `app.tradebase.mobile`, version 0.1.0, code 23. SHA-256 `CFC7CEAEE24779E7FB99843F64DF887AA07678D1BD72995F0BFF9A0B614AF6D2`.
+
+- Android apksigner verified the v2 signature. Its certificate digest matched Build 21. Checked all 1,376 APK entries for the selected credential patterns and reference media. No matches. Plus Jakarta Sans font bytes were present.
+- Used a disposable read-only Android API 36 emulator based on TradeBaseRecoveryQA. Signed into a dedicated single-business Firebase fixture on Build 21. Installed Build 23 over it without uninstalling. Signed in again, opened the locally available business manually and verified its name and dashboard controls.
+- Cleared only the disposable emulator app data and launched Build 23. Initial attempts showed a connection error. After restarting the app and signing in again, the business list appeared and the dashboard opened automatically without tapping a business. The displayed business name matched the baseline fingerprint and the Home, Sales, Stock, New invoice, Receive payment and Recent activity controls were present. This checks UI recovery for one account. It does not independently verify every restored row, billing transfer or offline invoice replay.
+- No physical device appeared in ADB. Next, verify upgrade and clean sign-in on a physical QA phone, including intermittent connectivity, attachment opening, billing transfer and offline reconnect deduplication. The network failure's root cause remains unconfirmed.
+
+<img src="evidence/emerald-ui/build23-android.png" alt="Build 23 sign-in on Android emulator" width="280">

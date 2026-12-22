@@ -2,7 +2,7 @@
 
 ## Build 23 integrated redesign
 
-[Design and test report](UI_REDESIGN.md). Based on Build 21 at `e5485b0` on `feature/cloud-recovery-live`. The combined source passed 748 Jest tests, six SQLite checks, 41 isolated PostgreSQL suites, lint, typecheck and both Expo exports. [Signed Android candidate](https://expo.dev/accounts/uzairumair/projects/tradebase/builds/8bd0b907-6027-43ba-b2e5-e6e992934e0e) awaiting installed recovery checks. No production rollout.
+[Design and test report](UI_REDESIGN.md). Based on Build 21 at `e5485b0` on `feature/cloud-recovery-live`. The combined source passed 748 Jest tests, six SQLite checks, 41 isolated PostgreSQL suites, lint, typecheck and both Expo exports. [Signed Android candidate](https://expo.dev/accounts/uzairumair/projects/tradebase/builds/8bd0b907-6027-43ba-b2e5-e6e992934e0e) is complete. [Download Build 23](https://expo.dev/artifacts/eas/41nfW9uaE364FYerNxA9Buea7wS08sJLkIKW7LZblfM.apk). The tested source is committed as `b0c6386`. The signed APK passed emulator upgrade and clean recovery after a network retry. Physical Android acceptance remains outstanding. No production rollout.
 
 ## Build 21 historical financial recovery
 
