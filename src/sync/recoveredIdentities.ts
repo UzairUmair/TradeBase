@@ -46,8 +46,8 @@ export async function writeRecoveredIdentities(tx: DatabaseTransaction, scope: D
     const table = record.table_name;
     const row = JSON.parse(record.row_json);
     if (table === 'customers' && row.is_walk_in === true) continue;
-    const kind = table === 'financial_documents' ? row.kind : identities.get(table);
-    if (table === 'financial_documents' && !['invoice', 'purchase', 'expense', 'sales_return', 'purchase_return'].includes(kind)) throw new SyncFailure('integrity');
+    const kind = table === 'financial_documents' ? row.kind === 'opening' ? 'opening_balance' : row.kind : identities.get(table);
+    if (table === 'financial_documents' && !['invoice', 'purchase', 'expense', 'sales_return', 'purchase_return', 'opening_balance'].includes(kind)) throw new SyncFailure('integrity');
     if (!kind) continue;
     if (typeof row.id !== 'string' || canonicalJson({ id: row.id }) !== record.record_key ||
       (table === 'businesses' ? row.id : row.business_id) !== scope.businessId) throw new SyncFailure('integrity');

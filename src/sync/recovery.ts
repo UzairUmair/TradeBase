@@ -78,9 +78,16 @@ type RecoveredReturn = {
   id: string; operation: string; kind: 'sales_return' | 'purchase_return'; original: ProjectedDocument;
   date: string; created: string; number: string; total: bigint; net: bigint; tax: bigint; cost: bigint; stock: Map<string, StockEffect>;
 };
+type RecoveredCorrection = {
+  id: string; operation: string; originalJournal: string; reversal: string;
+  date: string; created: string; reason: string; originalType: string; target: string;
+};
 type RecoveredCancellation = {
   id: string; operation: string; originalJournal: string; reversal: string;
   date: string; created: string; reason: string; document: ProjectedDocument;
+};
+type RecoveredOpening = {
+  id: string; party: string; partyType: 'customer' | 'supplier'; date: string; amount: number; created: string;
 };
 type ProjectedPayment = { id: string; party: string; partyType: 'customer' | 'supplier'; account: string; date: string; amount: number; allocated: bigint; command: string };
 
@@ -103,7 +110,7 @@ function planTradeDocuments(
   const catalog = new Map(rows('catalog_items').map(row => [row.id, row]));
   for (const row of rows('financial_documents')) {
     const kind = row.kind;
-    if (kind === 'expense' || kind === 'sales_return' || kind === 'purchase_return') continue;
+    if (kind === 'expense' || kind === 'opening' || kind === 'sales_return' || kind === 'purchase_return') continue;
     if ((kind !== 'invoice' && kind !== 'purchase') || row.state !== 'posted' || row.snapshot_status !== 'captured' ||
       row.original_id !== null || row.party_type !== (kind === 'invoice' ? 'customer' : 'supplier')) return unsupported('unsupported_projection:financial_documents');
     const purchase = kind === 'purchase';
@@ -404,9 +411,31 @@ function projectStock(
   return inventory;
 }
 
+function projectOpenings(rows: (table: string) => Row[]) {
+  const openings = new Map<string, RecoveredOpening>();
+  const parties = new Set<string>();
+  const customers = new Set(rows('customers').filter(row => row.is_walk_in !== true).map(row => row.id));
+  const suppliers = new Set(rows('suppliers').map(row => row.id));
+  for (const row of rows('financial_documents')) {
+    if (row.kind !== 'opening') continue;
+    const openingId = id(row), party = id(row, 'party_id'), operation = id(row, 'operation_id');
+    const partyType = row.party_type === 'customer' ? 'customer' : row.party_type === 'supplier' ? 'supplier' : unsupported('opening_party_invalid');
+    const amount = integer(row, 'total_minor', -Number.MAX_SAFE_INTEGER);
+    const key = `${partyType}:${party}`;
+    if (!amount || openings.has(operation) || parties.has(key) || !(partyType === 'customer' ? customers : suppliers).has(party) ||
+      row.state !== 'posted' || row.original_id !== null || row.warehouse_id !== null || row.snapshot_status !== 'captured') {
+      unsupported('opening_projection_mismatch');
+    }
+    parties.add(key);
+    openings.set(operation, { id: openingId, party, partyType, amount, date: date(row, 'transaction_date'), created: timestamp(row, 'captured_at') });
+  }
+  return openings;
+}
+
 function projectPayments(
   business: string, currency: string, rows: (table: string) => Row[],
   documents: ReadonlyMap<string, ProjectedDocument>, accounts: ReadonlyMap<string, Row>,
+  openings: ReadonlyMap<string, RecoveredOpening>, reversedPayments: ReadonlyMap<string, string>,
   add: (table: string, row: Record<string, Value>) => void,
 ) {
   const payments = new Map<string, ProjectedPayment>();
@@ -425,17 +454,40 @@ function projectPayments(
   const walkInCustomers = new Set(rows('customers').filter(row => row.is_walk_in === true).map(row => row.id));
   const allocatedByDocument = new Map<string, bigint>();
   const journalDates = new Map(rows('journal_entries').map(row => [row.operation_id, row]));
-  for (const row of rows('payments')) {
+  const openingById = new Map([...openings.values()].map(opening => [opening.id, opening]));
+  const settled = new Map<string, bigint>();
+  const paymentRows = [...rows('payments')].sort((a, b) =>
+    Number(reversedPayments.has(id(b))) - Number(reversedPayments.has(id(a))));
+  for (const row of paymentRows) {
     const command = text(row, 'kind');
-    const partyType = command === 'receipt' ? 'customer' : command === 'supplier_payment' ? 'supplier' : undefined;
-    if (!partyType || row.party_type !== partyType || row.opening_id !== null || row.snapshot_status !== 'captured') {
+    const refund = command === 'refund', settlement = command === 'opening_settlement', application = command === 'advance_application';
+    const partyType = row.party_type === 'customer' || row.party_type === 'supplier' ? row.party_type : undefined;
+    if (!partyType || !['receipt', 'supplier_payment', 'refund', 'opening_settlement', 'advance_application'].includes(command) ||
+      (command === 'receipt' && partyType !== 'customer') || (command === 'supplier_payment' && partyType !== 'supplier') ||
+      (!refund && !settlement && !application && row.opening_id !== null) || row.snapshot_status !== 'captured') {
       return unsupported('unsupported_projection:payments');
     }
-    const operation = partyType === 'supplier' ? id(row, 'operation_id') : derivedUuid(row), payment = id(row), party = text(row, 'party_id', false), account = id(row, 'financial_account_id');
+    const operation = command === 'receipt' ? derivedUuid(row) : id(row, 'operation_id');
+    const payment = id(row), party = text(row, 'party_id', false);
+    // This local FK is a display reference only. The application has no cash effect.
+    const account = application
+      ? text({ defaultAccount: rows('business_settings').find(row => row.key === 'default_financial_account_id')?.value_json }, 'defaultAccount', false)
+      : id(row, 'financial_account_id');
+    if (application && row.financial_account_id !== null) unsupported('unexpected_application_cash_account');
     const walkIn = partyType === 'customer' && walkInCustomers.has(party);
     if (!walkIn) id(row, 'party_id');
     if (payments.has(operation) || documents.has(operation) || !accounts.has(account) || !parties[partyType].has(party)) unsupported('payment_projection_references');
     const transactionDate = date(row, 'transaction_date'), amount = integer(row, 'amount_minor', 1);
+    const reversedAt = reversedPayments.get(payment) ?? null;
+    if (((refund || settlement) && allocations.has(payment)) || ((refund || settlement || application) && walkIn)) unsupported('settlement_projection_mismatch');
+    if (settlement || row.opening_id !== null) {
+      const opening = openingById.get(id(row, 'opening_id')) ?? unsupported('settlement_opening_missing');
+      if (opening.party !== party || opening.partyType !== partyType || opening.date > transactionDate ||
+          (settlement ? opening.amount <= 0 : opening.amount >= 0)) unsupported('settlement_opening_mismatch');
+      const used = (settled.get(opening.id) ?? 0n) + (reversedAt ? 0n : BigInt(amount));
+      if (used > BigInt(Math.abs(opening.amount))) unsupported('settlement_exceeds_opening');
+      settled.set(opening.id, used);
+    }
     const journal = journalDates.get(operation) ?? unsupported('missing_payment_journal');
     const created = timestamp(journal, 'created_at');
     add('operations', { id: operation, business_id: business, operation_type: 'server.payment_import', entity_type: 'payment', entity_id: payment, state: 'completed', result_json: null, created_at: created, completed_at: null });
@@ -445,8 +497,8 @@ function projectPayments(
     const method = missingMethod ? 'other' :
       storedPaymentMethods.find(value => value === row.payment_method) ?? unsupported('missing_or_invalid_payment_method');
     add('payments', { id: payment, business_id: business, payment_number: text(row, 'document_number', false), operation_id: operation,
-      direction: partyType === 'customer' ? 'in' : 'out', party_type: walkIn ? 'other' : partyType, party_id: walkIn ? null : party, financial_account_id: account,
-      currency_code: currency, payment_method: method, historical_method_missing: missingMethod ? 1 : 0, transaction_date: transactionDate, amount_minor: amount, state: 'posted', created_at: created, reversed_at: null });
+      direction: (partyType === 'customer') !== refund ? 'in' : 'out', party_type: walkIn ? 'other' : partyType, party_id: walkIn ? null : party, financial_account_id: account,
+      currency_code: currency, payment_method: method, historical_method_missing: missingMethod ? 1 : 0, transaction_date: transactionDate, amount_minor: amount, state: reversedAt ? 'reversed' : 'posted', created_at: created, reversed_at: reversedAt });
     let allocated = 0n;
     const linkedDocuments = new Set<string>();
     for (const allocation of allocations.get(payment) ?? []) {
@@ -455,14 +507,14 @@ function projectPayments(
       if (linkedDocuments.has(documentId) || document.party !== party || document.transactionDate > transactionDate ||
         document.kind !== (partyType === 'customer' ? 'invoice' : 'purchase')) unsupported('payment_projection_references');
       linkedDocuments.add(documentId);
-      const cumulative = (allocatedByDocument.get(documentId) ?? 0n) + BigInt(value);
+      const cumulative = (allocatedByDocument.get(documentId) ?? 0n) + (reversedAt ? 0n : BigInt(value));
       if (cumulative > BigInt(document.total)) unsupported('payment_projection_overallocation');
       allocatedByDocument.set(documentId, cumulative);
       allocated += BigInt(value);
       add('payment_allocations', { id: id(allocation), business_id: business, payment_id: payment, invoice_id: document.kind === 'invoice' ? documentId : null,
         purchase_id: document.kind === 'purchase' ? documentId : null, amount_minor: value, created_at: created });
     }
-    if (allocated > BigInt(amount)) unsupported('payment_projection_overallocation');
+    if (allocated > BigInt(amount) || (application && allocated !== BigInt(amount))) unsupported('payment_projection_overallocation');
     if (walkIn) {
       const documentId = [...linkedDocuments][0];
       const document = documentId ? byId.get(documentId) : undefined;
@@ -486,7 +538,11 @@ function verifyPaymentJournal(payment: ProjectedPayment, lines: Row[], ledgers: 
   const sign = customer ? 1n : -1n;
   const control = customer ? 'accounts_receivable' : 'accounts_payable';
   const advance = customer ? 'customer_advances' : 'supplier_advances';
-  const expected = new Map([['cash', BigInt(payment.amount) * sign], [control, -payment.allocated * sign], [advance, (payment.allocated - BigInt(payment.amount)) * sign]]);
+  const amount = BigInt(payment.amount) * sign;
+  const expected = payment.command === 'refund' ? new Map([['cash', -amount], [advance, amount]])
+    : payment.command === 'opening_settlement' ? new Map([['cash', amount], [control, -amount]])
+    : payment.command === 'advance_application' ? new Map([[control, -amount], [advance, amount]])
+    : new Map([['cash', amount], [control, -payment.allocated * sign], [advance, payment.allocated * sign - amount]]);
   for (const line of lines) {
     const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
     if (!ledgers.has(key) || (debit > 0) === (credit > 0) || expected.get(key) !== BigInt(debit) - BigInt(credit)) unsupported('payment_journal_mismatch');
@@ -597,37 +653,64 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
   }
   const correctionRows = rows('financial_corrections');
   const cancelledDates = new Map<string, string>();
+  const reversedPayments = new Map<string, string>();
+  const reversedExpenses = new Map<string, string>();
   for (const row of correctionRows) {
     const target = id(row, 'original_id');
-    if (!['invoice', 'purchase'].includes(text(row, 'original_type')) || cancelledDates.has(target)) unsupported('unsupported_financial_correction');
-    cancelledDates.set(target, timestamp(row, 'created_at'));
+    const kind = text(row, 'original_type');
+    const index = kind === 'payment' ? reversedPayments : kind === 'expense' ? reversedExpenses
+      : kind === 'invoice' || kind === 'purchase' ? cancelledDates : null;
+    if (!index) {
+      if (kind !== 'owner_contribution' && kind !== 'owner_withdrawal') unsupported('unsupported_financial_correction');
+      continue;
+    }
+    if (index.has(target)) unsupported('duplicate_financial_correction');
+    index.set(target, timestamp(row, 'created_at'));
   }
   const documents = planTradeDocuments(scope, currency, rows, add, cancelledDates);
   const documentsById = new Map([...documents.values()].map(document => [document.id, document]));
   const journalsById = new Map(rows('journal_entries').map(row => [id(row), row]));
   const cancellations = new Map<string, RecoveredCancellation>();
-  const allocated = new Set(rows('payment_allocations').map(row => row.document_id));
+  const corrections = new Map<string, RecoveredCorrection>();
+  const allocated = new Set(rows('payment_allocations').filter(row => !reversedPayments.has(text(row, 'payment_id'))).map(row => row.document_id));
+  const financialById = new Map(rows('financial_documents').map(row => [row.id, row]));
+  const paymentsById = new Map(rows('payments').map(row => [row.id, row]));
   for (const row of correctionRows) {
     const target = id(row, 'original_id');
-    const document = documentsById.get(target) ?? unsupported('cancellation_document_missing');
+    const originalType = text(row, 'original_type');
+    const document = documentsById.get(target);
     const operation = id(row, 'operation_id'), originalJournal = id(row, 'original_journal_id'), reversal = id(row, 'reversal_journal_id');
     const original = journalsById.get(originalJournal) ?? unsupported('cancellation_original_journal_missing');
     const entry = journalsById.get(reversal) ?? unsupported('cancellation_reversal_missing');
     const reversalDate = date(entry, 'transaction_date');
     const created = timestamp(row, 'created_at'), reason = text(row, 'reason', false);
-    const originalDocument = rows('financial_documents').find(row => row.id === target);
-    if (cancellations.has(operation) || documents.has(operation) || allocated.has(target) || document.walkIn ||
-        originalDocument?.operation_id !== original.operation_id || original.source_type !== document.kind ||
-        document.kind !== row.original_type || entry.operation_id !== operation || entry.reversal_of_id !== originalJournal ||
-        entry.source_type !== 'correct' || reversalDate < document.transactionDate) unsupported('cancellation_projection_mismatch');
-    const correction = { id: id(row), operation, originalJournal, reversal, date: reversalDate, created, reason, document };
-    cancellations.set(operation, correction);
+    if (corrections.has(operation) || documents.has(operation) || original.reversal_of_id !== null ||
+        entry.operation_id !== operation || entry.reversal_of_id !== originalJournal || entry.source_type !== 'correct' ||
+        reversalDate < date(original, 'transaction_date')) unsupported('correction_projection_mismatch');
+    const correction = { id: id(row), operation, originalJournal, reversal, date: reversalDate, created, reason, originalType, target };
+    if (originalType === 'invoice' || originalType === 'purchase') {
+      if (!document || allocated.has(target) || document.walkIn || financialById.get(target)?.operation_id !== original.operation_id ||
+          original.source_type !== document.kind || document.kind !== originalType ||
+          document.transactionDate !== original.transaction_date) return unsupported('cancellation_projection_mismatch');
+      cancellations.set(operation, { ...correction, document });
+    } else if (originalType === 'payment') {
+      const payment = paymentsById.get(target);
+      if (!payment || payment.operation_id !== original.operation_id || payment.kind !== original.source_type ||
+          payment.transaction_date !== original.transaction_date ||
+          rows('customers').some(customer => customer.id === payment.party_id && customer.is_walk_in === true)) unsupported('reversed_payment_mismatch');
+    } else if (originalType === 'expense') {
+      const expense = financialById.get(target);
+      if (!expense || expense.kind !== 'expense' || expense.operation_id !== original.operation_id ||
+          original.source_type !== 'expense' || expense.transaction_date !== original.transaction_date) unsupported('reversed_expense_mismatch');
+    } else if (originalType !== original.source_type || originalJournal !== target) unsupported('capital_reversal_mismatch');
+    corrections.set(operation, correction);
     add('operations', { id: operation, business_id: scope.businessId, operation_type: 'server.correction_import',
       entity_type: 'transaction_correction', entity_id: correction.id, state: 'completed', result_json: null, created_at: created, completed_at: null });
   }
   const returns = projectReturns(scope.businessId, rows, documents, cancelledDates, add);
   const inventory = projectStock(scope.businessId, rows, documents, add, cancellations, returns);
-  const payments = projectPayments(scope.businessId, currency, rows, documents, financial, add);
+  const openings = projectOpenings(rows);
+  const payments = projectPayments(scope.businessId, currency, rows, documents, financial, openings, reversedPayments, add);
   const expenses = new Map<string, Row>();
   for (const row of rows('financial_documents')) if (row.kind === 'expense') {
     const operation = id(row, 'operation_id');
@@ -650,30 +733,30 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     const journalId = id(row), operationId = command === 'invoice' || command === 'receipt' ? derivedUuid(row) : id(row, 'operation_id');
     const document = documents.get(operationId);
     const payment = payments.get(operationId);
-    const cancellation = cancellations.get(operationId);
-    if (row.state !== 'posted' || (!cancellation && row.reversal_of_id !== null) || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
+    const correction = corrections.get(operationId);
+    if (row.state !== 'posted' || (!correction && row.reversal_of_id !== null) || journals.has(journalId) || operationIds.has(operationId)) unsupported('unsupported_capital_journal');
     journals.set(journalId, row);
     operationIds.add(operationId);
     const transactionDate = date(row, 'transaction_date');
     const journalLines = linesByJournal.get(journalId) ?? [];
-    if (cancellation) {
-      const originalLines = linesByJournal.get(cancellation.originalJournal) ?? [];
+    if (correction) {
+      const originalLines = linesByJournal.get(correction.originalJournal) ?? [];
       const signatures = (rows: Row[], reverse: boolean) => rows.map(line => canonicalJson([
         text(line, 'account_key'), integer(line, reverse ? 'credit_minor' : 'debit_minor'),
         integer(line, reverse ? 'debit_minor' : 'credit_minor'), nullableText(line, 'party_type'),
         nullableText(line, 'party_id'), nullableText(line, 'financial_account_id'),
       ])).sort();
-      if (cancellation.reversal !== journalId || originalLines.length < 2 ||
+      if (correction.reversal !== journalId || originalLines.length < 2 ||
         canonicalJson(signatures(originalLines, true)) !== canonicalJson(signatures(journalLines, false))) {
-        unsupported('cancellation_journal_mismatch');
+        unsupported('correction_journal_mismatch');
       }
       add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
-        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: cancellation.reason,
-        source_type: 'transaction_correction', source_id: cancellation.document.id, reversal_of_id: cancellation.originalJournal,
+        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: correction.reason,
+        source_type: 'transaction_correction', source_id: correction.target, reversal_of_id: correction.originalJournal,
         state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
-      add('transaction_corrections', { id: cancellation.id, business_id: scope.businessId, original_type: cancellation.document.kind,
-        original_id: cancellation.document.id, correction_type: 'cancellation', reason: cancellation.reason,
-        operation_id: operationId, correction_journal_id: journalId, created_at: cancellation.created });
+      add('transaction_corrections', { id: correction.id, business_id: scope.businessId, original_type: correction.originalType,
+        original_id: correction.target, correction_type: cancellations.has(operationId) ? 'cancellation' : 'reversal', reason: correction.reason,
+        operation_id: operationId, correction_journal_id: journalId, created_at: correction.created });
       continue;
     }
     const returned = returns.get(operationId);
@@ -707,10 +790,38 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
         created_at: timestamp(row, 'created_at'), posted_at: null });
       continue;
     }
+    const opening = openings.get(operationId);
+    if (opening) {
+      const customer = opening.partyType === 'customer';
+      const control = opening.amount > 0 ? (customer ? 'accounts_receivable' : 'accounts_payable')
+        : (customer ? 'customer_advances' : 'supplier_advances');
+      const signed = BigInt(opening.amount) * (customer ? 1n : -1n);
+      const expected = new Map([[control, signed], ['owner_equity', -signed]]);
+      if (command !== 'opening' || transactionDate !== opening.date || journalLines.length !== 2) unsupported('opening_journal_mismatch');
+      for (const line of journalLines) {
+        const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
+        if (!ledgerKeys.has(key) || line.financial_account_id !== null || (debit > 0) === (credit > 0) ||
+          expected.get(key) !== BigInt(debit) - BigInt(credit) ||
+          (key === control ? line.party_type !== opening.partyType || line.party_id !== opening.party
+            : line.party_type !== null || line.party_id !== null)) unsupported('opening_journal_mismatch');
+        expected.delete(key);
+      }
+      if (expected.size) unsupported('opening_journal_mismatch');
+      add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.opening_import',
+        entity_type: 'opening_balance', entity_id: opening.id, state: 'completed', result_json: null, created_at: opening.created, completed_at: null });
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
+        entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: 'Opening balance',
+        source_type: 'opening', source_id: opening.id, state: 'draft', currency_code: currency,
+        created_at: timestamp(row, 'created_at'), posted_at: null });
+      add('opening_balances', { id: opening.id, business_id: scope.businessId, entity_type: opening.partyType,
+        entity_id: opening.party, amount_minor: opening.amount, operation_id: operationId, journal_id: journalId,
+        transaction_date: transactionDate, reason: 'Opening balance restored from cloud', created_at: opening.created });
+      continue;
+    }
     if (payment) {
       if (command !== payment.command || transactionDate !== payment.date) unsupported('payment_journal_mismatch');
       verifyPaymentJournal(payment, journalLines, ledgerKeys);
-      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: command, source_type: 'payment', source_id: payment.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: command, source_type: command === 'advance_application' ? 'opening_advance_application' : command === 'refund' || command === 'opening_settlement' ? command : 'payment', source_id: payment.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
       payments.delete(operationId);
       continue;
     }
@@ -748,7 +859,9 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
       add('expenses', { id: expenseId, business_id: scope.businessId, operation_id: operationId,
         expense_number: text(details, 'number', false), category_id: category, expense_account_id: ledgerId(scope.businessId, 'expense'),
         financial_account_id: financialId, currency_code: currency, transaction_date: transactionDate, title,
-        payee: text(details, 'payee'), description: text(details, 'description'), amount_minor: amount, state: 'posted', created_at: createdAt });
+        payee: text(details, 'payee'), description: text(details, 'description'), amount_minor: amount,
+        state: reversedExpenses.has(expenseId) ? 'reversed' : 'posted',
+        reversed_at: reversedExpenses.get(expenseId) ?? null, created_at: createdAt });
       add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId,
         entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: title,
         source_type: 'expense', source_id: expenseId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
@@ -779,7 +892,9 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     add('operations', { id: operationId, business_id: scope.businessId, operation_type: 'server.journal_import', entity_type: 'journal', entity_id: journalId, state: 'completed', result_json: null, created_at: timestamp(row, 'created_at'), completed_at: null });
     add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: text(row, 'source_type'), source_type: text(row, 'source_type'), source_id: operationId, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
   }
+  if ([...corrections.keys()].some(operation => !operationIds.has(operation))) unsupported('correction_journal_missing');
   if ([...returns.keys()].some(operation => !operationIds.has(operation))) unsupported('return_journal_missing');
+  if ([...openings.keys()].some(operation => !operationIds.has(operation))) unsupported('opening_journal_missing');
   if (documents.size) unsupported('missing_invoice_journal');
   if (expenses.size) unsupported('missing_expense_journal');
   if (payments.size) unsupported('missing_payment_journal');
@@ -910,7 +1025,28 @@ export function createBusinessRecovery(requestedScope: DownloadScope, assertCurr
         (item.table === 'journal_entries' && reversalIds.has(item.row.id)) ||
         (item.table === 'journal_lines' && reversalIds.has(item.row.journal_entry_id));
       const post = (insert: Insert) => tx.runAsync("UPDATE journal_entries SET state='posted',posted_at=? WHERE business_id=? AND id=? AND state='draft'", insert.row.created_at, scope.businessId, insert.row.id);
-      for (const insert of plan) if (insert.table !== 'accounting_periods' && !isDeferred(insert)) await insertPlanned(insert);
+      const allocationsByPayment = new Map<Value, Insert[]>();
+      for (const insert of plan) if (insert.table === 'payment_allocations') {
+        const key = insert.row.payment_id!;
+        const allocations = allocationsByPayment.get(key) ?? [];
+        allocations.push(insert);
+        allocationsByPayment.set(key, allocations);
+      }
+      for (const insert of plan) {
+        if (insert.table === 'accounting_periods' || insert.table === 'payment_allocations' || isDeferred(insert)) continue;
+        const cancelled = (insert.table === 'invoices' || insert.table === 'purchases') && insert.row.state === 'cancelled';
+        const reversed = insert.table === 'payments' && insert.row.state === 'reversed';
+        await insertPlanned(cancelled ? { ...insert, row: { ...insert.row, state: 'finalized' } }
+          : reversed ? { ...insert, row: { ...insert.row, state: 'posted', reversed_at: null } } : insert);
+        if (insert.table === 'payments') {
+          for (const allocation of allocationsByPayment.get(insert.row.id!) ?? []) await insertPlanned(allocation);
+          if (reversed) await tx.runAsync("UPDATE payments SET state='reversed',reversed_at=? WHERE business_id=? AND id=?",
+            insert.row.reversed_at, scope.businessId, insert.row.id);
+        }
+      }
+      for (const insert of plan) if ((insert.table === 'invoices' || insert.table === 'purchases') && insert.row.state === 'cancelled') {
+        await tx.runAsync(`UPDATE ${insert.table} SET state='cancelled' WHERE business_id=? AND id=?`, scope.businessId, insert.row.id);
+      }
       // SQLite enforces a posted original before inserting its reversal.
       for (const insert of plan) if (insert.table === 'journal_entries' && !isDeferred(insert)) await post(insert);
       for (const insert of plan) if (isDeferred(insert)) await insertPlanned(insert);

@@ -1,5 +1,9 @@
 # Current development checkpoint
 
+## Build 21 historical financial recovery
+
+The recovery plan now accepts verified historical purchase returns and cancellations, customer and supplier refunds, party opening balances and settlements, and supported payment, expense and owner-capital reversals. Reversed payments retain their old allocations alongside replacements, with both journals preserved. The isolated PostgreSQL snapshot restored the original identifiers, stock and payment effects and passed billing transfer. Single-business accounts automatically open a newly published workspace after sign-in. Android acceptance and the signed APK are tracked separately.
+
 ## Build 20 Android recovery verification
 
 Older cloud payments with verified financial effects can restore without recorded tender. SQLite preserves the absence separately from its existing payment-method enum, and payment lists and reports display Method not recorded. Reissuing a cancelled invoice's payment still requires the actual source tender. Schema 15 backups upgrade through the existing validation path.

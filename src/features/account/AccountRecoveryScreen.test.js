@@ -18,16 +18,17 @@ const mockCompleteGoogleBrowserSession = jest.fn();
 jest.mock('@/cloud/runtime', () => ({ cloudAuth: mockAuth, cloudEmailCodesEnabled: false, cloudRecoveryCallback: 'http://localhost:8081/cloud/recovery', completeGoogleBrowserSession: mockCompleteGoogleBrowserSession }));
 jest.mock('@/cloud/config', () => ({ cloudConfig: { enabled: true } }));
 jest.mock('@/sync/recoveredBusiness', () => ({ recoverCloudBusiness: jest.fn() }));
-jest.mock('@/sync/recoveredBillingAction', () => ({ readRecoveredBillingAction: jest.fn() }));
+jest.mock('@/sync/recoveredBillingAction', () => ({ readRecoveredBillingAction: jest.fn(async () => null) }));
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key) => key }) }));
 jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useFocusEffect: (effect) => require('react').useEffect(effect, [effect]), router: { replace: jest.fn(), push: jest.fn() } }));
 jest.mock('react-native', () => ({ View: ({ children }) => require('react').createElement('div', null, children), Platform: { OS: 'web' }, AppState: { addEventListener: () => ({ remove() {} }) } }));
 const mockLoadPending = jest.fn();
 const mockCreateBusiness = jest.fn();
 const mockArchiveBusiness = jest.fn();
+const mockOpenBusiness = jest.fn();
 let mockSession = { online: true, businesses: [], phase: 'business_selection', user: null };
 let mockActiveBusinessId = '';
-jest.mock('@/services/accountCoordinator', () => ({ loadPendingBusinessCreation: (...args) => mockLoadPending(...args), createAccountBusiness: (...args) => mockCreateBusiness(...args), setAccountBusinessArchived: (...args) => mockArchiveBusiness(...args) }));
+jest.mock('@/services/accountCoordinator', () => ({ loadPendingBusinessCreation: (...args) => mockLoadPending(...args), createAccountBusiness: (...args) => mockCreateBusiness(...args), setAccountBusinessArchived: (...args) => mockArchiveBusiness(...args), openBusiness: (...args) => mockOpenBusiness(...args) }));
 jest.mock('@/stores/accountSessionStore', () => ({ useAccountSessionStore: (selector) => selector(mockSession) }));
 jest.mock('@/stores/appStore', () => ({ useAppStore: (selector) => selector({ activeBusinessId: mockActiveBusinessId }) }));
 jest.mock('@/components/settings/BusinessLogoField', () => ({ BusinessLogoField: () => null }));
@@ -133,6 +134,25 @@ test('a cloud-only listing offers backup recovery instead of an unavailable open
   expect(require('expo-router').router.push).toHaveBeenCalledWith('/account/workspace-restore');
   expect(mockCreateBusiness).not.toHaveBeenCalled();
 });
+test.each([false, true])('published recovery opens automatically only for a single business (multiple: %s)', async multiple => {
+  const { cloudConfig } = require('@/cloud/config');
+  cloudConfig.workerUrl = 'https://worker.example.invalid';
+  try {
+    mockOpenBusiness.mockResolvedValue(undefined);
+    mockSession.user = { id: 'qa-owner' };
+    mockSession.businesses = [lifecycleBusiness(), ...(multiple ? [lifecycleBusiness({id:'business-two'})] : [])];
+    await act(async () => root.render(React.createElement(MyBusinessesScreen)));
+    expect(mockOpenBusiness).not.toHaveBeenCalled();
+    mockSession.businesses = mockSession.businesses.map(business => ({...business,localAvailable:true}));
+    await act(async () => root.render(React.createElement(MyBusinessesScreen)));
+    if (multiple) expect(mockOpenBusiness).not.toHaveBeenCalled();
+    else {
+      expect(mockOpenBusiness).toHaveBeenCalledWith('business-one');
+      expect(require('expo-router').router.replace).toHaveBeenCalledWith('/(tabs)');
+    }
+  } finally { delete cloudConfig.workerUrl; }
+});
+
 test('archive requires a separate confirmation and a reason; cancel does not mutate', async () => {
   mockSession.businesses = [lifecycleBusiness()];
   mockArchiveBusiness.mockResolvedValue(undefined);

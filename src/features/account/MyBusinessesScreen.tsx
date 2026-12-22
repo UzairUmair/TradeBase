@@ -47,6 +47,7 @@ export function MyBusinessesScreen() {
   const { pending, busy, error, setError, run } = useAccountAction();
   const canRecover = cloudConfig.enabled && Boolean(cloudConfig.workerUrl);
   const refreshed = useRef<string | null>(null);
+  const restoringOnlyBusiness = useRef<{ accountId: string; businessId: string } | null>(null);
   const [history, setHistory] = useState<{ userId: string; states: Record<string, Recovery> }>();
   useEffect(() => {
     if (!user || !needsMembershipRefresh(phase, online, businesses.length)) {
@@ -68,6 +69,26 @@ export function MyBusinessesScreen() {
     });
     return () => { cancelled = true; };
   }, [businesses, canRecover, online, phase, user]);
+  useEffect(() => {
+    if (!canRecover || !online || !user || phase !== 'business_selection') return;
+    const available = businesses.filter(business => !business.archivedAt);
+    const business = available.length === 1 ? available[0] : undefined;
+    if (!business) {
+      restoringOnlyBusiness.current = null;
+      return;
+    }
+    if (!business.localAvailable) {
+      restoringOnlyBusiness.current = { accountId: user.id, businessId: business.id };
+      return;
+    }
+    const previous = restoringOnlyBusiness.current;
+    if (busy || activeBusinessId || previous?.accountId !== user.id || previous.businessId !== business.id) return;
+    restoringOnlyBusiness.current = null;
+    void run(async () => {
+      await openBusiness(business.id);
+      router.replace('/(tabs)');
+    }, 'open:' + business.id);
+  }, [activeBusinessId, businesses, busy, canRecover, online, phase, run, user]);
   const disabled = busy || phase === 'opening_business';
   const selected = businesses.find((business) => business.id === change?.id);
   const mayManage = (role: string) => role === 'owner' || role === 'admin';

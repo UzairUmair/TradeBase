@@ -180,6 +180,61 @@ test('financial terms roundtrip',async()=>{
        WHERE j.business_id=o.business_id AND j.operation_id=o.id) LIMIT 1;
      SET LOCAL ROLE tradebase_runtime_api; COMMIT`)).toThrow('Draft journal cannot commit');
  }
+ const historical={};
+ if(replacement){
+   const addParty=async(kind,name)=>{
+     const id=await createOrUpdateParty(businessId,kind,{name});
+     now=Date.now()+1000; await worker().run();
+     if(rpcFailure) throw rpcFailure;
+     return createProductionPersistence().resolve({...accountScope,businessId},kind,id);
+   };
+   const debt=await addParty('customer','Synthetic opening receivable');
+   const advance=await addParty('supplier','Synthetic opening supplier credit');
+   const supplier=await addParty('supplier','Synthetic return supplier');
+   const paymentParty=await addParty('customer','Synthetic corrected payment customer');
+   const credited=await addParty('customer','Synthetic allocation replacement customer');
+   const remoteCash=await createProductionPersistence().resolve({...accountScope,businessId},'financial_account',cash.id);
+   const remoteWarehouse=query(`SELECT id FROM public.warehouses WHERE business_id='${businessId}' AND is_default`);
+   const product=query(`SELECT id FROM public.catalog_items WHERE business_id='${businessId}' AND name='Synthetic stocked item'`);
+   // Seed historical commands in the disposable cluster through the same
+   // authenticated financial engine. The production command gate stays intact.
+   const post=(command, fields)=>{
+     const operation=randomUUID();
+     const body=jsonArg({transaction_date:'2026-12-09',...fields,...(command==='opening'?{reason:'Synthetic opening'}:{})});
+     return JSON.parse(query(`
+       SELECT account_id FROM tradebase_api.resolve_worker_session(${writer});
+       INSERT INTO app_private.sync_command_context VALUES(pg_current_xact_id(),pg_backend_pid(),'${businessId}','${accountId}','${operation}');
+       SELECT public.post_command('${businessId}','${operation}',${sqlLiteral(command)},${body});
+       DELETE FROM app_private.sync_command_context WHERE operation_id='${operation}'`).split('\n').at(-2));
+   };
+   historical.opening=post('opening',{party_type:'customer',party_id:debt,amount_minor:300});
+   historical.settlement=post('opening_settlement',{party_type:'customer',party_id:debt,opening_id:historical.opening.id,
+     financial_account_id:remoteCash,amount_minor:75});
+   historical.negative=post('opening',{party_type:'supplier',party_id:advance,amount_minor:-200});
+   historical.refund=post('refund',{party_type:'supplier',party_id:advance,opening_id:historical.negative.id,
+     financial_account_id:remoteCash,amount_minor:35});
+   const buy=()=>post('purchase',{party_id:supplier,warehouse_id:remoteWarehouse,
+     items:[{catalog_item_id:product,quantity_milli:2000,unit_price_minor:100}]});
+   historical.bill=buy();
+   const line=query(`SELECT id FROM public.financial_document_items WHERE business_id='${businessId}' AND document_id='${historical.bill.id}'`);
+   historical.returned=post('purchase_return',{purchase_id:historical.bill.id,items:[{purchase_item_id:line,quantity_milli:1000}]});
+   historical.cancelled=buy();
+   const correct=(type,id)=>post('correct',{original_type:type,original_id:id,reason:'Synthetic historical correction'});
+   historical.purchaseCorrection=correct('purchase',historical.cancelled.id);
+   const remoteService=await createProductionPersistence().resolve({...accountScope,businessId},'catalog_item',service);
+   historical.correctedInvoice=post('invoice',{party_id:credited,warehouse_id:remoteWarehouse,
+      items:[{catalog_item_id:remoteService,quantity_milli:1000,unit_price_minor:200}]});
+   historical.payment=post('receipt',{party_id:credited,financial_account_id:remoteCash,amount_minor:200,
+      allocations:[{document_id:historical.correctedInvoice.id,amount_minor:200}]});
+   historical.paymentCorrection=correct('payment',historical.payment.id);
+   historical.replacementPayment=post('receipt',{party_id:credited,financial_account_id:remoteCash,amount_minor:200,
+      allocations:[{document_id:historical.correctedInvoice.id,amount_minor:200}]});
+   historical.expenseCorrection=correct('expense',receipts.get(expenseOp).result.id);
+   const capital=post('owner_contribution',{financial_account_id:remoteCash,amount_minor:100});
+   historical.capitalCorrection=correct('owner_contribution',capital.journal_id);
+   historical.freePayment=post('receipt',{party_id:paymentParty,financial_account_id:remoteCash,amount_minor:30});
+   historical.cashRefund=post('refund',{party_type:'customer',party_id:paymentParty,financial_account_id:remoteCash,amount_minor:15});
+ }
  const sale=receipts.get(base.operationId);
  await localDb.detachAccountDatabase();require('expo-sqlite').__installation(1);await localDb.openAccountDatabase(projectUrl,accountId);
  const scope={...accountScope,businessId,deviceId:device.deviceId,generation:1};
@@ -233,9 +288,19 @@ test('financial terms roundtrip',async()=>{
  });
  if(replacement){
    expect(await read(tx=>tx.getAllAsync('SELECT quantity_milli,inventory_value_minor FROM stock_balances WHERE business_id=? ORDER BY quantity_milli',businessId)))
-     .toEqual([{quantity_milli:4000,inventory_value_minor:400},{quantity_milli:5000,inventory_value_minor:500}]);
+     .toEqual([{quantity_milli:5000,inventory_value_minor:500},{quantity_milli:5000,inventory_value_minor:500}]);
  }
  if(replacement){
+   expect(await get('SELECT amount_minor FROM opening_balances WHERE id=?',historical.opening.id)).toEqual({amount_minor:300});
+   expect(await get('SELECT source_type FROM journal_entries WHERE source_id=?',historical.settlement.id)).toEqual({source_type:'opening_settlement'});
+   expect(await get('SELECT direction,amount_minor FROM payments WHERE id=?',historical.refund.id)).toEqual({direction:'in',amount_minor:35});
+   expect(await get('SELECT direction,amount_minor FROM payments WHERE id=?',historical.cashRefund.id)).toEqual({direction:'out',amount_minor:15});
+   expect(await get('SELECT purchase_id,total_minor FROM purchase_returns WHERE id=?',historical.returned.id)).toEqual({purchase_id:historical.bill.id,total_minor:100});
+   expect(await get('SELECT state FROM purchases WHERE id=?',historical.cancelled.id)).toEqual({state:'cancelled'});
+   expect(await get('SELECT state FROM payments WHERE id=?',historical.payment.id)).toEqual({state:'reversed'});
+   expect(await get('SELECT COUNT(*) AS n FROM payment_allocations WHERE invoice_id=?',historical.correctedInvoice.id)).toEqual({n:2});
+   expect(await get('SELECT state FROM expenses WHERE id=?',receipts.get(expenseOp).result.id)).toEqual({state:'reversed'});
+   expect(await get('SELECT correction_type FROM transaction_corrections WHERE id=?',historical.capitalCorrection.id)).toEqual({correction_type:'reversal'});
    const returned=receipts.get(returnOp).result;
    expect(await get('SELECT id,return_number,total_minor FROM sales_returns WHERE operation_id=?',returnOp))
      .toEqual({id:returned.id,return_number:receipts.get(returnOp).records.find(entry=>entry.table==='financial_documents' && entry.row.id===returned.id).row.document_number,total_minor:50});

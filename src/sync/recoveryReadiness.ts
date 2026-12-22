@@ -89,7 +89,7 @@ export async function assertRecoveredProjectionReady(tx: DatabaseTransaction, in
     if (table === 'financial_documents') check(Object.hasOwn(row, 'due_date'));
     if (table === 'financial_accounts') check(Number.isSafeInteger(row.version) && row.version > 0);
     if (table === 'customers' && row.is_walk_in) continue;
-    const kind = table === 'financial_documents' ? row.kind : identities.get(table);
+    const kind = table === 'financial_documents' ? row.kind === 'opening' ? 'opening_balance' : row.kind : identities.get(table);
     if (kind) check(remaining.delete(canonicalJson([table, key, kind, row.id])));
   }
   check(authorized && !remaining.size);
