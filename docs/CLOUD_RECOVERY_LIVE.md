@@ -119,3 +119,11 @@ The [signed APK](https://expo.dev/artifacts/eas/CiOoA9wfo-u_GHhnlaRuiWZZscL8qEkF
 Android recovered the original credit note SRN-000130 and cancelled invoice INV-000002, plus the legacy payment REC-000002 with its unrecorded-tender flag. Local recovery was ready after billing transfer to generation 2. The emulator had no active default network when it created INV-000131. Neon held zero rows for the new invoice and its operation and receipt before reconnect. It held one of each after reconnect and again after cold restart and a further reconnect. A separate restored business also retained one of each for INV-000386. Only the dedicated QA emulator and synthetic accounts and businesses were used.
 
 Validation included 722 application tests, 17 Worker tests, six SQLite checks, both native PostgreSQL terms harness modes, TypeScript, Expo lint, web export and Git whitespace checks. The app package and source export were checked independently.
+
+## Build 21 financial history recovery
+
+The [Build 21 EAS job](https://expo.dev/accounts/uzairumair/projects/tradebase/builds/6ebeecc0-2f00-4acc-a454-0a5c8be379cb) uses source `b9dd2f9`. A disposable PostgreSQL instance posted and captured a purchase return, purchase cancellation, account refunds, opening receivable, opening supplier credit, a settlement and a noncash credit application. It also posted payment, expense and owner-capital reversals. Fresh SQLite projected their original IDs, trade states, payment history, stock balances and journal links. The application calculated the remaining opening balances as 225 and 140 minor units for the two synthetic parties. The isolated billing path then confirmed a new payment and invoice after recovery. Snapshots referencing the wrong opening or exceeding the opening balance were rejected.
+
+The live source check found no existing purchase returns, opening settlement or refund records to exercise using a hosted account. The separate single-business hosted QA test used an actual Firebase session and the production Worker to restore a populated business with stock and a private attachment. The production posting allowlist and business records belonging to other users were not changed during these checks.
+
+TypeScript, Expo lint, 724 app tests, 17 Worker tests, six SQLite checks, web export and source scans passed.

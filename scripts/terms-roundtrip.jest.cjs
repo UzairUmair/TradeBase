@@ -237,6 +237,14 @@ test('financial terms roundtrip',async()=>{
    historical.capitalCorrection=correct('owner_contribution',capital.journal_id);
    historical.freePayment=post('receipt',{party_id:paymentParty,financial_account_id:remoteCash,amount_minor:30});
    historical.cashRefund=post('refund',{party_type:'customer',party_id:paymentParty,financial_account_id:remoteCash,amount_minor:15});
+   const finalParty=await addParty('customer','Synthetic cancel after payment reversal');
+   historical.reversedAndCancelled=post('invoice',{party_id:finalParty,warehouse_id:remoteWarehouse,
+     items:[{catalog_item_id:remoteService,quantity_milli:1000,unit_price_minor:200}]});
+   historical.reversedAllocation=post('receipt',{party_id:finalParty,financial_account_id:remoteCash,amount_minor:50,
+     allocations:[{document_id:historical.reversedAndCancelled.id,amount_minor:50}]});
+   correct('payment',historical.reversedAllocation.id);
+   correct('invoice',historical.reversedAndCancelled.id);
+
  }
  const sale=receipts.get(base.operationId);
  await localDb.detachAccountDatabase();require('expo-sqlite').__installation(1);await localDb.openAccountDatabase(projectUrl,accountId);
@@ -312,6 +320,10 @@ test('financial terms roundtrip',async()=>{
    expect(await get('SELECT state FROM purchases WHERE id=?',historical.cancelled.id)).toEqual({state:'cancelled'});
    expect(await get('SELECT state FROM payments WHERE id=?',historical.payment.id)).toEqual({state:'reversed'});
    expect(await get('SELECT COUNT(*) AS n FROM payment_allocations WHERE invoice_id=?',historical.correctedInvoice.id)).toEqual({n:2});
+   expect(await get('SELECT state FROM invoices WHERE id=?',historical.reversedAndCancelled.id)).toEqual({state:'cancelled'});
+   expect(await get('SELECT invoice_id,amount_minor FROM payment_allocations WHERE payment_id=?',historical.reversedAllocation.id))
+     .toEqual({invoice_id:historical.reversedAndCancelled.id,amount_minor:50});
+
    expect(await get('SELECT state FROM expenses WHERE id=?',receipts.get(expenseOp).result.id)).toEqual({state:'reversed'});
    expect(await get('SELECT correction_type FROM transaction_corrections WHERE id=?',historical.capitalCorrection.id)).toEqual({correction_type:'reversal'});
    const returned=receipts.get(returnOp).result;
