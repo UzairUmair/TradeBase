@@ -14,17 +14,20 @@ MIGRATIONS = ROOT / "src" / "database" / "migrations.ts"
 
 def migration_sql() -> str:
     source = MIGRATIONS.read_text(encoding="utf-8")
-    matches = re.findall(r"name: '[^']+',\s+sql: `([\s\S]*?)`", source)
+    matches = re.findall(r"version: (\d+),\s+name: '[^']+',\s+sql: `([\s\S]*?)`", source)
     if not matches:
         raise RuntimeError("Could not find SQL migrations")
-    # The production registry appends these separately maintained contracts.
-    for filename in ("attachmentMigration.ts", "catalogVariantsSchema.ts", "syncMigration.ts", "syncIdentityMigration.ts", "attachmentSyncMigration.ts", "stockMovementIdentityMigration.ts", "purchaseReturnLineCostMigration.ts"):
+    # The production registry interleaves these separately maintained contracts.
+    for filename in ("attachmentMigration.ts", "catalogVariantsSchema.ts", "syncMigration.ts", "syncIdentityMigration.ts", "attachmentSyncMigration.ts", "stockMovementIdentityMigration.ts", "purchaseReturnLineCostMigration.ts", "documentNumberAuthorityMigration.ts"):
         contract = (MIGRATIONS.parent / filename).read_text(encoding="utf-8")
         sql = re.search(r"sql: `([\s\S]*?)`", contract)
         if not sql:
             raise RuntimeError(f"Could not find SQL migration in {filename}")
-        matches.append(sql.group(1))
-    return "\n".join(matches)
+        version = re.search(r"version: (\d+)", contract)
+        if not version:
+            raise RuntimeError(f"Missing migration version in {filename}")
+        matches.append((version.group(1), sql.group(1)))
+    return "\n".join(sql for _, sql in sorted(matches, key=lambda entry: int(entry[0])))
 
 
 class LocalSchemaTests(unittest.TestCase):

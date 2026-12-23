@@ -993,4 +993,16 @@ export const migrations: readonly Migration[] = [
         CHECK(historical_method_missing IN (0,1) AND (historical_method_missing=0 OR payment_method='other'));
     `,
   },
+  {
+    version: 17,
+    name: 'retry_unprepared_payment_matches',
+    sql: `
+      UPDATE sync_outbox SET status='pending', last_error_code=NULL, next_retry_at=0
+      WHERE status='requires_review' AND last_error_code='unsupported' AND command_type LIKE 'payment.allocate:%'
+        AND server_receipt_json IS NULL AND parent_operation_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM sync_prepared_commands p WHERE p.operation_id=sync_outbox.operation_id)
+        AND EXISTS(SELECT 1 FROM journal_entries j WHERE j.operation_id=sync_outbox.operation_id
+          AND j.business_id=sync_outbox.business_id AND j.source_type='payment_allocation' AND j.state='posted');
+    `,
+  },
 ];

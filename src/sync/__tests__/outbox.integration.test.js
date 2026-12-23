@@ -458,3 +458,24 @@ test('PKR 16,000 walk-in sale retries once without doubling revenue, payment or 
   expect(enriched.expectedEffects.find(e=>e.role==='payment').values.payment_method).toBe('cash');
   expect(await adapter.prepare(cash)).toEqual(enriched);
 });
+
+test('matching an existing receipt prepares only a settlement and its journal', async () => {
+  const s = await scenario();
+  const customerId = await createOrUpdateParty(s.businessId, 'customer', { name: 'Matching customer' });
+  const catalogItemId = await createOrUpdateCatalogItem(s.businessId, { itemType: 'service', unitId: s.unitId, name: 'Matching service' });
+  const invoice = await postInvoice({ ...s, operationId: uuid(), customerId,
+    items: [{ catalogItemId, quantityMilli: 1000, unitPriceMinor: 1900 }] });
+  const payment = await postPayment({ ...s, operationId: uuid(), direction: 'in', partyId: customerId, financialAccountId: s.cashId, amountMinor: 500 });
+  while (await confirmOne()) { /* Confirm dependencies. */ }
+  await require('@/services/paymentService').allocatePayment({ ...s, operationId: uuid(), paymentId: payment.id,
+    allocations: [{ documentId: invoice.id, amountMinor: 500 }] });
+  const device = { deviceId: uuid(), deviceGeneration: 1 };
+  const adapter = createProductionAdapter({ ...require('../productionPersistence').createProductionPersistence(), scope, assertCurrent() {},
+    device: async () => device, resolve: async (_row, _type, id) => id });
+  const row = await store.claim(Date.now(), uuid(), [s.businessId]);
+  const prepared = await adapter.prepare(row);
+  expect(prepared.command).toBe('payment_allocation');
+  expect(prepared.payload).toMatchObject({ payment_id: payment.id, document_id: invoice.id, amount_minor: 500 });
+  expect(prepared.expectedEffects.map(e => e.role)).toEqual(['allocation', 'journal']);
+  expect(await adapter.prepare(row)).toEqual(prepared);
+});

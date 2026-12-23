@@ -148,6 +148,19 @@ test('fresh capital hydration populates REAL financial tables and reports withou
   await expect(db.inWriteTransaction(tx => tx.runAsync('UPDATE journal_lines SET debit_minor=1 WHERE journal_entry_id=?', fixture.journalId))).rejects.toThrow('posted journal');
 });
 
+test('recovered opening stock and withdrawals resolve only the business consolidated equity ledger', async () => {
+  const { resolvePostingAccount } = require('@/repositories/journalRepository');
+  await createDownloadStore(scope).applyPage(page(capitalSnapshot().changes));
+  expect(await createBusinessRecovery(scope).projectSupportedSnapshot()).toMatchObject({ projected: true });
+  const resolve = (source, key, business = scope.businessId) => read(tx => resolvePostingAccount(tx, business, source, key));
+  const equity = await resolve('owner_contribution', 'owner_capital');
+  expect(equity).toBeTruthy();
+  expect(await resolve('opening', 'opening_balance_equity')).toEqual(equity);
+  expect(await resolve('owner_withdrawal', 'owner_drawings')).toEqual(equity);
+  expect(await resolve('expense', 'owner_drawings')).toBeNull();
+  expect(await resolve('opening', 'opening_balance_equity', uuid())).toBeNull();
+});
+
 test('recovery imports closed and reopened periods after their historical postings', async () => {
   const fixture = capitalSnapshot();
   const closed = { id: uuid(), business_id: scope.businessId, actor_user_id: scope.accountId,
@@ -246,9 +259,10 @@ test('stock recovery checks valued opening and adjustment journals and both tran
 
 test.each([
   { walkIn: false, untracked: false },
+  { walkIn: false, untracked: false, later: true },
   { walkIn: true, untracked: false },
   { walkIn: true, untracked: true },
-])('recovery preserves invoice, receipt, purchase and stock (walk-in: $walkIn, untracked item: $untracked)', async ({ walkIn, untracked }) => {
+])('recovery preserves invoice, receipt, purchase and stock (walk-in: $walkIn, untracked item: $untracked)', async ({ walkIn, untracked, later }) => {
   const fixture = capitalSnapshot();
   const business_id = scope.businessId;
   const date = '2026-12-08';
@@ -319,6 +333,17 @@ test.each([
     for (const [account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id] of entries) {
       rows.push(['journal_lines', { id: uuid(), business_id, journal_entry_id: journalId, account_key, debit_minor, credit_minor, party_type, party_id, financial_account_id }]);
     }
+  }
+  if (later) {
+    const match = rows.find(([table]) => table === 'payment_allocations')[1];
+    const entry = rows.find(([table, r]) => table === 'journal_entries' && r.id === receiptJournal)[1];
+    const control = rows.find(([table, r]) => table === 'journal_lines' && r.journal_entry_id === receiptJournal && r.account_key === 'accounts_receivable')[1];
+    control.account_key = 'customer_advances';
+    const journalId = uuid();
+    rows.push(['ledger_accounts', { business_id, key: 'customer_advances' }],
+      ['journal_entries', { ...entry, id: journalId, operation_id: match.id, source_type: 'payment_allocation', entry_number: 'JRN-000005' }],
+      ['journal_lines', { ...control, id: uuid(), journal_entry_id: journalId, debit_minor: received, credit_minor: 0 }],
+      ['journal_lines', { ...control, id: uuid(), journal_entry_id: journalId, account_key: 'accounts_receivable' }]);
   }
   const store = createDownloadStore(scope);
   const recovery = createBusinessRecovery(scope);

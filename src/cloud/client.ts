@@ -573,7 +573,7 @@ export class CloudAuthClient {
     const account = { ...scope };
     this.assertAccount(account);
     if (!new RegExp(`^${attachmentUuid}$`).test(input.businessId) || !new RegExp(`^${attachmentUuid}$`).test(input.operationId) || signal.aborted) throw new Error('Invalid synchronization request.');
-    const allowed = ['setup','owner_contribution','owner_withdrawal','account_create','account_transfer','account_transfer_reverse','purchase','invoice','cash_sale','receipt','supplier_payment','advance_application','refund','expense','sales_return','purchase_return','opening','opening_stock','opening_settlement','stock_adjust','stock_reconcile','stock_transfer','period_close','period_reopen','correct'];
+    const allowed = ['setup','owner_contribution','owner_withdrawal','account_create','account_transfer','account_transfer_reverse','purchase','invoice','cash_sale','receipt','supplier_payment','payment_allocation','advance_application','refund','expense','sales_return','purchase_return','opening','opening_stock','opening_settlement','stock_adjust','stock_reconcile','stock_transfer','period_close','period_reopen','correct'];
     const write = input.command !== undefined;
     if (write && (!allowed.includes(input.command!) || !input.payload)) throw new Error('Unsupported synchronization command.');
     if (!write && input.payload !== undefined) throw new Error('Receipt reads cannot contain a payload.');

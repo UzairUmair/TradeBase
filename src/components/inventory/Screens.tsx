@@ -239,7 +239,7 @@ export function ProductDetail({
               ['Images and attachments', `/settings/attachments?entityType=catalog_item&entityId=${encodeURIComponent(p.id)}`],
               ['Variants', `/products/${id}/variants`],
               ['Label', `/products/${id}/label`],
-              ['Adjust stock', '/inventory/adjust'],
+              ['Adjust stock', `/inventory/adjust?productId=${encodeURIComponent(p.id)}`],
             ]}
           />
           <Row
@@ -579,9 +579,12 @@ export function StockForm({
 }) {
   const db = useData();
   const actions = useDataActions();
-  const [product, setProduct] = useState(db.products[0]?.id ?? '');
-  const [warehouse, setWarehouse] = useState(db.warehouses[0]?.id ?? '');
-  const [destination, setDestination] = useState(db.warehouses[1]?.id ?? '');
+  const { productId, warehouseId } = useLocalSearchParams<{ productId?: string; warehouseId?: string }>();
+  const [product, setProduct] = useState(() => productId === undefined
+    ? db.products[0]?.id ?? '' : db.products.find(item => item.id === productId)?.id ?? '');
+  const [warehouse, setWarehouse] = useState(() => warehouseId === undefined
+    ? db.warehouses[0]?.id ?? '' : db.warehouses.find(item => item.id === warehouseId)?.id ?? '');
+  const [destination, setDestination] = useState(() => db.warehouses.find(item => item.id !== warehouse)?.id ?? '');
   const [qty, setQty] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -627,7 +630,10 @@ export function StockForm({
       <SelectField
         label={mode === 'transfer' ? 'From warehouse' : 'Warehouse'}
         value={warehouse}
-        onChange={setWarehouse}
+        onChange={next => {
+          setWarehouse(next);
+          if (next === destination) setDestination(db.warehouses.find(item => item.id !== next)?.id ?? '');
+        }}
         options={options(db.warehouses)}
       />
       <Card>
@@ -724,8 +730,8 @@ export function WarehousesScreen() {
                 </AppText>
                 <Links
                   links={[
-                    ['Transfer stock', '/inventory/transfer'],
-                    ['Adjust stock', '/inventory/adjust'],
+                    ['Transfer stock', `/inventory/transfer?warehouseId=${encodeURIComponent(w.id)}`],
+                    ['Adjust stock', `/inventory/adjust?warehouseId=${encodeURIComponent(w.id)}`],
                   ]}
                 />
                 {db.products

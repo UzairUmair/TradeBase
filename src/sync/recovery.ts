@@ -499,12 +499,27 @@ function projectPayments(
     add('payments', { id: payment, business_id: business, payment_number: text(row, 'document_number', false), operation_id: operation,
       direction: (partyType === 'customer') !== refund ? 'in' : 'out', party_type: walkIn ? 'other' : partyType, party_id: walkIn ? null : party, financial_account_id: account,
       currency_code: currency, payment_method: method, historical_method_missing: missingMethod ? 1 : 0, transaction_date: transactionDate, amount_minor: amount, state: reversedAt ? 'reversed' : 'posted', created_at: created, reversed_at: reversedAt });
+    let matchedLater = 0n;
     let allocated = 0n;
     const linkedDocuments = new Set<string>();
     for (const allocation of allocations.get(payment) ?? []) {
       const documentId = id(allocation, 'document_id'), value = integer(allocation, 'amount_minor', 1);
       const document = byId.get(documentId) ?? unsupported('payment_projection_references');
-      if (linkedDocuments.has(documentId) || document.party !== party || document.transactionDate > transactionDate ||
+      const matchId = id(allocation);
+      const journal = journalDates.get(matchId);
+      const later = journal?.source_type === 'payment_allocation';
+      const effectiveDate = later ? date(journal, 'transaction_date') : transactionDate;
+      if (later) {
+        if (walkIn || application || settlement || refund || reversedAt || effectiveDate < transactionDate ||
+          payments.has(matchId) || documents.has(matchId)) unsupported('invalid_payment_allocation');
+        matchedLater += BigInt(value);
+        payments.set(matchId, { id: payment, party, partyType, account, date: effectiveDate,
+          amount: value, allocated: BigInt(value), command: 'payment_allocation' });
+        add('operations', { id: matchId, business_id: business, operation_type: 'server.allocation_import',
+          entity_type: 'payment', entity_id: payment, state: 'completed', result_json: null,
+          created_at: timestamp(journal, 'created_at'), completed_at: null });
+      }
+      if (linkedDocuments.has(documentId) || document.party !== party || document.transactionDate > effectiveDate ||
         document.kind !== (partyType === 'customer' ? 'invoice' : 'purchase')) unsupported('payment_projection_references');
       linkedDocuments.add(documentId);
       const cumulative = (allocatedByDocument.get(documentId) ?? 0n) + (reversedAt ? 0n : BigInt(value));
@@ -512,7 +527,7 @@ function projectPayments(
       allocatedByDocument.set(documentId, cumulative);
       allocated += BigInt(value);
       add('payment_allocations', { id: id(allocation), business_id: business, payment_id: payment, invoice_id: document.kind === 'invoice' ? documentId : null,
-        purchase_id: document.kind === 'purchase' ? documentId : null, amount_minor: value, created_at: created });
+        purchase_id: document.kind === 'purchase' ? documentId : null, amount_minor: value, created_at: later ? timestamp(journal, 'created_at') : created });
     }
     if (allocated > BigInt(amount) || (application && allocated !== BigInt(amount))) unsupported('payment_projection_overallocation');
     if (walkIn) {
@@ -521,7 +536,7 @@ function projectPayments(
       if (linkedDocuments.size !== 1 || !document?.walkIn || document.transactionDate !== transactionDate ||
         amount !== document.total || allocated !== BigInt(amount)) unsupported('walk_in_settlement_mismatch');
     }
-    payments.set(operation, { id: payment, party, partyType, account, date: transactionDate, amount, allocated, command });
+    payments.set(operation, { id: payment, party, partyType, account, date: transactionDate, amount, allocated: allocated - matchedLater, command });
     allocations.delete(payment);
   }
   if (allocations.size) unsupported('orphan_payment_allocation');
@@ -541,7 +556,7 @@ function verifyPaymentJournal(payment: ProjectedPayment, lines: Row[], ledgers: 
   const amount = BigInt(payment.amount) * sign;
   const expected = payment.command === 'refund' ? new Map([['cash', -amount], [advance, amount]])
     : payment.command === 'opening_settlement' ? new Map([['cash', amount], [control, -amount]])
-    : payment.command === 'advance_application' ? new Map([[control, -amount], [advance, amount]])
+    : payment.command === 'advance_application' || payment.command === 'payment_allocation' ? new Map([[control, -amount], [advance, amount]])
     : new Map([['cash', amount], [control, -payment.allocated * sign], [advance, payment.allocated * sign - amount]]);
   for (const line of lines) {
     const key = text(line, 'account_key'), debit = integer(line, 'debit_minor'), credit = integer(line, 'credit_minor');
@@ -821,7 +836,7 @@ export function planProjection(scope: DownloadScope, staged: StagedRow[]): Inser
     if (payment) {
       if (command !== payment.command || transactionDate !== payment.date) unsupported('payment_journal_mismatch');
       verifyPaymentJournal(payment, journalLines, ledgerKeys);
-      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: command, source_type: command === 'advance_application' ? 'opening_advance_application' : command === 'refund' || command === 'opening_settlement' ? command : 'payment', source_id: payment.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
+      add('journal_entries', { id: journalId, business_id: scope.businessId, operation_id: operationId, entry_number: text(row, 'entry_number', false), transaction_date: transactionDate, description: command, source_type: command === 'advance_application' ? 'opening_advance_application' : command === 'payment_allocation' || command === 'refund' || command === 'opening_settlement' ? command : 'payment', source_id: payment.id, state: 'draft', currency_code: currency, created_at: timestamp(row, 'created_at'), posted_at: null });
       payments.delete(operationId);
       continue;
     }

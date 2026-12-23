@@ -548,6 +548,29 @@ export class ProductionAdapter implements SyncDelivery {
       if (journal.id !== journalId || journal.operation_id !== row.operationId || journal.business_id !== row.businessId ||
         journal.source_type !== 'account_transfer' || journal.state !== 'posted' || journal.transaction_date !== prepared.payload.transaction_date) fail();
     }
+    if (prepared.command === 'payment_allocation') {
+      const result = object(receipt.result);
+      const journalId = identities.find(i => i.role === 'journal')?.serverId;
+      const records = receipt.records.map(object);
+      const sources = (table: string) => records.filter(r => r.table === table).map(r => object(r.row));
+      const [allocation] = sources('payment_allocations');
+      const [entry] = sources('journal_entries');
+      const lines = sources('journal_lines');
+      if (records.length !== 4 || lines.length !== 2 || !entry || !allocation || !journalId ||
+          result.id !== row.operationId || result.operation_id !== row.operationId || result.command !== prepared.command ||
+          result.total_minor !== prepared.payload.amount_minor || result.journal_id !== journalId ||
+          entry.id !== journalId || entry.business_id !== row.businessId || entry.operation_id !== row.operationId ||
+          entry.source_type !== prepared.command || entry.transaction_date !== prepared.payload.transaction_date ||
+          entry.state !== 'posted' || entry.reversal_of_id !== null ||
+          allocation.id !== row.operationId || identities.find(i => i.role === 'allocation')?.serverId !== allocation.id ||
+          allocation.business_id !== row.businessId || allocation.payment_id !== prepared.payload.payment_id ||
+          allocation.document_id !== prepared.payload.document_id || allocation.amount_minor !== prepared.payload.amount_minor ||
+          lines.some(line => line.business_id !== row.businessId || line.journal_entry_id !== journalId) ||
+          new Set(lines.map(line => uuid(line.id))).size !== 2) fail();
+      const projected = lines.map(line => pick(line, ['account_key','party_type','party_id','financial_account_id','debit_minor','credit_minor']))
+        .sort((a,b) => text(a.account_key).localeCompare(text(b.account_key)));
+      if (!same(projected, prepared.expectedEffects.find(e => e.role === 'journal')?.values.lines)) fail();
+    }
     if (['opening','opening_account','opening_settlement','advance_application'].includes(prepared.command)) {
       const result = object(receipt.result);
       const isCashOpening = prepared.command === 'opening_account';
@@ -1155,10 +1178,31 @@ export class ProductionAdapter implements SyncDelivery {
         payload = { ...payload, opening_id: await ref('opening', input.openingBalanceId), reason };
       } else if (row.commandType === `payment.allocate:${input.paymentId}`) {
         const journal = own('journal_entries')[0];
-        // An ordinary allocation has a different parent and no new payment.
-        if (journal?.source_type !== 'opening_advance_application') fail('unsupported');
-        command = 'advance_application';
-        payload = { ...payload, opening_id: await ref('opening', input.paymentId) };
+        if (journal?.source_type === 'payment_allocation') {
+          command = 'payment_allocation';
+          if (journal.id !== result.journalId || journal.business_id !== row.businessId || journal.source_id !== input.paymentId ||
+            journal.transaction_date !== date || result.id !== input.paymentId || !Array.isArray(input.allocations) ||
+            input.allocations.length !== 1) fail('unsupported');
+          const match = object(input.allocations[0]);
+          const payment = one('payments', input.paymentId);
+          const incoming = payment.direction === 'in';
+          const allocations = rows('payment_allocations').filter(a => a.payment_id === payment.id &&
+            a[incoming ? 'invoice_id' : 'purchase_id'] === match.documentId);
+          const allocation = allocations[0];
+          if (!allocation || allocations.length !== 1 || payment.state !== 'posted' || payment.business_id !== row.businessId ||
+            payment.party_type !== (incoming ? 'customer' : 'supplier') || allocation.business_id !== row.businessId ||
+            allocation.amount_minor !== match.amountMinor || result.totalMinor !== match.amountMinor) fail();
+          const values = { payment_id: await ref('payment', payment.id),
+            document_id: await ref(incoming ? 'invoice' : 'purchase', match.documentId),
+            amount_minor: integer(match.amountMinor, 1) };
+          bind('allocation', 'payment_allocation', uuid(allocation.id));
+          add('allocation', values);
+          payload = { ...payload, ...values };
+        } else {
+          if (journal?.source_type !== 'opening_advance_application') fail('unsupported');
+          command = 'advance_application';
+          payload = { ...payload, opening_id: await ref('opening', input.paymentId) };
+        }
       } else if (row.commandType === 'owner.adjust') {
         if (input.kind !== 'deposit' && input.kind !== 'withdrawal') fail('unsupported');
         command = input.kind === 'deposit' ? 'owner_contribution' : 'owner_withdrawal';

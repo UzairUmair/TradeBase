@@ -32,9 +32,7 @@ export async function postJournal(tx: DatabaseTransaction, input: PostJournalInp
   const accountIds = new Map<string, string>();
   for (const line of input.lines) {
     if (!accountIds.has(line.accountKey)) {
-      const account = await tx.getFirstAsync<{ id: string }>(
-        'SELECT id FROM chart_of_accounts WHERE business_id=? AND system_key=?', input.businessId, line.accountKey,
-      );
+      const account = await resolvePostingAccount(tx, input.businessId, input.sourceType, line.accountKey);
       if (!account) throw new DomainError('CROSS_BUSINESS_REFERENCE', 'A journal account is unavailable in this business.');
       accountIds.set(line.accountKey, account.id);
     }
@@ -70,4 +68,19 @@ export async function postJournal(tx: DatabaseTransaction, input: PostJournalInp
   }
   await tx.runAsync("UPDATE journal_entries SET state='posted',posted_at=? WHERE business_id=? AND id=? AND state='draft'", input.now, input.businessId, id);
   return { id, entryNumber };
+}
+
+// Cloud journals consolidate opening equity and drawings into owner_equity.
+// Only a recovered chart with that exact identity can use the consolidated row.
+export async function resolvePostingAccount(tx: DatabaseTransaction, businessId: string, source: string, key: string) {
+  const account = await tx.getFirstAsync<{ id: string }>(
+    'SELECT id FROM chart_of_accounts WHERE business_id=? AND system_key=?', businessId, key,
+  );
+  if (account || !((source === 'opening' && key === 'opening_balance_equity') ||
+      (source === 'owner_withdrawal' && key === 'owner_drawings'))) return account;
+  return tx.getFirstAsync<{ id: string }>(
+    `SELECT id FROM chart_of_accounts WHERE business_id=? AND id=? AND system_key='owner_capital'
+      AND account_type='equity' AND code='S:owner_equity' AND archived_at IS NULL`,
+    businessId, `server-ledger:${businessId}:owner_equity`,
+  );
 }

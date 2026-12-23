@@ -1,5 +1,13 @@
 # Current development checkpoint
 
+## Build 28 payment matching and emulator recovery
+
+On feature/cloud-recovery-live after 9a98598. Applied api/neon/payment-allocation.sql after recovery-session-continuity.sql with owner approval following isolated billing V1 and V2 passes. The new command matches one existing payment to one document, posts a separate noncash journal and returns replayable evidence. Migration 17 requeues only unsupported, unprepared matches with a posted local journal. Build 27 drained the blocked queue on upgrade. Build 28 also preserves the selected stock item and warehouse in the adjustment form.
+
+EAS internal Android APK 63646c95-7e4f-4830-9f28-3b8f0f5b4b02, Android Debug certificate verified, SHA-256 a0f373d10aef0f54d22a5addcc6307d86bc4acb34d095b8e3b93b481b014c7ce. Two emulator app-data clears and Google logins reopened the synthetic workspace automatically. Checked cash and credit sales, cancellation, credit purchase, customer and supplier payment matches, balances, expense, owner changes, bank account, opening stock, adjustment, count and transfer. Warehouse values were PKR 60 and 16. Generation 4 reserved INV-000386. Created it without a network, confirmed absence on server before reconnect, then one invoice, cash-sale receipt, invoice journal, payment and allocation after reconnect and again after cold restart and clean recovery. Final cash PKR 55. Payment labels use server references after recovery. Device preferences reset to Simple.
+
+761 Jest tests, typecheck, lint, web export, six SQLite checks, isolated PGlite V1/V2, clean SQLite projection and APK asset marker scan passed. No physical phone pass. Next work is preserving payment display references and testing additional commands in isolation before requesting any expansion of the hosted pilot. Sales returns, account transfers, opening settlements, periods and other corrections were outside this hosted test. Refund and purchase-return creation remain outside initial scope.
+
 ## Production recovery session continuity
 
 Applied `api/neon/recovery-session-continuity.sql` to Neon production after isolated tests and owner approval. This follows stock-recovery.sql. The billing device can prove possession after logout deletes its old session. The current owner must authenticate with a newer live Worker session and the same Firebase identity, device key and active generation. The four-reader limit now counts unfinished downloads. Existing billing enrollment, receipt replay, stock projection and financial rows are unchanged.
