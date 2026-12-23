@@ -11,12 +11,13 @@ TradeBase is a local-first Expo and React Native business-management application
 | [`api/`](api/README.md) | Worker API, Neon SQL, and legacy Supabase migrations and functions |
 | `modules/` | Local native Expo modules |
 | `assets/` · `design-references/` | App assets and design references |
-| `scripts/` · `docs/` | Repository tooling, documentation, and verification evidence |
+| [`scripts/`](scripts/README.md) | App tooling, browser checks and sign-in tests |
+| [`docs/`](docs/README.md) | Documentation by topic, release history and verification evidence |
 
 ## Local application foundation
 
 - Expo SDK 58 / React Native 0.88.1 / TypeScript 6; npm is the package manager.
-- `expo-sqlite` is initialized on app startup as `tradebase.db`; schema version 2 is migrated transactionally. Web SQLite uses Metro/WebAssembly and cross-origin isolation headers. Browser checks have verified onboarding, catalog persistence, stock adjustment, and CSV customer import across full page loads.
+- `expo-sqlite` is initialized on app startup as `tradebase.db`; schema upgrades are defined in [the migration chain](src/database/migrations.ts). Web SQLite uses Metro/WebAssembly and cross-origin isolation headers. Browser checks have verified onboarding, catalog persistence, stock adjustment, and CSV customer import across full page loads.
 - Database schema includes business-scoped customers, suppliers, catalog, stock, sales and purchase documents, payment allocations, journals, audit events, operations and document numbering.
 - Pure monetary, weighted-average costing and double-entry validation functions are covered by Jest unit tests.
 - Local onboarding, business selection/profile updates, and customer, supplier, product, unit, and product-category create/update screens now use business-scoped SQLite repositories with audit records.

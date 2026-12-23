@@ -11,7 +11,7 @@
       ]
     }
   },
-  "exclude": ["api/supabase/functions"],
+  "exclude": ["api/supabase/functions", ".tmp", ".claude", ".codex", ".agents", "dist", "node_modules"],
   "include": [
     "**/*.ts",
     "**/*.tsx",

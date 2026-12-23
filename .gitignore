@@ -73,3 +73,14 @@ __pycache__/
 
 # EAS local signing configuration
 /credentials.json
+
+# Local tooling and generated artifacts
+*.keystore
+/.claude/
+/.codex/
+/.agents/
+/skills-lock.json
+/coverage/
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm

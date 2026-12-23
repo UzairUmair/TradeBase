@@ -15,16 +15,16 @@ $pgBin = Join-Path $runtime 'pgsql/bin'
 $passwordFile = Join-Path $runtime 'postgres.pw'
 
 # Creates two independent databases, applying migrations 001 through 008 in each.
-./scripts/check-cloud.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432
+./api/scripts/check-cloud.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432
 
 # Creates another database, commits historical data under 001 through 003,
 # then applies 004 through 008 without resetting that database.
-./scripts/check-cloud-upgrade.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432
+./api/scripts/check-cloud-upgrade.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432
 
 # Use a disposable database printed by a successful full-schema run above.
 $database = 'tradebase_test_REPLACE_WITH_SUCCESSFUL_RUN_DATABASE'
-./scripts/check-cloud-concurrency.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432 -Database $database
-./scripts/check-cloud-lifecycle-concurrency.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432 -Database $database
+./api/scripts/check-cloud-concurrency.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432 -Database $database
+./api/scripts/check-cloud-lifecycle-concurrency.ps1 -PgBin $pgBin -PasswordFile $passwordFile -Port 55432 -Database $database
 
 npm test -- --runInBand
 npm run lint

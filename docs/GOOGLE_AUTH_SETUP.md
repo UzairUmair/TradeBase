@@ -47,7 +47,7 @@ exchange and across its asynchronous boundaries. External account changes and
 logout continue to invalidate access; a late result from a cancelled operation
 cannot restore an identity after logout.
 
-`node scripts/check-google-return-browser.mjs` runs the production application in
+`node scripts/browser/check-google-return-browser.mjs` runs the production application in
 Chrome with synthetic Firebase/backend network responses. It checks official SDK
 return-iframe loading, popup cancellation, email login, canonical UUID membership requests, isolated SQLite
 startup, restoration after reload, and logout. It sends no emails, grants no Google

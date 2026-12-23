@@ -1,5 +1,5 @@
 // UI-only browser acceptance. No __tb, business-store, engine or database injection.
-// node scripts/check-beginner-ux.mjs baseline|acceptance|rehearsal|inspect [route]
+// node scripts/browser/check-beginner-ux.mjs baseline|acceptance|rehearsal|inspect [route]
 // Set UX_READY=1 only after all feature owners confirm readiness for acceptance.
 import puppeteer from 'puppeteer-core';
 import { existsSync } from 'node:fs';

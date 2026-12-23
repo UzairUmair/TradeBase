@@ -2,6 +2,7 @@
 
 | Folder | Purpose |
 | --- | --- |
+| `scripts/` | Local PostgreSQL, sync, Firebase bridge and cloud HTTP checks run from the repository root |
 | `worker/` | Cloudflare Worker entry point, API and file handlers, Wrangler configuration and Node tests |
 | `neon/` | Neon bootstrap, database functions, Firebase verification and PostgreSQL acceptance tests |
 | `supabase/` | Historical Supabase configuration and Edge Functions, shared PostgreSQL migration chain and SQL tests |

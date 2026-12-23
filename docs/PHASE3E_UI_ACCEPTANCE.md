@@ -38,7 +38,7 @@ form has embedded password visibility controls and no normal-flow legacy linking
 or callback-paste fields. The older screenshots remain historical evidence.
 
 An explicit Firebase production export at `http://localhost:8081` passed
-`scripts/check-google-return-browser.mjs`: real Firebase return-iframe loading,
+`scripts/browser/check-google-return-browser.mjs`: real Firebase return-iframe loading,
 official SDK Google popup cancellation,
 synthetic email login through canonical UUID membership retrieval and isolated
 SQLite startup, session restoration after reload, and logout back to the

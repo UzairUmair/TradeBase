@@ -76,6 +76,11 @@
       "^@/assets/(.*)$": "<rootDir>/assets/$1",
       "^@/(.*)$": "<rootDir>/src/$1"
     },
+    "modulePathIgnorePatterns": [
+      "<rootDir>/[.]claude/",
+      "<rootDir>/[.]codex/",
+      "<rootDir>/[.]tmp/"
+    ],
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/.expo/",

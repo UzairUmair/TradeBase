@@ -52,7 +52,7 @@ The direct SQL suite covers a restocked sales return and a walk-in cash sale (`a
 - `src/sync/store.ts`
 - `api/supabase/migrations/202612080015_sync_command_receipts.sql`
 - `api/supabase/tests/sync-command-receipts.sql`
-- `scripts/check-sync-production.ps1`
+- `api/scripts/check-sync-production.ps1`
 - `scripts/sync-production.jest.cjs`
 - `scripts/sync-production.measure.js`
 

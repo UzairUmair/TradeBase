@@ -38,7 +38,7 @@ The migration now takes the existing active-business lock before the device chec
 
 ## Verification
 
-Ran `scripts/check-sync-production.ps1` using the approved local `phase4b-runtime.json` (`bin`, `passwordFile`, port 55434). The isolated run applied migrations 001–018 and passed:
+Ran `api/scripts/check-sync-production.ps1` using the approved local `phase4b-runtime.json` (`bin`, `passwordFile`, port 55434). The isolated run applied migrations 001–018 and passed:
 
 - Historical ownership, financial, storage, security, lifecycle, master, attachment, reporting, and identity suites.
 - `sync-command-receipts.sql`, `device-feed.sql`, and `supported-session-revocation.sql`.

@@ -46,7 +46,7 @@ The fixture gives sales PKR 200, cost 80, expense 10 and profit 110 before the l
 
 At 320px, visual review confirms the compact logo mark, both profit/expense cards, and all six quick actions are clear on Home. Bills and More were reached using the actual tabs. The Create sheet initially places its last row below the fold; a supplemental real mouse-wheel check in the same synthetic profile revealed Add product, Add customer and Buy stock fully inside the viewport (top 694, bottom 812 of 844px). Screenshot 28 records this scroll result. This supplemental check is separate from the timed full run above. These checks do not establish layouts for large balances or every possible translated string.
 
-Reproduce the full run with PowerShell: `$env:UX_READY='1'; node scripts/check-beginner-ux.mjs acceptance --two-tabs`. Normal acceptance uses a fresh isolated browser profile. The two-tab test uses that same profile intentionally, holds the workspace in one tab, confirms the second tab's lock message persists for two seconds after it appears, closes the original tab, then recovers through visible Try again.
+Reproduce the full run with PowerShell: `$env:UX_READY='1'; node scripts/browser/check-beginner-ux.mjs acceptance --two-tabs`. Normal acceptance uses a fresh isolated browser profile. The two-tab test uses that same profile intentionally, holds the workspace in one tab, confirms the second tab's lock message persists for two seconds after it appears, closes the original tab, then recovers through visible Try again.
 
 ## Observations
 

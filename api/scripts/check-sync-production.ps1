@@ -5,7 +5,7 @@ param(
   [string]$EvidenceFile
 )
 $ErrorActionPreference = 'Stop'
-$syncRepo = Split-Path $PSScriptRoot -Parent
+$syncRepo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $syncPsql = Join-Path $PgBin 'psql.exe'
 $syncCreatedb = Join-Path $PgBin 'createdb.exe'
 $syncPreviousPassword = $env:PGPASSWORD

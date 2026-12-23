@@ -106,7 +106,7 @@ Keep active-business selection, display language/date/decimal formatting, hide-a
 
 ## Synthetic migration rehearsal specification (not implemented)
 
-The following is the acceptance specification for a future export adapter and importer. No such importer is established by this document, and the existing cloud command endpoint is not a history import API. The current `scripts/check-cloud.ps1` creates fresh loopback PostgreSQL databases, applies SQL/harness files and runs SQL acceptance. It does not read SQLite, consume a workspace archive, import history, test an existing-database upgrade, or exercise real Auth/Storage HTTP services.
+The following is the acceptance specification for a future export adapter and importer. No such importer is established by this document, and the existing cloud command endpoint is not a history import API. The current `api/scripts/check-cloud.ps1` creates fresh loopback PostgreSQL databases, applies SQL/harness files and runs SQL acceptance. It does not read SQLite, consume a workspace archive, import history, test an existing-database upgrade, or exercise real Auth/Storage HTTP services.
 
 ### Fixture and manifest
 

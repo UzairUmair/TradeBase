@@ -1,6 +1,6 @@
 # Hosted HTTP acceptance
 
-`scripts/check-cloud-http.mjs` uses Node's native `fetch` against a disposable hosted Supabase project. It uses only the public publishable key and ordinary user passwords, without SDK mocks, admin endpoints, service-role keys, direct SQL identity substitution, or confirmation bypasses. It prints allowlisted check names, results, HTTP statuses and error codes only. It never prints response bodies, emails, passwords, tokens, OTPs or request URLs.
+`api/scripts/check-cloud-http.mjs` uses Node's native `fetch` against a disposable hosted Supabase project. It uses only the public publishable key and ordinary user passwords, without SDK mocks, admin endpoints, service-role keys, direct SQL identity substitution, or confirmation bypasses. It prints allowlisted check names, results, HTTP statuses and error codes only. It never prints response bodies, emails, passwords, tokens, OTPs or request URLs.
 
 Set these environment variables in a private local shell; do not commit actual values:
 
@@ -8,10 +8,10 @@ Set these environment variables in a private local shell; do not commit actual v
 $env:CLOUD_HTTP_URL = 'https://YOUR_DISPOSABLE_PROJECT.supabase.co'
 $env:CLOUD_HTTP_KEY = 'YOUR_PUBLIC_PUBLISHABLE_KEY'
 $env:CLOUD_HTTP_PRIVATE_STATE = 'C:\path\outside\repository\phase3b-http-private.json'
-node scripts/check-cloud-http.mjs status
+node api/scripts/check-cloud-http.mjs status
 $env:CLOUD_HTTP_EMAIL = 'YOUR_EXPLICITLY_AUTHORIZED_TEST_EMAIL'
 $env:CLOUD_HTTP_ACCOUNT = 'a'
-node scripts/check-cloud-http.mjs signup
+node api/scripts/check-cloud-http.mjs signup
 ```
 
 The state file contains generated passwords and ordinary user sessions. Keep it outside the repository in a private user directory. Creation requests mode `0600`; Windows access protection follows the parent directory's ACLs. The script saves each mail attempt before sending and refuses automatic resends, including after uncertain network outcomes. A rejected first signup blocks second-account signup. Read the sanitized provider error code and resolve delivery with the project owner; do not repeatedly send email or disable confirmation.
@@ -21,7 +21,7 @@ If signup returns `CONFIRMATION_REQUIRED`, a human must confirm the real email i
 `auth` runs real password login, confirmed server-user verification, wrong-password rejection, refresh rotation, logout and revoked-refresh rejection for both accounts. It uses only Auth endpoints and can run before migrations 004–008 are deployed:
 
 ```powershell
-node scripts/check-cloud-http.mjs auth
+node api/scripts/check-cloud-http.mjs auth
 ```
 
 The Auth-only and full acceptance commands share the same helpers. Confirmation is proven by successful login plus server `/user` verification with `email_confirmed_at` present. A user's report of clicking a link alone is not evidence of confirmation. `resend-signup` is available only with `CLOUD_HTTP_CONFIRM_RESEND=yes`, a previously accepted unconfirmed account, and no previous resend attempt; invoke it only after explicit lead authorization. It refuses to resend for an account whose confirmation was already verified. No resend was needed for the current accounts.
@@ -30,7 +30,7 @@ Until the lead verifies all required migrations are deployed, use `status`, `aut
 
 ```powershell
 $env:CLOUD_HTTP_STAGE = 'ready'
-node scripts/check-cloud-http.mjs run
+node api/scripts/check-cloud-http.mjs run
 ```
 
 The ready stage checks Auth, anonymous access denial, synthetic business creation/retry, owner visibility, tenant isolation, legacy Storage controls, the original financial golden fixture, financial expansion, and API contention. It requires only the lead-verified deployed migrations 001–008. It creates synthetic businesses, masters, attachment metadata/bytes, financial operations and lifecycle audit history. Every financial operation UUID and immutable payload is saved before HTTP and reused after restart; successful retries must return the original result. Private state updates use a sibling pending file and rename to preserve the last saved JSON if a process stops while writing. Attachment reservations and uploaded bytes are reconciled against the server after uncertain responses. The customer fixture uses a stable saved UUID and a lookup before insertion; attachments use the `customers` entity path supported by migrations 003 and 007. Migration 007 also permits `businesses`, but migration 003's original allowlist does not. Fixtures remain in the disposable project because business history and attachment objects are intentionally immutable. Attachment finalization records a client assertion; the downloaded byte comparison demonstrates the HTTP round trip's digest.
@@ -170,17 +170,17 @@ Use the existing private state and privately supplied public publishable key:
 
 ```powershell
 $env:CLOUD_HTTP_STAGE = 'ready'
-node scripts/check-cloud-http.mjs financial
-node scripts/check-cloud-http.mjs run
+node api/scripts/check-cloud-http.mjs financial
+node api/scripts/check-cloud-http.mjs run
 ```
 
 Do not run these commands simultaneously against the same private state. Completed expansion stages retain their earlier checkpoint; final constants and structural invariants are checked on every invocation. Stable operations, exact payloads and results remain saved outside the repository. The runner's Auth `finally` block attempts both logouts and revoked-refresh checks on success or assertion failure.
 
-Implementation validation on December 5, 2026: `node --check scripts/check-cloud-http.mjs`, `npm run lint` and `npm run typecheck` passed. The first lint/typecheck processes were cancelled by the harness server restart; both replacement invocations completed successfully. The lead subsequently supplied the already authorized public publishable key for reuse with the existing private ordinary-account state. New live results are recorded separately below; syntax/lint/typecheck alone supply no HTTP evidence. The earlier live golden/Storage evidence above remains historical and unchanged.
+Implementation validation on December 5, 2026: `node --check api/scripts/check-cloud-http.mjs`, `npm run lint` and `npm run typecheck` passed. The first lint/typecheck processes were cancelled by the harness server restart; both replacement invocations completed successfully. The lead subsequently supplied the already authorized public publishable key for reuse with the existing private ordinary-account state. New live results are recorded separately below; syntax/lint/typecheck alone supply no HTTP evidence. The earlier live golden/Storage evidence above remains historical and unchanged.
 
 ### Actual hosted expansion evidence, December 5, 2026
 
-With the authorized public publishable key, existing project URL, existing external `phase3b-http-private.json`, and `CLOUD_HTTP_STAGE=ready`, the actual command `node scripts/check-cloud-http.mjs financial` exited **0**. Its sanitized summary contained **355 PASS rows, 0 FAIL, 2 PREVIOUSLY_PASSED, 0 BLOCKED, 0 PENDING and 1 LIMITATION**. These are emitted assertion/helper rows, including successful reads and stable-payload checks, not 355 distinct business scenarios or requests. The original golden fixture and all independent expansion constants above passed through ordinary Auth/PostgREST. The two prior-pass rows refer to the already completed golden master/period and business lifecycle sequences.
+With the authorized public publishable key, existing project URL, existing external `phase3b-http-private.json`, and `CLOUD_HTTP_STAGE=ready`, the actual command `node api/scripts/check-cloud-http.mjs financial` exited **0**. Its sanitized summary contained **355 PASS rows, 0 FAIL, 2 PREVIOUSLY_PASSED, 0 BLOCKED, 0 PENDING and 1 LIMITATION**. These are emitted assertion/helper rows, including successful reads and stable-payload checks, not 355 distinct business scenarios or requests. The original golden fixture and all independent expansion constants above passed through ordinary Auth/PostgREST. The two prior-pass rows refer to the already completed golden master/period and business lifecycle sequences.
 
 | Actual new hosted check | Observed result |
 | --- | --- |
@@ -200,17 +200,17 @@ With the authorized public publishable key, existing project URL, existing exter
 
 The contention HTTP statuses were saved privately as `[200,400,200,200]`. Backend lock overlap was explicitly recorded as **unobserved**. The run used the generated ordinary passwords already held in the private state and sent no signup/recovery mail. Only synthetic fixtures were created. No SQL deployment, project administration, privileged credential access or real-workspace transfer was involved. Sanitized output is retained outside the repository at `Temp/opencode/phase3c-http-financial.log`.
 
-The subsequent actual command `node scripts/check-cloud-http.mjs run`, with the same ready stage and private state, exited **1**, as required by the unresolved legacy Storage assertion. Its sanitized summary was **253 PASS rows, 2 FAIL, 6 PREVIOUSLY_PASSED, 0 BLOCKED, 0 PENDING and 2 LIMITATION**. The two FAIL rows were `revoked_same_jwt_attachment_denied` (HTTP 200 after revocation) and the aggregate `runner` / `acceptance_failed` row; they are one underlying failed assertion. The uncached unique-query request and new signature request were denied HTTP 400. Existing signed capability retention was recorded separately as its known limitation.
+The subsequent actual command `node api/scripts/check-cloud-http.mjs run`, with the same ready stage and private state, exited **1**, as required by the unresolved legacy Storage assertion. Its sanitized summary was **253 PASS rows, 2 FAIL, 6 PREVIOUSLY_PASSED, 0 BLOCKED, 0 PENDING and 2 LIMITATION**. The two FAIL rows were `revoked_same_jwt_attachment_denied` (HTTP 200 after revocation) and the aggregate `runner` / `acceptance_failed` row; they are one underlying failed assertion. The uncached unique-query request and new signature request were denied HTTP 400. Existing signed capability retention was recorded separately as its known limitation.
 
 Despite that failure, the original golden suite reran and passed, all final expansion constants and 12-table rejection comparisons passed again, and all contention checks passed again. The contention restart returned the previously sealed results with unchanged exact committed counts; saved HTTP statuses remained `[200,400,200,200]`. The six prior-pass rows were the two original lifecycle sequences and four completed expansion stages. A lower PASS count than the first invocation reflects those saved stages, not removed assertions or additional failures. Their pricing/account/stock/advance assertions were actually executed and passed in the first invocation; final balances, rollback and structural invariants were executed again in the full invocation.
 
 The full run left both probe memberships inactive (cleanup RPCs passed), logged out both ordinary users (HTTP 204 each), and verified both refresh tokens were revoked (HTTP 400 each). A subsequent private-state inspection found **zero saved account sessions**. The genuine expired JWT remains only in the historical expiry-test field. The new synthetic businesses were never archived; original golden lifecycle operations were not repeated. Sanitized full output is retained at `Temp/opencode/phase3c-http-ready.log`. This confirms selected 001–008 hosted financial expansion and API contention outcomes; **overall hosted HTTP acceptance remains failed** because immediate legacy Storage revocation still fails. No gateway or later-migration acceptance is implied.
 
-Final implementation checks also passed `node --check scripts/check-cloud-http.mjs`, `git diff --check -- scripts/check-cloud-http.mjs docs/CLOUD_HTTP_ACCEPTANCE.md`, `npm run lint`, and `npm run typecheck`. The previously reported 223 application tests are lead baseline evidence; this subagent did not rerun or claim a new Jest count. No commit or push was made.
+Final implementation checks also passed `node --check api/scripts/check-cloud-http.mjs`, `git diff --check -- api/scripts/check-cloud-http.mjs docs/CLOUD_HTTP_ACCEPTANCE.md`, `npm run lint`, and `npm run typecheck`. The previously reported 223 application tests are lead baseline evidence; this subagent did not rerun or claim a new Jest count. No commit or push was made.
 
 ## Separate future gateway gate
 
-`node scripts/check-cloud-http.mjs gateway` uses a separate `CLOUD_HTTP_GATEWAY_STAGE` gate. Without `lead-verified`, it reports `BLOCKED` / `lead_verified_gateway_deployment_required` and exits 1. Even with that flag, it currently reports `BLOCKED` / `contract_acceptance_pending` and exits 1: gateway acceptance has deliberately not been extended before the contract and deployment are ready. It sends no gateway, reservation or Storage request. `CLOUD_HTTP_STAGE=ready` never enables gateway behavior implicitly.
+`node api/scripts/check-cloud-http.mjs gateway` uses a separate `CLOUD_HTTP_GATEWAY_STAGE` gate. Without `lead-verified`, it reports `BLOCKED` / `lead_verified_gateway_deployment_required` and exits 1. Even with that flag, it currently reports `BLOCKED` / `contract_acceptance_pending` and exits 1: gateway acceptance has deliberately not been extended before the contract and deployment are ready. It sends no gateway, reservation or Storage request. `CLOUD_HTTP_STAGE=ready` never enables gateway behavior implicitly.
 
 The unflagged `gateway` command was actually executed after both hosted runs: exit **1**, one BLOCKED row, zero PASS/FAIL assertion rows. Its sanitized output is retained at `Temp/opencode/phase3c-http-gateway-gate.log`. The lead-verification flag was not set and the gateway endpoint was not contacted.
 

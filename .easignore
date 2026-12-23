@@ -81,3 +81,9 @@ __pycache__/
 /.codex/
 *.mp4
 *.keystore
+/.agents/
+/skills-lock.json
+/coverage/
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm

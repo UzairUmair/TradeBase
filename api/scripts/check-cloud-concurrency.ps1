@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $psql = Join-Path $PgBin 'psql.exe'
 if (!(Test-Path -LiteralPath $psql -PathType Leaf)) { throw 'psql.exe is required.' }
-$root = Split-Path $PSScriptRoot -Parent
+$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $previousPassword = $env:PGPASSWORD
 $previousOptions = $env:PGOPTIONS
 $previousConnectTimeout = $env:PGCONNECT_TIMEOUT

@@ -1,5 +1,11 @@
 # Current development checkpoint
 
+## Repository organization after Build 28
+
+Branch `feature/cloud-recovery-live`, based on f493cee. Backend checks now live in [api/scripts](../api/scripts/), with browser and provider checks in [scripts](../scripts/README.md). The [documentation index](README.md) groups the existing guides without changing their URLs. Keep local worktrees and test captures out of source discovery and build uploads.
+
+Verified 761 Jest tests, 17 Worker tests, 24 Firebase bridge tests, six SQLite checks, isolated PostgreSQL billing fixtures V1 and V2, lint, typecheck and web export. No runtime changes or new APK. The next recovery task remains preserving payment display references across a clean restore.
+
 ## Build 28 payment matching and emulator recovery
 
 On feature/cloud-recovery-live after 9a98598. Applied api/neon/payment-allocation.sql after recovery-session-continuity.sql with owner approval following isolated billing V1 and V2 passes. The new command matches one existing payment to one document, posts a separate noncash journal and returns replayable evidence. Migration 17 requeues only unsupported, unprepared matches with a posted local journal. Build 27 drained the blocked queue on upgrade. Build 28 also preserves the selected stock item and warehouse in the adjustment form.

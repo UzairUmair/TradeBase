@@ -4,7 +4,7 @@ param(
   [ValidateRange(1024,65535)][int]$Port = 55441
 )
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent
+$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $psql = Join-Path $PgBin 'psql.exe'
 $createdb = Join-Path $PgBin 'createdb.exe'
 $previousPassword = $env:PGPASSWORD

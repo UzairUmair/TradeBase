@@ -25,7 +25,7 @@ Use a disposable PostgreSQL 17 server bound to `127.0.0.1` and a temporary SCRAM
 Run from the repository:
 
 ```powershell
-./scripts/check-cloud.ps1 -PgBin '<portable-postgres>/pgsql/bin' -PasswordFile '<private-password-file>'
+./api/scripts/check-cloud.ps1 -PgBin '<portable-postgres>/pgsql/bin' -PasswordFile '<private-password-file>'
 ```
 
 The runner connects only to loopback, creates two uniquely named `tradebase_test_` databases, applies the harness and migrations 001–008 transactionally, and requires all nine SQL acceptance suites in each. `-BaselineOnly` explicitly selects the original 001–003 boundary. It stops on the first error and retains the databases for inspection. It never resets an existing database. Session passwords are supplied through a temporary process environment and restored afterward; they are not printed or committed. The separate upgrade and lifecycle-concurrency runners are described in [Phase 3B PostgreSQL acceptance](POSTGRESQL_PHASE3B_ACCEPTANCE.md).
@@ -35,7 +35,7 @@ These dry runs are fresh-database migration tests, not proof that reapplying a m
 Run the permanent contention acceptance against one of the newly migrated test databases:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/check-cloud-concurrency.ps1 -PgBin '<portable-postgres>/pgsql/bin' -PasswordFile '<private-password-file>' -Port 55432 -Database '<tradebase_test_database>'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./api/scripts/check-cloud-concurrency.ps1 -PgBin '<portable-postgres>/pgsql/bin' -PasswordFile '<private-password-file>' -Port 55432 -Database '<tradebase_test_database>'
 ```
 
 This runner rejects non-test database names, creates fresh synthetic fixtures without resetting the database, and starts two independent `psql` workers. It observes actual backend blocking before releasing the first transaction. It verifies one competing sale commits while the other rejects insufficient stock, and identical operation retries return the same result with one operation/journal. Fixture counts, balances, stock, actor identity and rejected-write rollback are asserted afterward. It passed independently on the lead's final migrated database. No Auth/Storage HTTP service is involved.

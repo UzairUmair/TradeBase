@@ -74,11 +74,11 @@ The private-attachment function retains its platform JWT check.
 
 ## Local validation
 
-- `node --test scripts/check-firebase-bridge.mjs` exercises the HTTP handler with
+- `node --test api/scripts/check-firebase-bridge.mjs` exercises the HTTP handler with
   synthetic upstream responses, not live Firebase authentication.
 - `src/cloud/firebase.test.ts` exercises refresh/logout cancellation, canonical
 UUID checks, unverified signup, zero signup verification emails, credential persistence and provider delegation.
-- `scripts/check-firebase-bridge.ps1` applies all migrations to a new retained
+- `api/scripts/check-firebase-bridge.ps1` applies all migrations to a new retained
   PostgreSQL database and runs all 14 SQL acceptance files, including financial,
   ownership, attachment, and identity-bridge checks. The successful fixture is
   `tradebase_test_firebase_482872fd307d` on the retained local cluster (port 5432).
