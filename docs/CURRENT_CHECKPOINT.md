@@ -1,5 +1,23 @@
 # Current development checkpoint
 
+## Production recovery session continuity
+
+Applied `api/neon/recovery-session-continuity.sql` to Neon production after isolated tests and owner approval. This follows stock-recovery.sql. The billing device can prove possession after logout deletes its old session. The current owner must authenticate with a newer live Worker session and the same Firebase identity, device key and active generation. The four-reader limit now counts unfinished downloads. Existing billing enrollment, receipt replay, stock projection and financial rows are unchanged.
+
+Build 25 on a disposable Android API 36 emulator passed five consecutive clear, sign-in and automatic dashboard recoveries. The synthetic business transferred to generation 4 with invoice range starting at 386. Logout removed the device session. Signing in again rebound the original installation without another transfer. Created INV-000386 without a default network. After reconnect, cold restart and another clean login, Sales showed the original three invoices and INV-000386 exactly once. Two read-only checks returned one document, cash sale, matching receipt and journal. The previously blocked reader limit was exceeded with six completed QA readers. No physical-device retest of this server change.
+
+Passed 758 Jest tests, typecheck, lint, web export, six SQLite schema tests and isolated PGlite 0.6.4 billing fixtures V1 and V2 including logout, rejected invalid proof, valid rebind and incomplete reader quota. Next task is to verify the pending queue on an original installation before any destructive reset. Server recovery cannot recreate local-only data. The feature branch contains the native checkpoint and this server change.
+
+## Build 25 native cold restart
+
+Source `ff8fc4c` on `feature/cloud-recovery-live`. [EAS build](https://expo.dev/accounts/uzairumair/projects/tradebase/builds/2d7c0577-f818-42db-a955-3fef571ffd33) and [signed preview-cloud APK](https://expo.dev/artifacts/eas/Z_Z43r5BTs5m_PX-kNHCCCtX77NhBYyxiNCuyJqI74E.apk). Package `app.tradebase.mobile`, version code 25, same signer as Build 24. SHA-256 `6247C511CEBC6744A7D72F026989BBDE3D6AB27C3C2979B78E89ACC8E00A26B6`.
+
+Cold startup retries a temporary Worker-backed credential restore once and offers retry after an outage when offline unlock is unavailable. It opens the saved active business through the normal workspace checks after verifying membership. Archived and missing selections fall back to the picker. Passed 758 tests in 67 suites including two test-only cases added after build submission, typecheck, Expo lint, web export, six SQLite checks, both isolated PGlite billing API fixtures and Git whitespace checks. Scanned the source diff, web output and APK assets for common secret markers.
+
+On a physical Xiaomi in an isolated Android profile, Build 24 stopped at My businesses on restart. Build 25 reopened the same QA business after upgrade and again after clearing QA app data, signing in and force-stopping. Billing transferred to generation 3. Its receipt reserved invoice numbers 258 through 321. With no default network the device issued INV-000258. Wi-Fi was restored. After reconnect and cold restart, Sales showed one matching invoice. A second clean Android emulator recovered the same business and one matching invoice. Repeated read-only Neon checks found one invoice, one cash-sale operation, one matching receipt and one journal.
+
+The next physical QA data clear reached the four-live-reader cap and showed a generic connection error. Production follow-up should distinguish capacity errors, retry after expiry and address enrollment for existing local operations without bypassing number or receipt verification. Never clear a workspace with unconfirmed records.
+
 ## Build 24 Firebase connection retry
 
 Android and other native Firebase clients retry a temporary password sign-in or account lookup failure once. Invalid credentials, rate limiting and account creation retain their existing behavior. Cancellation during the retry delay prevents a stale request. The original Build 23 network failure was intermittent and its root cause remains unconfirmed.

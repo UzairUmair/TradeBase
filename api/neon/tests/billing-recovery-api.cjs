@@ -11,6 +11,7 @@ const read = file => fs.readFileSync(file, 'utf8');
 // retaining its numbering, failed allocation, immutable receipt and posting checks.
 function fixture(v2 = false) {
   let sql = read(path.join(__dirname, 'enrollment.sql'));
+  inject('perform pg_sleep_until(deadline);', read(path.join(__dirname, 'session-continuity.inc.sql')));
   const call = 'tradebase_api.replace_recovered_billing_device(recovery_token,business,recovery_device,recovery_snapshot,1,frontier,device)';
   function inject(anchor, before, after = '') {
     if (sql.split(anchor).length !== 2) throw Error(`Fixture anchor changed: ${anchor}`);
@@ -102,7 +103,7 @@ function fixture(v2 = false) {
       await db.exec(read(path.join(migrations, file)));
     }
     for (const name of ['session','rpc','enrollment','business-lifecycle','recovery','recovery-reader-lifetime',
-      'billing-recovery','billing-recovery-receipts','billing-recovery-api','invoice-cancellation','invoice-template-default','files']) {
+      'billing-recovery','billing-recovery-receipts','billing-recovery-api','invoice-cancellation','invoice-template-default','files','stock-recovery','recovery-session-continuity']) {
       await db.exec(read(path.join(neon, `${name}.sql`)));
     }
     await db.exec(fixture());
