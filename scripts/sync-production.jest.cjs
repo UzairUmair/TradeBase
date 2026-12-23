@@ -1270,7 +1270,9 @@ test('offline number reservations survive restart and reconcile exact invoice an
         for(const businessId of eligible) await reservations.replenish(businessId,reservationSignal);
       },
     });
-    await new SyncWorker(createOutboxStore(scope),delivery,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations}).run();
+    const worker=new SyncWorker(createOutboxStore(scope),delivery,{now:()=>now,random:()=>0,leaseId:randomUUID,maxOperations});
+    await worker.run();
+    return worker;
   };
   const inCloud=id=>`${sqlLiteral(id)}::uuid`;
   const status=id=>read(tx=>tx.getFirstAsync('SELECT status,attempt_count,last_error_code FROM sync_outbox WHERE operation_id=?',id));
@@ -1292,7 +1294,10 @@ test('offline number reservations survive restart and reconcile exact invoice an
     const supplier=await createOrUpdateParty(business.id,'supplier',{name:'Numbering fixture supplier'});
     const service=await createOrUpdateCatalogItem(business.id,{itemType:'service',name:'Reserved service',unitId:unit.id,tracksInventory:false,retailPriceMinor:100});
     const product=await createOrUpdateCatalogItem(business.id,{itemType:'product',name:'Reserved product',unitId:unit.id,tracksInventory:true,purchasePriceMinor:100,retailPriceMinor:180});
-    await sync();
+    // Fair scheduling can end a batch after the new business's first command.
+    // Follow the worker's continuation signal only during fixture setup.
+    const worker=await sync();
+    for(let batch=1;batch<5 && worker.needsAnotherBatch();batch++) await worker.run();
     const failed=await read(tx=>tx.getAllAsync("SELECT operation_id,command_type,status,last_error_code FROM sync_outbox WHERE business_id=? AND status<>'confirmed'",business.id));
     if(failed.length) throw new Error(`Numbering seed did not synchronize: ${JSON.stringify({failed,recentWire:wire.slice(-10)})}`);
     await reservations.beginCutover(business.id);
