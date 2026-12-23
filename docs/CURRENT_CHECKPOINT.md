@@ -1,5 +1,13 @@
 # Current development checkpoint
 
+## Build 29 UI and recovery integration
+
+On feature/cloud-recovery-live, 441467d merges aaf2325 and feature/ui-ux-qa-final f06362e. Resolved 11 conflicts, retaining cloud upload state, billing safeguards and the redesigned dashboard, account, commerce and settings screens. The only subsequent code change (23b9915) lets the numbering fixture follow the worker's multi-business batch continuation during setup. No hosted changes.
+
+Local verification passed for typecheck, Expo lint, web export, 777 Jest tests across 69 suites, 17 Worker tests, 62 bridge, gateway and header tests, six SQLite checks and 41 PostgreSQL migration and regression checks. Isolated billing V1/V2, five SQL suites for financial terms, sessions, enrollment, files and template defaults, and synthetic backup and restore passed. The native sync harness passed all eight scenarios over two complementary runs, including restart, offline invoice numbering, replay and duplicate rejection. Git whitespace and secret marker checks passed.
+
+Internal EAS APK a78e65aa-57b1-4f33-89ab-0b4a244f956a from 441467d, version code 29. Verified Android Debug signature and SHA-256 f20c74b5458e07d0ade81fe5e44bf747100cda4a8f4e29eacfcbc715b6cabf6c. Installed over Build 28 on a read-only QA emulator. A cached QA dashboard opened on upgrade. After clearing the temporary copy offline, checked signed-out startup, empty login and registration validation and a cold restart. No Google login, hosted recovery, live billing transfer or physical-device verification in this run. Next verify payment display references through a clean signed-in restore and repeat device transfer and offline invoice replay before public release.
+
 ## Repository organization after Build 28
 
 Branch `feature/cloud-recovery-live`, based on f493cee. Backend checks now live in [api/scripts](../api/scripts/), with browser and provider checks in [scripts](../scripts/README.md). The [documentation index](README.md) groups the existing guides without changing their URLs. Keep local worktrees and test captures out of source discovery and build uploads.
