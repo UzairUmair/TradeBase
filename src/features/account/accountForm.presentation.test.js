@@ -72,7 +72,7 @@ test('sign-in validation belongs to its field and makes no authentication reques
   expect(mockLogin).not.toHaveBeenCalled();
   await act(async () => i18n.changeLanguage('ur'));
   expect(email.parentElement.querySelector('[role="alert"]').textContent).toBe(i18n.t('account:invalidEmail'));
-  expect(password.parentElement.querySelector('[role="alert"]').textContent).toBe(i18n.t('account:invalidPassword'));
+  expect(password.parentElement.querySelector('[role="alert"]').textContent).toBe(i18n.t('account:passwordRequired'));
   await act(async () => i18n.changeLanguage('en'));
   await fill('Email address', 'synthetic@example.test');
   expect(email.parentElement.querySelector('[role="alert"]')).toBeNull();

@@ -1,5 +1,6 @@
 import { View } from 'react-native';
 import { Ribbons } from '@/components/brand/BrandMotion';
+import { ChevronDown, ChevronUp, Contact, SlidersHorizontal, Paperclip } from 'lucide-react-native';
 import { useRef, useState } from 'react';
 import { router, type Href } from 'expo-router';
 import { Avatar, AppButton, AppHeader, AppText, AppTextInput, ScreenContainer, SelectField, StickyFooter } from '@/components/ui';
@@ -95,12 +96,11 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
       <Avatar name={name || business.name} brand size={80}/>
     </View>}
     {!edit && <AppText color="textSecondary">{t('setupDetail')}</AppText>}
-    {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label={t('attachments')} variant="secondary" onPress={() => router.push('/settings/attachments' as Href)}/></>}
     <AppTextInput label={t('name')} placeholder={t('namePlaceholder')} required value={name} editable={editable} onChangeText={setName} autoCapitalize="words" />
     {(!edit || activeBusinessId === formBusinessId) && <BusinessLogoField
       business={edit ? business : undefined} disabled={!editable} onChange={setLogo} onProcessing={setLogoProcessing} />}
     {!edit && <SelectField label={t('currency')} required value={currencyCode} options={['PKR', 'USD', 'AED', 'SAR', 'GBP'].map(value => ({ value, label: value }))} onChange={setCurrencyCode} disabled={!editable} helper={t('currencyHelp')} />}
-    <AppButton label={t('contact')} variant="secondary" accessibilityState={{ expanded: contactOpen }} disabled={!editable} onPress={() => setContactOpen(!contactOpen)} />
+    <AppButton label={t('contact')} icon={Contact} size="sm" style={{ minHeight: 44 }} variant="secondary" iconRight={contactOpen ? ChevronUp : ChevronDown} accessibilityState={{ expanded: contactOpen, disabled: !editable }} disabled={!editable} onPress={() => setContactOpen(!contactOpen)} />
     {contactOpen && <>
       <AppTextInput label={t('owner')} value={ownerName} editable={editable} onChangeText={setOwnerName} autoCapitalize="words" />
       <AppTextInput label={t('phone')} value={phone} editable={editable} onChangeText={setPhone} keyboardType="phone-pad" />
@@ -108,14 +108,15 @@ export function BusinessSetupScreen({ addAnother = false, edit = false }: { addA
       <AppTextInput label={t('address')} value={address} editable={editable} onChangeText={setAddress} multiline />
       <AppTextInput label={t('city')} value={city} editable={editable} onChangeText={setCity} />
     </>}
-    <AppButton label={t('defaults')} variant="secondary" accessibilityState={{ expanded: defaultsOpen }} disabled={!editable} onPress={() => setDefaultsOpen(!defaultsOpen)} />
+    <AppButton label={t('defaults')} icon={SlidersHorizontal} size="sm" style={{ minHeight: 44 }} variant="secondary" iconRight={defaultsOpen ? ChevronUp : ChevronDown} accessibilityState={{ expanded: defaultsOpen, disabled: !editable }} disabled={!editable} onPress={() => setDefaultsOpen(!defaultsOpen)} />
     {defaultsOpen && <>
-      <AppText color="textSecondary">{t('defaultsHelp')}</AppText>
+      {!edit && <AppText color="textSecondary">{t('defaultsHelp')}</AppText>}
       <AppTextInput label={t('prefix')} value={invoicePrefix} editable={editable} onChangeText={(value) => setInvoicePrefix(value.toUpperCase())} autoCapitalize="characters" />
       <AppTextInput label={t('tax')} value={tax} editable={editable} onChangeText={setTax} keyboardType="decimal-pad" />
       <AppTextInput label={t('fiscal')} value={fiscalYearStart} editable={editable} onChangeText={setFiscalYearStart} />
     </>}
-    <AppText variant="caption" color="textSecondary">{t('later')}</AppText>
+    {edit && <><EntityAttachmentImages businessId={activeBusinessId} entityType="business" entityId={activeBusinessId}/><AppButton label={t('attachments')} icon={Paperclip} size="sm" style={{ minHeight: 44 }} variant="ghost" onPress={() => router.push('/settings/attachments' as Href)}/></>}
+    {!edit && <AppText variant="caption" color="textSecondary">{t('later')}</AppText>}
     {error ? <AppText color="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</AppText> : null}
   </ScreenContainer>;
 }

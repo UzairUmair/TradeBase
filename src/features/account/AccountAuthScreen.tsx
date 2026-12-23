@@ -21,18 +21,19 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [visible, setVisible] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<'name' | 'email' | 'password' | 'confirm', 'invalidEmail' | 'invalidName' | 'invalidPassword' | 'passwordMismatch'>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<'name' | 'email' | 'password' | 'confirm', 'invalidEmail' | 'invalidName' | 'passwordRequired' | 'passwordHint' | 'passwordMismatch'>>>({});
   const clearFieldError = (field: 'name' | 'email' | 'password' | 'confirm') => {
     setFieldErrors(current => ({ ...current, [field]: undefined }));
     setError('');
   };
   const [pin, setPin] = useState('');
-  const emailRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const [confirmVisible, setConfirmVisible] = useState(false);
   const nameRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const emailRef = useRef<ComponentRef<typeof TextInput>>(null);
   const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
   const confirmRef = useRef<ComponentRef<typeof TextInput>>(null);
   const { pending, busy, error, setError, run } = useAccountAction();
-  useCloudSecretCleanup(useCallback(() => { setPassword(''); setConfirm(''); setPin(''); setVisible(false); }, [setPassword, setConfirm, setPin, setVisible]));
+  useCloudSecretCleanup(useCallback(() => { setPassword(''); setConfirm(''); setPin(''); setVisible(false); setConfirmVisible(false); setFieldErrors({}); }, []));
   const phase = useAccountSessionStore(s => s.phase);
   useEffect(() => {
     if (firebaseEnabled && Platform.OS === 'web' && window.crossOriginIsolated && phase === 'auth_required') window.location.replace(signup ? '/register' : '/sign-in');
@@ -44,7 +45,7 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
     const nextErrors: typeof fieldErrors = {};
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) nextErrors.email = 'invalidEmail';
     if (signup && name.trim().length < 2) nextErrors.name = 'invalidName';
-    if (password.length < (signup ? 8 : 1)) nextErrors.password = 'invalidPassword';
+    if (password.length < (signup ? 8 : 1)) nextErrors.password = signup ? 'passwordHint' : 'passwordRequired';
     if (signup && password !== confirm) nextErrors.confirm = 'passwordMismatch';
     setFieldErrors(nextErrors);
     setError('');
@@ -53,12 +54,19 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
       target.current?.focus();
       return;
     }
+    setVisible(false);
+    setConfirmVisible(false);
     void run(async () => {
       if (signup) await register(name.trim(), email.trim(), password);
       else await login(email.trim(), password);
       setPassword(''); setConfirm('');
       if (Platform.OS === 'web' && useAccountSessionStore.getState().phase !== 'authenticated_online') router.replace('/');
     });
+  };
+  const edit = (field: keyof typeof fieldErrors, update: (text: string) => void) => (text: string) => {
+    update(text);
+    clearFieldError(field);
+    if (field === 'password') clearFieldError('confirm');
   };
   const visibility = <IconButton icon={visible ? EyeOff : Eye} label={t(visible ? 'hidePassword' : 'showPassword')} size={44} disabled={disabled} onPress={() => setVisible(value => !value)} />;
   if (phase === 'error') return <AccountRetryScreen />;
@@ -76,16 +84,42 @@ export function AccountAuthScreen({ signup = false }: { signup?: boolean }) {
       <AppText accessibilityLiveRegion="polite">{t('googleWaiting')}</AppText>
       <AppButton variant="ghost" label={t('cancelGoogle')} onPress={() => { void cancelGoogle().catch(() => setError(t('operationFailed'))); }} />
     </> : null}
-    {signup ? <AppTextInput ref={nameRef} compactLabel icon={UserRound} label={t('name')} error={fieldErrors.name && t(fieldErrors.name)} value={name} onChangeText={value => { setName(value); clearFieldError('name'); }} autoComplete="name" autoCapitalize="words" editable={!disabled} maxLength={100} /> : null}
-    <AppTextInput ref={emailRef} compactLabel icon={Mail} label={t('email')} error={fieldErrors.email && t(fieldErrors.email)} value={email} onChangeText={value => { setEmail(value); clearFieldError('email'); }} autoComplete="email" textContentType="emailAddress" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} editable={!disabled} returnKeyType="next" onSubmitEditing={() => passwordRef.current?.focus()} />
-    <AppTextInput ref={passwordRef} compactLabel icon={LockKeyhole} label={t('password')} error={fieldErrors.password && t(fieldErrors.password)} value={password} onChangeText={value => { setPassword(value); clearFieldError('password'); if (fieldErrors.confirm) setFieldErrors(current => ({ ...current, confirm: undefined })); }} autoComplete={signup ? 'new-password' : 'current-password'} textContentType={signup ? 'newPassword' : 'password'} secureTextEntry={!visible} right={visibility} autoCapitalize="none" autoCorrect={false} editable={!disabled} returnKeyType={signup ? 'next' : 'go'} onSubmitEditing={signup ? () => confirmRef.current?.focus() : submit} />
-    {signup ? <AppTextInput ref={confirmRef} compactLabel icon={LockKeyhole} label={t('confirmPassword')} error={fieldErrors.confirm && t(fieldErrors.confirm)} value={confirm} onChangeText={value => { setConfirm(value); clearFieldError('confirm'); }} autoComplete="new-password" secureTextEntry={!visible} right={visibility} autoCapitalize="none" autoCorrect={false} editable={!disabled} helper={t('passwordHint')} returnKeyType="go" onSubmitEditing={submit} /> : <AppButton size="sm" style={{ alignSelf: 'flex-end', marginTop: -6 }} variant="ghost" label={t('forgotPassword')} disabled={busy} onPress={() => router.push('/(auth)/forgot-password')} />}
-    {error ? <AppText color="danger" accessibilityRole="alert">{error}</AppText> : null}
+    <GoogleButton loading={pending === 'google'} label={t('google')} disabled={disabled} onPress={() => { setFieldErrors({}); void run(async () => { await startGoogle(); if (Platform.OS === 'web' && ['business_selection', 'no_businesses', 'ready'].includes(useAccountSessionStore.getState().phase)) router.replace('/'); }, 'google'); }} />
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 2 }}><View style={{ flex: 1, height: 1, backgroundColor: '#E3EBE7' }} /><AppText variant="caption" color="textMuted">{t('or')}</AppText><View style={{ flex: 1, height: 1, backgroundColor: '#E3EBE7' }} /></View>
+    {signup ? <AppTextInput
+      ref={nameRef} compactLabel icon={UserRound} label={t('name')} value={name} onChangeText={edit('name', setName)}
+      error={fieldErrors.name && t(fieldErrors.name)}
+      autoComplete="name" autoCapitalize="words" editable={!disabled} maxLength={100}
+      returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => emailRef.current?.focus()}
+    /> : null}
+    <AppTextInput
+      ref={emailRef} compactLabel icon={Mail} label={t('email')} value={email} onChangeText={edit('email', setEmail)}
+      error={fieldErrors.email && t(fieldErrors.email)}
+      autoComplete="email" textContentType="emailAddress" keyboardType="email-address"
+      autoCapitalize="none" autoCorrect={false} editable={!disabled}
+      returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => passwordRef.current?.focus()}
+    />
+    <AppTextInput
+      ref={passwordRef} compactLabel icon={LockKeyhole} label={t('password')} value={password} onChangeText={edit('password', setPassword)}
+      helper={signup ? t('passwordHint') : undefined}
+      error={fieldErrors.password && t(fieldErrors.password)}
+      autoComplete={signup ? 'new-password' : 'current-password'} textContentType={signup ? 'newPassword' : 'password'}
+      secureTextEntry={!visible} right={visibility} autoCapitalize="none" autoCorrect={false} editable={!disabled}
+      returnKeyType={signup ? 'next' : 'go'} submitBehavior={signup ? 'submit' : 'blurAndSubmit'}
+      onSubmitEditing={signup ? () => confirmRef.current?.focus() : submit}
+    />
+    {signup ? <AppTextInput
+      ref={confirmRef} compactLabel icon={LockKeyhole} label={t('confirmPassword')} value={confirm} onChangeText={edit('confirm', setConfirm)}
+      error={fieldErrors.confirm && t(fieldErrors.confirm)}
+      autoComplete="new-password" secureTextEntry={!confirmVisible}
+      right={<IconButton icon={confirmVisible ? EyeOff : Eye} size={44} disabled={disabled}
+        label={t(confirmVisible ? 'hideConfirmation' : 'showConfirmation')}
+        onPress={() => setConfirmVisible(value => !value)} />}
+      autoCapitalize="none" autoCorrect={false} editable={!disabled} returnKeyType="go" onSubmitEditing={submit}
+    /> : <AppButton size="sm" style={{ alignSelf: 'flex-end', marginTop: -6 }} variant="ghost" label={t('forgotPassword')} disabled={busy} onPress={() => router.push('/(auth)/forgot-password')} />}
+    {error ? <AppText color="danger" accessibilityRole="alert">{error === t('operationFailed') ? t('authFailed') : error}</AppText> : null}
     <AppButton block label={t(signup ? 'createAccount' : 'login')} loading={pending === 'submit'} disabled={disabled} onPress={submit} />
-
-
-    {!signup && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 2 }}><View style={{ flex: 1, height: 1, backgroundColor: '#E3EBE7' }} /><AppText variant="caption" color="textMuted">{t('or')}</AppText><View style={{ flex: 1, height: 1, backgroundColor: '#E3EBE7' }} /></View>}
-    {!signup && <GoogleButton loading={pending === 'google'} label={t('google')} disabled={disabled} onPress={() => void run(async () => { await startGoogle(); if (Platform.OS === 'web' && ['business_selection', 'no_businesses', 'ready'].includes(useAccountSessionStore.getState().phase)) router.replace('/'); }, 'google')} />}
+    {!signup ? <AppText variant="caption" align="center" color="textSecondary">{t('noAccount')}</AppText> : null}
     <AppButton size="sm" variant="ghost" label={t(signup ? 'backToLogin' : 'signupLink')} disabled={busy} onPress={() => router.replace(signup ? '/(auth)/sign-in' : '/(auth)/register')} />
   </AccountFrame>;
 }

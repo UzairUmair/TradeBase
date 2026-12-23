@@ -1,5 +1,6 @@
 import { Reveal, Ribbons, RisingMark } from '@/components/brand/BrandMotion';
 import { Wordmark } from '@/components/brand/Logo';
+import { Save, Hash, SlidersHorizontal } from 'lucide-react-native';
 import { useState } from "react";
 import { Switch, View } from "react-native";
 import { Redirect, router } from "expo-router";
@@ -8,6 +9,8 @@ import {
   AppText,
   AppTextInput,
   Card,
+  ListGroup,
+  SettingsRow,
   ScreenContainer,
   AppHeader,
 } from "@/components/ui";
@@ -76,6 +79,7 @@ export function SettingsScreen({ page }: { page: string }) {
 function SettingsContent({ page }: { page: string }) {
   const { t } = useTranslation('financeV2');
   const { t: common } = useTranslation();
+  const { t: invoice } = useTranslation('settings', { keyPrefix: 'invoice' });
   const app = useAppStore();
   const business = useBusiness();
   const businesses = useBusinesses();
@@ -132,7 +136,7 @@ function SettingsContent({ page }: { page: string }) {
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save business profile"); }
   };
   return (
-    <ScreenContainer header={<AppHeader title={page === 'index' ? t('settings.title') : page === 'appearance' ? t('settings.experience') : ['backup', 'history', 'restore'].includes(page) ? common(`recovery.${page}Title`) : titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
+    <ScreenContainer header={<AppHeader title={page === 'invoices' ? invoice('title') : page === 'index' ? t('settings.title') : page === 'appearance' ? t('settings.experience') : ['backup', 'history', 'restore'].includes(page) ? common(`recovery.${page}Title`) : titles[page] ?? deferred[page]?.title ?? (page === 'master-records' ? 'Manage contacts' : 'Settings')} />}>
       {page === "index" && <SettingsMenu />}
       {page === 'appearance' && <AppExperiencePanel />}
       {["business", "setup-business"].includes(page) && (
@@ -163,18 +167,22 @@ function SettingsContent({ page }: { page: string }) {
       {page === "invoices" && (
         <>
           <AppTextInput
-            label={t('commerceV2:defaultNote')}
+            label={invoice('notes')}
             value={notes}
             onChangeText={setNotes}
             multiline
           />
-          {link(`${t('commerceV2:prefixLabel')} · ${business.invoicePrefix}`, '/settings/business')}
-          {link(`${t('commerceV2:defaultRate')} · ${business.defaultTaxRate}%`, '/settings/business')}
-          {link(t('commerceV2:paymentConfig'), '/settings/document-preferences')}
-          <AppButton label={t('commerceV2:saveNotes')} disabled={notes===business.defaultNotes} onPress={async () => {
-            try { await actions.patchBusiness({ defaultNotes: notes }); toast.success('Invoice notes saved on this device'); }
-            catch (cause) { toast.error(cause instanceof Error ? cause.message : 'Could not save invoice notes'); }
+          <AppButton label={invoice('save')} icon={Save} disabled={notes === business.defaultNotes} onPress={async () => {
+            try { await actions.patchBusiness({ defaultNotes: notes }); toast.success(invoice('saved')); }
+            catch (cause) { toast.error(cause instanceof Error ? cause.message : invoice('error')); }
           }} />
+          <ListGroup inset={16}>
+            <SettingsRow icon={SlidersHorizontal} label={invoice('defaults')}
+              description={invoice('summary', { prefix: business.invoicePrefix, tax: business.defaultTaxRate })}
+              onPress={() => router.push('/settings/business')} />
+            <SettingsRow icon={Hash} label={invoice('documents')}
+              onPress={() => router.push('/settings/document-preferences')} />
+          </ListGroup>
         </>
       )}
       {["language", "preferences"].includes(page) && (

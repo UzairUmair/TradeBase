@@ -15,6 +15,15 @@ export function invoicePaymentPlan(choice: PaymentChoice, totalMinor: number, pa
   return { receivedMinor, balanceMinor: totalMinor - receivedMinor, cashAccountId: choice === 'paid' ? cashAccountId : undefined };
 }
 
+/** Never show a settled balance for an incomplete or invalid cash entry. */
+export function previewPayment(...args: Parameters<typeof invoicePaymentPlan>) {
+  try {
+    return invoicePaymentPlan(...args);
+  } catch (error) {
+    return { error: error instanceof PaymentPlanError ? error.code : 'partialAmount' as const };
+  }
+}
+
 /** Keep completed stages when a later stage fails; callers own stable operation IDs. */
 export interface SaveProgress<T> { document?: T; paymentDone?: boolean }
 export async function saveDocumentStages<T>(progress: SaveProgress<T>, saveDocument: () => Promise<T>, savePayment: (document: T) => Promise<void>, refresh: () => Promise<void>): Promise<T> {
